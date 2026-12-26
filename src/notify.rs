@@ -27,12 +27,16 @@ pub fn watch() -> SharedInbox {
                 listener = None;
                 Access::Unavailable
             });
-            if let Ok(mut b) = inbox.lock() {
+            let asked = inbox.lock().is_ok_and(|mut b| {
                 b.access = access;
-            }
+                std::mem::take(&mut b.open_settings)
+            });
             drop(inbox);
+            if asked && std::process::Command::new("explorer.exe").arg("ms-settings:privacy-notifications").spawn().is_err() {
+                crate::log_once("privacy", "Windows' settings could not be opened");
+            }
             // Windows may be asked again later: access can be switched on any time.
-            std::thread::sleep(if access == Access::Ready { EVERY } else { Duration::from_secs(5) });
+            std::thread::sleep(if access == Access::Ready { EVERY } else { Duration::from_secs(1) });
         }
     });
     if spawned.is_err() {
@@ -150,6 +154,7 @@ mod tests {
         let key = format!("HKCU\\Software\\Classes\\AppUserModelId\\{id}");
         let ok = std::process::Command::new("reg").args(["add", &key, "/v", "DisplayName", "/d", "Discord test", "/f"]).status();
         assert!(ok.unwrap().success());
+        println!("status at first: {:?}", UserNotificationListener::Current().unwrap().GetAccessStatus());
         let inbox = watch();
         for _ in 0..20 {
             std::thread::sleep(Duration::from_millis(250));

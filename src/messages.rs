@@ -36,6 +36,8 @@ pub struct Inbox {
     pub messages: VecDeque<Message>,
     /// Goes up with every message that arrives while the app runs.
     pub arrived: u64,
+    /// Set to have Windows' page for notification access opened on the desktop.
+    pub open_settings: bool,
     started: bool,
 }
 

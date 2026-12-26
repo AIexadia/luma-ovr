@@ -243,6 +243,12 @@ impl Wrist {
                 }
                 return;
             }
+            Act::Allow => {
+                if let Ok(mut b) = self.inbox.lock() {
+                    b.open_settings = true;
+                }
+                return;
+            }
             Act::Clock => {
                 let shown = self.settings.hours24.unwrap_or_else(|| (self.clock)().hours24);
                 self.settings.hours24 = Some(!shown);
@@ -594,6 +600,15 @@ mod tests {
         let odd = serde_json::json!({ "hand": 9, "width": 900.0, "offset": { "pos": [50.0, 0.0, 0.0], "rot": [0.0, 0.0, 0.0, 1.0] } });
         let odd = Wrist::new(&odd, SharedInbox::default(), evening).settings;
         assert_eq!((odd.hand, odd.width, odd.offset), (1, MAX_WIDTH, on_wrist(1)));
+    }
+
+    #[test]
+    fn without_access_one_press_leads_to_the_switch() {
+        let mut r = Rig::new(serde_json::Value::Null);
+        r.wrist.inbox.lock().unwrap().access = crate::messages::Access::Denied;
+        r.run(0.5);
+        r.press(Act::Allow);
+        assert!(r.wrist.inbox.lock().unwrap().open_settings);
     }
 
     #[test]

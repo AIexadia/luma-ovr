@@ -42,6 +42,8 @@ pub enum Act {
     /// A visible message, counted from the top.
     Open(usize),
     Close,
+    /// Opens Windows' page for notification access.
+    Allow,
     Hand(usize),
     Always(bool),
     Reset,
@@ -111,6 +113,7 @@ fn targets(v: &View) -> Vec<(Act, Rect)> {
         (Act::Settings, HEAD_RIGHT.shift(-56.0, 0.0)),
     ];
     match &v.side {
+        Side::Messages { rows, .. } if rows.is_empty() && v.access == Access::Denied => t.push((Act::Allow, LIST)),
         Side::Messages { rows, .. } => t.extend((0..rows.len()).map(|i| (Act::Open(i), row(i)))),
         Side::Message(_) => t.push((Act::Close, LIST)),
         Side::Settings { .. } => {
@@ -289,8 +292,8 @@ impl Pen<'_> {
         }
     }
 
-    fn note(&mut self, title: &str, text: &str) {
-        self.card(LIST, None);
+    fn note(&mut self, title: &str, text: &str, a: Option<Act>) {
+        self.card(LIST, a);
         let x = LIST.x + 24.0;
         self.text(Face::Body(600.0), 20.0, x, LIST.y + 38.0, INK, title);
         for (i, l) in wrap(Face::Body(400.0), 18.0 * S, (LIST.w - 48.0) * S, 6, text).iter().enumerate() {
@@ -310,10 +313,11 @@ impl Pen<'_> {
             Side::Messages { rows, .. } if rows.is_empty() => match v.access {
                 Access::Denied => self.note(
                     "Windows is not sharing notifications",
-                    "In Windows settings, open Privacy, then Notifications, and let apps access your notifications.",
+                    "Press here to open the right page of Windows settings on your desktop, then let apps access your notifications.",
+                    Some(Act::Allow),
                 ),
-                Access::Unavailable => self.note("Notifications are not available", "Windows did not answer. The app keeps trying."),
-                _ => self.note("All quiet", "New messages show up here. Discord needs its desktop notifications switched on."),
+                Access::Unavailable => self.note("Notifications are not available", "Windows did not answer. The app keeps trying.", None),
+                _ => self.note("All quiet", "New messages show up here. Discord needs its desktop notifications switched on.", None),
             },
             Side::Messages { rows, above, below } => {
                 for (i, m) in rows.iter().enumerate() {
