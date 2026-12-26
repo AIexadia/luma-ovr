@@ -239,13 +239,25 @@ pub fn activate(w: HWND) {
 #[cfg(test)]
 pub static DESK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// What `main` does with `RoInitialize`, but for the whole test program:
+/// Windows would otherwise clean up when the thread of one test ends, while
+/// the next still uses what was found.
+#[cfg(test)]
+pub fn stay_ready() {
+    if std::env::var_os("OLD_COM").is_some() {
+        let _ = unsafe { windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED) };
+        return;
+    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| drop(unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() }));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
     use windows::core::w;
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
-    use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
     fn pump() {
         let mut m = MSG::default();
@@ -266,7 +278,7 @@ mod tests {
     #[test]
     fn a_real_window_is_captured_and_brought_to_the_front() {
         let _alone = DESK.lock();
-        let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        stay_ready();
         let (below, above) = (open(100), open(150));
         (0..20).for_each(|_| pump());
         raise(above);

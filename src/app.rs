@@ -520,12 +520,11 @@ mod tests {
     use crate::vr::fake::{self, seen};
     use glam::{Quat, Vec3};
     use vr_overlay::space::Pose;
-    use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
     /// The whole app with real graphics and windows, and a pretend SteamVR.
     #[test]
     fn runs_from_start_to_finish() {
-        let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        crate::window::stay_ready();
         let folder = std::env::temp_dir().join(format!("vr-overlay-run-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let mut config = Config::default();

@@ -23,6 +23,14 @@ jobs:
             target
           key: windows-${{ hashFiles('Cargo.lock') }}
       - run: cargo test --release --locked -- --show-output
+      - name: TEMPORARY repeat
+        shell: bash
+        run: |
+          exe=$(ls -t target/release/build/vr-overlay/*/out/vr_overlay-*.exe target/release/deps/vr_overlay-*.exe 2>/dev/null)
+          for e in $exe; do "$e" --list | grep -q game::tests && bin="$e"; done
+          for i in 1 2 3 4; do OLD_COM=1 "$bin" --test-threads=1 >/dev/null 2>&1 && echo "OLD ok" || echo "OLD crashed $?"; done
+          for i in 1 2 3 4 5 6; do "$bin" --test-threads=1 >o 2>&1 && echo "NEW ok" || { echo "NEW failed $?"; tail -30 o; }; done
+          for i in 1 2 3 4 5 6; do "$bin" >o 2>&1 && echo "NEW parallel ok" || { echo "NEW parallel failed $?"; tail -30 o; }; done
       - run: cargo build --release --locked
       - name: Lay out the folder people unzip
         shell: bash
