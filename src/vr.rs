@@ -275,6 +275,10 @@ impl Overlay {
         unsafe { call!(self.api, SetOverlayTransformAbsolute, self.handle, ROOM, &mut rows(p)) };
     }
 
+    pub fn opacity(&self, amount: f32) {
+        unsafe { call!(self.api, SetOverlayAlpha, self.handle, amount) };
+    }
+
     pub fn curve(&self, amount: f32) {
         unsafe { call!(self.api, SetOverlayCurvature, self.handle, amount) };
     }

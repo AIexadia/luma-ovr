@@ -28,9 +28,9 @@ impl Panel for Dashboard {
         c.text(Face::Title(400.0), 64.0, (90.0, 130.0), INK, &format!("Desktop {}", view.monitor + 1));
         let status = match &view.notice {
             Some(n) => n.clone(),
-            None if !view.visible => "Hidden".into(),
-            None if view.locked => format!("Locked in place, {:.1} m wide. Close this menu to see it.", view.width),
-            None => format!("Ready, {:.1} m wide. Close this menu to see it.", view.width),
+            None if !view.config.visible => "Hidden".into(),
+            None if view.config.locked => format!("Locked in place, {:.1} m wide. Close this menu to see it.", view.config.width),
+            None => format!("Ready, {:.1} m wide. Close this menu to see it.", view.config.width),
         };
         c.text(Face::Body(400.0), 34.0, (90.0, 210.0), SOFT, &status);
         c.text(Face::Body(500.0), 34.0, (90.0, 652.0), INK, "Accent color");
@@ -39,22 +39,22 @@ impl Panel for Dashboard {
                 let (x, y) = r.center();
                 let [cr, cg, cb] = ACCENTS[i];
                 let big = if touch.hover == Some(action) { 3.0 } else { 0.0 };
-                if view.accent == ACCENTS[i] {
+                if view.config.accent == ACCENTS[i] {
                     c.circle(x, y, 44.0, INK);
                     c.circle(x, y, 38.0, [0x1a, 0x1c, 0x20, 255]);
                 }
                 c.circle(x, y, 30.0 + big, [cr, cg, cb, 255]);
                 continue;
             }
-            let on = (action == Action::ToggleLock && view.locked).then_some(view.accent);
+            let on = (action == Action::ToggleLock && view.config.locked).then_some(view.config.accent);
             let ink = on.map_or(INK, ink_on);
             let face = c.key(r, 40.0, key_state(touch, action, on));
             let (cx, cy) = face.center();
             let (path, label) = match action {
                 Action::BringHere => (icon::HERE, "Bring it here"),
-                Action::ToggleVisible if view.visible => (icon::HIDE, "Hide"),
+                Action::ToggleVisible if view.config.visible => (icon::HIDE, "Hide"),
                 Action::ToggleVisible => (icon::SHOW, "Show"),
-                Action::ToggleLock if view.locked => (icon::LOCK, "Unlock"),
+                Action::ToggleLock if view.config.locked => (icon::LOCK, "Unlock"),
                 Action::ToggleLock => (icon::UNLOCK, "Lock in place"),
                 Action::NextMonitor => (icon::SWITCH, "Next monitor"),
                 _ => {

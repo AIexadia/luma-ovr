@@ -7,19 +7,21 @@ use crate::vr::{lay_beam, HandInput, Input, Mouse, Overlay, Vr};
 use glam::{Vec2, Vec3};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use vr_overlay::config::{Config, CURVES, MAX_WIDTH, MIN_WIDTH};
+use vr_overlay::config::{Config, Knob, MAX_WIDTH, MIN_WIDTH};
 use vr_overlay::pointer::{to_absolute, ClickSteady, Fresh, Squeeze, Wheel};
 use vr_overlay::space::{hit_curved, hit_panel, hit_plane, Hit, Pose, Ray};
-use vr_overlay::ui::{self, Action, Dashboard, Panel, Toolbar, Touch, View};
+use vr_overlay::ui::{self, Action, Dashboard, Panel, Settings, Toolbar, Touch, View};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1};
 
-const TOOLBAR_WIDTH: f32 = 0.56;
+const TOOLBAR_WIDTH: f32 = 0.62;
+const SETTINGS_WIDTH: f32 = 0.46;
 const REACH: f32 = 12.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Spot {
     Screen,
-    Toolbar(Option<Action>),
+    /// The toolbar or the settings, and what is under the pointer there.
+    Panel(Option<Action>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -29,6 +31,7 @@ enum Held {
     Panel { offset: Pose, trigger: bool },
     Mouse(Button),
     Key(Action),
+    Slider(Knob),
 }
 
 struct Hand {
@@ -52,9 +55,12 @@ pub struct App {
     capture: Capture,
     toolbar_target: Target,
     dashboard_target: Target,
+    settings_target: Target,
     gfx: Gfx,
     screen: Overlay,
     toolbar: Overlay,
+    settings: Overlay,
+    settings_open: bool,
     dashboard: Overlay,
     thumb: Overlay,
     hands: [Hand; 2],
@@ -69,6 +75,8 @@ pub struct App {
     target: Option<Pose>,
     drawn_toolbar: Option<(View, Touch)>,
     drawn_dashboard: Option<(View, Touch)>,
+    drawn_settings: Option<(View, Touch)>,
+    pictured_at: Instant,
     dashboard_touch: Touch,
     dashboard_at: Option<Action>,
     submitted: bool,
@@ -110,6 +118,8 @@ impl App {
         let screen = vr.create_overlay("vr-overlay.screen", "VR Overlay screen", 10)?;
         let toolbar = vr.create_overlay("vr-overlay.toolbar", "VR Overlay toolbar", 11)?;
         toolbar.width(TOOLBAR_WIDTH);
+        let settings = vr.create_overlay("vr-overlay.settings", "VR Overlay settings", 12)?;
+        settings.width(SETTINGS_WIDTH);
         let (dashboard, thumb) = vr.create_dashboard("vr-overlay.dashboard", "VR Overlay", Dashboard::SIZE)?;
         let hand = |side: &str| -> Res<Hand> {
             let beam = vr.create_overlay(&format!("vr-overlay.beam.{side}"), "VR Overlay pointer", 20)?;
@@ -135,6 +145,9 @@ impl App {
         Ok(App {
             toolbar_target: gfx.target(Toolbar::SIZE).map_err(text)?,
             dashboard_target: gfx.target(Dashboard::SIZE).map_err(text)?,
+            settings_target: gfx.target(Settings::SIZE).map_err(text)?,
+            settings,
+            settings_open: false,
             capture,
             gfx,
             screen,
@@ -152,6 +165,8 @@ impl App {
             target: None,
             drawn_toolbar: None,
             drawn_dashboard: None,
+            drawn_settings: None,
+            pictured_at: Instant::now(),
             dashboard_touch: Touch::default(),
             dashboard_at: None,
             submitted: false,
@@ -191,6 +206,17 @@ impl App {
     /// The toolbar hangs under the screen, slightly forward so it is easy to hit.
     fn toolbar_pose(&self, screen: Pose) -> Pose {
         screen.offset(Vec3::new(0.0, -self.size().y / 2.0 - Self::toolbar_size().y / 2.0 - 0.01, 0.02))
+    }
+
+    fn settings_size() -> Vec2 {
+        Vec2::new(SETTINGS_WIDTH, SETTINGS_WIDTH * Settings::SIZE.1 as f32 / Settings::SIZE.0 as f32)
+    }
+
+    /// The settings stand on the toolbar, in front of the screen, above the
+    /// button that opens them.
+    fn settings_pose(&self, screen: Pose) -> Pose {
+        let up = (Self::toolbar_size().y + Self::settings_size().y) / 2.0;
+        self.toolbar_pose(screen).offset(Vec3::new(TOOLBAR_WIDTH * 0.2, up, 0.05))
     }
 
     fn tick(&mut self) -> Res<()> {
@@ -247,13 +273,22 @@ impl App {
                 let distance = ray.origin.distance(screen.pos);
                 let loose = Hit { uv: Vec2::splat(0.5), distance, point: ray.origin + ray.dir * distance };
                 let hit = hit_plane(ray, screen, self.size()).unwrap_or(loose);
-                return Some((Spot::Toolbar(Some(Action::Grab)), hit));
+                return Some((Spot::Panel(Some(Action::Grab)), hit));
+            }
+            Held::Slider(_) => {
+                return hit_plane(ray, self.settings_pose(screen), Self::settings_size()).map(|h| (Spot::Panel(None), h));
             }
             _ => {}
         }
+        if self.settings_open {
+            if let Some(h) = hit_panel(ray, self.settings_pose(screen), Self::settings_size()) {
+                let (x, y) = (h.uv.x * Settings::SIZE.0 as f32, h.uv.y * Settings::SIZE.1 as f32);
+                return Some((Spot::Panel(Settings.hit(&self.view(), x, y)), h));
+            }
+        }
         if let Some(h) = hit_panel(ray, bar, Self::toolbar_size()) {
             let (x, y) = (h.uv.x * Toolbar::SIZE.0 as f32, h.uv.y * Toolbar::SIZE.1 as f32);
-            return Some((Spot::Toolbar(Toolbar.hit(&self.view(), x, y)), h));
+            return Some((Spot::Panel(Toolbar.hit(&self.view(), x, y)), h));
         }
         self.hit_screen(ray, screen).map(|h| (Spot::Screen, h))
     }
@@ -315,12 +350,21 @@ impl App {
             Held::Key(a) => {
                 if !now.click {
                     self.hands[i].held = Held::Nothing;
-                    if spot == Spot::Toolbar(Some(a)) && !matches!(a, Action::Smaller | Action::Bigger) {
+                    if spot == Spot::Panel(Some(a)) && !matches!(a, Action::Smaller | Action::Bigger) {
                         self.act(a, head);
                     }
                 } else if matches!(a, Action::Smaller | Action::Bigger) && Instant::now() >= self.hands[i].repeat_at {
                     // Resizes smoothly for as long as the key is held.
-                    self.resize(if a == Action::Bigger { 1.0 } else { -1.0 }, dt);
+                    let grow = if a == Action::Bigger { 1.0 } else { -1.0 };
+                    self.keep_footing(|c| c.width *= 1.0 + grow * 0.9 * dt);
+                }
+            }
+            Held::Slider(k) => {
+                if now.click {
+                    self.slide(k, hit);
+                } else {
+                    self.let_go(i);
+                    self.input.buzz(i, 0.25);
                 }
             }
             Held::Panel { offset, trigger } => {
@@ -348,7 +392,7 @@ impl App {
         if (clicked || now.right && !last.right || !other_on_screen) && !other_busy {
             self.active = i;
         }
-        let on_handle = spot == Spot::Toolbar(Some(Action::Grab));
+        let on_handle = spot == Spot::Panel(Some(Action::Grab));
         if (grabbed || clicked && on_handle) && !other_busy {
             if self.config.locked {
                 self.input.buzz(i, 0.6);
@@ -359,7 +403,12 @@ impl App {
             return;
         }
         match spot {
-            Spot::Toolbar(Some(a)) if clicked => {
+            Spot::Panel(Some(Action::Slide(k))) if clicked => {
+                self.hands[i].held = Held::Slider(k);
+                self.slide(k, hit);
+                self.input.buzz(i, 0.4);
+            }
+            Spot::Panel(Some(a)) if clicked => {
                 self.hands[i].held = Held::Key(a);
                 self.hands[i].repeat_at = Instant::now();
                 self.input.buzz(i, 0.4);
@@ -427,6 +476,23 @@ impl App {
 
     fn resize(&mut self, direction: f32, dt: f32) {
         self.config.width = (self.config.width * (1.0 + direction * 0.9 * dt)).clamp(MIN_WIDTH, MAX_WIDTH);
+        self.changed();
+    }
+
+    fn slide(&mut self, k: Knob, hit: Hit) {
+        let t = Settings::slide(hit.uv.x * Settings::SIZE.0 as f32);
+        self.keep_footing(|c| c.set_knob(k, t));
+    }
+
+    /// Changes the size while the bottom edge stays where it is, so the
+    /// controls do not slide away from under the pointer.
+    fn keep_footing(&mut self, change: impl FnOnce(&mut Config)) {
+        let before = self.size().y;
+        change(&mut self.config);
+        self.config.width = self.config.width.clamp(MIN_WIDTH, MAX_WIDTH);
+        let rise = Vec3::Y * (self.size().y - before) / 2.0;
+        self.place = self.place.map(|p| p.offset(rise));
+        self.target = self.target.map(|p| p.offset(rise));
         self.changed();
     }
 
@@ -498,8 +564,9 @@ impl App {
 
     fn act(&mut self, a: Action, head: Pose) {
         match a {
-            Action::Grab | Action::Smaller | Action::Bigger => return,
-            Action::Curve => self.config.curve = CURVES[(self.config.curve_step() + 1) % CURVES.len()],
+            Action::Grab | Action::Smaller | Action::Bigger | Action::Slide(_) => return,
+            Action::ToggleSettings => self.settings_open = !self.settings_open,
+            Action::Rate(n) => self.config.fps = n,
             Action::ToggleLock => self.config.locked = !self.config.locked,
             Action::ToggleVisible => self.config.visible = !self.config.visible,
             Action::BringHere => {
@@ -552,24 +619,27 @@ impl App {
     }
 
     fn view(&self) -> View {
+        let round = |v: f32, step: f32| (v / step).round() * step;
+        let mut config = self.config.clone();
+        config.place = None;
+        config.width = round(config.width, 0.01);
+        config.curve = round(config.curve, 0.001);
+        config.opacity = round(config.opacity, 0.01);
         View {
-            accent: self.config.accent,
             monitor: self.config.monitor,
             monitors: self.monitor_count,
-            // Rounded so the panels are not redrawn for changes nobody can read.
-            width: (self.config.width * 10.0).round() / 10.0,
-            curve: self.config.curve_step(),
-            locked: self.config.locked,
-            visible: self.config.visible,
+            config,
+            settings_open: self.settings_open,
             notice: (self.config.visible && self.capture.blocked()).then(|| "Waiting for Windows to share this monitor".to_string()),
         }
     }
 
-    fn toolbar_touch(&self) -> Touch {
+    fn panel_touch(&self) -> Touch {
         let mut t = Touch::default();
         for h in &self.hands {
             match h.held {
                 Held::Key(a) => t.pressed = Some(a),
+                Held::Slider(k) => t.pressed = Some(Action::Slide(k)),
                 Held::Panel { .. } => t.pressed = Some(Action::Grab),
                 _ => {}
             }
@@ -577,7 +647,7 @@ impl App {
                 continue;
             }
             if let Some(aim) = h.last.aim {
-                if let Some((Spot::Toolbar(Some(a)), _)) = self.aim(Ray::from_pose(aim), h.held) {
+                if let Some((Spot::Panel(Some(a)), _)) = self.aim(Ray::from_pose(aim), h.held) {
                     t.hover = Some(a);
                 }
             }
@@ -586,35 +656,48 @@ impl App {
     }
 
     fn draw(&mut self) -> Res<()> {
-        let new_picture = self.config.visible && self.capture.update(&self.gfx);
+        // A little early is fine: frames arrive in steps of the headset's rate.
+        let due = self.config.fps == 0 || self.pictured_at.elapsed().as_secs_f32() > 0.9 / self.config.fps as f32;
+        let new_picture = self.config.visible && due && self.capture.update(&self.gfx);
         if !self.gfx.alive() {
             return Err("the graphics driver was reset".into());
         }
         if new_picture {
             self.screen.texture(self.capture.target.raw())?;
             self.submitted = true;
+            self.pictured_at = Instant::now();
         }
         if let Some(place) = self.place {
             self.screen.width(self.config.width);
             self.screen.curve(self.config.curve);
+            self.screen.opacity(self.config.opacity);
+            self.settings.place(self.settings_pose(place));
             self.screen.place(place);
             self.toolbar.place(self.toolbar_pose(place));
         }
         let view = self.view();
-        let now = (view.clone(), self.toolbar_touch());
+        let now = (view.clone(), self.panel_touch());
         if self.config.visible && self.drawn_toolbar.as_ref() != Some(&now) {
             self.gfx.show(&self.toolbar_target, &Toolbar.draw(&now.0, now.1)).map_err(text)?;
             self.toolbar.texture(self.toolbar_target.raw())?;
             self.drawn_toolbar = Some(now);
         }
+        let now = (view.clone(), self.panel_touch());
+        if self.settings_open && self.drawn_settings.as_ref() != Some(&now) {
+            self.gfx.show(&self.settings_target, &Settings.draw(&now.0, now.1)).map_err(text)?;
+            self.settings.texture(self.settings_target.raw())?;
+            self.drawn_settings = Some(now);
+        }
         let now = (view, self.dashboard_touch);
-        if self.drawn_dashboard.as_ref() != Some(&now) {
+        let wanted = self.drawn_dashboard.is_none() || self.vr.dashboard_open();
+        if wanted && self.drawn_dashboard.as_ref() != Some(&now) {
             self.gfx.show(&self.dashboard_target, &Dashboard.draw(&now.0, now.1)).map_err(text)?;
             self.dashboard.texture(self.dashboard_target.raw())?;
             self.drawn_dashboard = Some(now);
         }
         self.screen.show(self.config.visible && self.submitted);
         self.toolbar.show(self.config.visible);
+        self.settings.show(self.config.visible && self.settings_open);
         Ok(())
     }
 }

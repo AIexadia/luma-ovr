@@ -2,11 +2,15 @@
 
 mod dashboard;
 mod draw;
+mod settings;
 mod toolbar;
 
 pub use dashboard::Dashboard;
 pub use draw::{Canvas, Rect};
+pub use settings::Settings;
 pub use toolbar::Toolbar;
+
+use crate::config::{Config, Knob};
 
 use tiny_skia::Pixmap;
 
@@ -17,7 +21,9 @@ pub enum Action {
     NextMonitor,
     Smaller,
     Bigger,
-    Curve,
+    ToggleSettings,
+    Slide(Knob),
+    Rate(u32),
     ToggleLock,
     ToggleVisible,
     BringHere,
@@ -25,20 +31,19 @@ pub enum Action {
     Quit,
 }
 
+pub const RATES: [u32; 4] = [15, 30, 60, 0];
 pub const ACCENTS: [[u8; 3]; 5] =
     [[0xff, 0x6a, 0x45], [0x4c, 0xc4, 0xff], [0xff, 0xd1, 0x66], [0xf4, 0x8f, 0xb8], [0xf2, 0xf2, 0xee]];
 
 /// What the panels show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
-    pub accent: [u8; 3],
     pub monitor: usize,
     pub monitors: usize,
-    pub width: f32,
-    /// 0 is flat; higher is more curved.
-    pub curve: usize,
-    pub locked: bool,
-    pub visible: bool,
+    /// The screen's settings, rounded so that changes too small to see do not
+    /// cause a redraw.
+    pub config: Config,
+    pub settings_open: bool,
     /// Something that went wrong, in words the person can act on.
     pub notice: Option<String>,
 }

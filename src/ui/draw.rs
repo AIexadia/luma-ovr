@@ -50,12 +50,8 @@ pub enum Key {
 pub mod icon {
     pub const MINUS: &str = "M5 12h14";
     pub const PLUS: &str = "M12 5v14M5 12h14";
-    /// Flat, gentle, strong.
-    pub const CURVES: [&str; 3] = [
-        "M3 7h18v10H3z",
-        "M3 6q9 3 18 0v12q-9-3-18 0z",
-        "M3 4q9 7 18 0v16q-9-7-18 0z",
-    ];
+    pub const SLIDERS: &str = "M4 8h9M19 8h1M4 16h1M11 16h9M16 5.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5M8 13.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5";
+    pub const CLOSE: &str = "M6 6l12 12M18 6L6 18";
     pub const LOCK: &str = "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3";
     pub const UNLOCK: &str = "M6 11h12v9H6zM8.5 11V7a3.5 3.5 0 0 1 6.8-1.2";
     pub const HIDE: &str = "M2 12s4-6.5 10-6.5S22 12 22 12s-4 6.5-10 6.5S2 12 2 12zM12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5M4 20L20 4";
@@ -192,6 +188,33 @@ impl Canvas {
         let [cr, cg, cb] = accent;
         self.fill(r, r.h / 2.0, Shader::SolidColor(color([cr, cg, cb, 255])));
         self.edge(r, r.h / 2.0, 1.5, vertical(r, &[(0.0, [255, 255, 255, 130]), (0.6, [255, 255, 255, 0]), (1.0, [255, 255, 255, 0])]));
+    }
+
+    /// The shiny white knob of sliders and switches.
+    pub fn knob(&mut self, x: f32, y: f32, r: f32) {
+        self.shadow(Rect::new(x - r, y - r, 2.0 * r, 2.0 * r), r, 12.0, 5.0, 130);
+        let box_ = Rect::new(x - r, y - r, 2.0 * r, 2.0 * r);
+        self.fill(box_, r, vertical(box_, &[(0.0, [255, 255, 255, 255]), (1.0, [0xd2, 0xd4, 0xd9, 255])]));
+    }
+
+    pub fn flat(&mut self, r: Rect, radius: f32, c: Rgba) {
+        self.fill(r, radius, Shader::SolidColor(color(c)));
+    }
+
+    /// A screen seen from the front, bent by `curve` (0 to 1).
+    pub fn bent_screen(&mut self, r: Rect, curve: f32, fill: Rgba) {
+        let (l, t, rt, b, cx) = (r.x, r.y, r.x + r.w, r.y + r.h, r.x + r.w / 2.0);
+        let (out, inn) = (r.h * 0.10 * curve, r.h * 0.62 * curve);
+        let mut p = PathBuilder::new();
+        p.move_to(l, t - out);
+        p.quad_to(cx, t + inn, rt, t - out);
+        p.line_to(rt, b + out);
+        p.quad_to(cx, b - inn, l, b + out);
+        p.close();
+        let Some(p) = p.finish() else { return };
+        self.map.fill_path(&p, &paint(Shader::SolidColor(color(fill))), FillRule::Winding, Transform::identity(), None);
+        let stroke = Stroke { width: 4.0, line_join: LineJoin::Round, ..Stroke::default() };
+        self.map.stroke_path(&p, &paint(Shader::SolidColor(color(INK))), &stroke, Transform::identity(), None);
     }
 
     /// Draws a 24 by 24 line icon centred on a point.

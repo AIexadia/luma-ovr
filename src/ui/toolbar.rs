@@ -18,7 +18,7 @@ impl Panel for Toolbar {
             (Action::NextMonitor, Rect::new(272.0, TOP, 170.0, KEY)),
             (Action::Smaller, key(0, KEY)),
             (Action::Bigger, key(1, KEY)),
-            (Action::Curve, key(2, KEY)),
+            (Action::ToggleSettings, key(2, KEY)),
             (Action::ToggleLock, key(3, KEY)),
             (Action::ToggleVisible, key(4, KEY)),
         ]
@@ -33,13 +33,13 @@ impl Panel for Toolbar {
             match action {
                 Action::Grab => {
                     let (cx, cy) = r.center();
-                    let live = !view.locked && (touch.hover == Some(action) || touch.pressed == Some(action));
+                    let live = !view.config.locked && (touch.hover == Some(action) || touch.pressed == Some(action));
                     let w = if live { 176.0 } else { 150.0 };
                     let bar = Rect::new(cx - w / 2.0, cy - 7.0, w, 14.0);
-                    if view.locked {
+                    if view.config.locked {
                         c.well(bar, 7.0);
                     } else {
-                        c.pill(bar, view.accent);
+                        c.pill(bar, view.config.accent);
                     }
                 }
                 Action::NextMonitor => {
@@ -49,13 +49,15 @@ impl Panel for Toolbar {
                     c.text_centered(Face::Body(600.0), 29.0, center, INK, &label);
                 }
                 _ => {
-                    let on = (action == Action::ToggleLock && view.locked).then_some(view.accent);
+                    let lit = action == Action::ToggleLock && view.config.locked
+                        || action == Action::ToggleSettings && view.settings_open;
+                    let on = lit.then_some(view.config.accent);
                     let face = c.key(r, 26.0, key_state(touch, action, on));
                     let path = match action {
                         Action::Smaller => icon::MINUS,
                         Action::Bigger => icon::PLUS,
-                        Action::Curve => icon::CURVES[view.curve.min(2)],
-                        Action::ToggleLock if view.locked => icon::LOCK,
+                        Action::ToggleSettings => icon::SLIDERS,
+                        Action::ToggleLock if view.config.locked => icon::LOCK,
                         Action::ToggleLock => icon::UNLOCK,
                         _ => icon::HIDE,
                     };
