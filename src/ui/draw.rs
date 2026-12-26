@@ -51,13 +51,17 @@ pub mod icon {
     pub const MINUS: &str = "M5 12h14";
     pub const PLUS: &str = "M12 5v14M5 12h14";
     pub const SLIDERS: &str = "M4 8h9M19 8h1M4 16h1M11 16h9M16 5.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5M8 13.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5";
+    pub const MONITOR: &str = "M3 4h18v12H3zM8 20h8M12 16v4";
+    pub const WINDOW: &str = "M3 5h18v14H3zM3 9h18M6 7h.01";
+    pub const KEYBOARD: &str = "M2 6h20v12H2zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10";
+    pub const SAVE: &str = "M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6";
+    pub const NEXT: &str = "M9 5l7 7l-7 7";
     pub const CLOSE: &str = "M6 6l12 12M18 6L6 18";
     pub const LOCK: &str = "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3";
     pub const UNLOCK: &str = "M6 11h12v9H6zM8.5 11V7a3.5 3.5 0 0 1 6.8-1.2";
     pub const HIDE: &str = "M2 12s4-6.5 10-6.5S22 12 22 12s-4 6.5-10 6.5S2 12 2 12zM12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5M4 20L20 4";
     pub const SHOW: &str = "M2 12s4-6.5 10-6.5S22 12 22 12s-4 6.5-10 6.5S2 12 2 12zM12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5";
     pub const HERE: &str = "M3 5h18v11H3zM12 23v-5M9 20.5l3-3l3 3";
-    pub const SWITCH: &str = "M4 8h15M15 4l4 4l-4 4M20 16H5M9 12l-4 4l4 4";
     pub const QUIT: &str = "M12 3v8M7 6a8 8 0 1 0 10 0";
 }
 
@@ -215,6 +219,17 @@ impl Canvas {
         self.fill(box_, r, vertical(box_, &[(0.0, [255, 255, 255, 255]), (1.0, [0xd2, 0xd4, 0xd9, 255])]));
     }
 
+    /// An on/off switch, 104 by 60.
+    pub fn switch(&mut self, x: f32, y: f32, on: bool, accent: [u8; 3]) {
+        let s = Rect::new(x, y, 104.0, 60.0);
+        if on {
+            self.pill(s, accent);
+        } else {
+            self.well(s, 30.0);
+        }
+        self.knob(if on { x + 74.0 } else { x + 30.0 }, y + 30.0, 23.0);
+    }
+
     pub fn flat(&mut self, r: Rect, radius: f32, c: Rgba) {
         self.fill(r, radius, Shader::SolidColor(color(c)));
     }
@@ -365,11 +380,11 @@ pub fn ink_on(accent: [u8; 3]) -> Rgba {
 }
 
 pub fn key_state(touch: super::Touch, action: super::Action, on: Option<[u8; 3]>) -> Key {
-    if touch.pressed == Some(action) {
+    if touch.presses(action) {
         Key::Down
     } else if let Some(accent) = on {
         Key::On(accent)
-    } else if touch.hover == Some(action) {
+    } else if touch.hovers(action) {
         Key::Hover
     } else {
         Key::Idle

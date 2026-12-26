@@ -1,14 +1,21 @@
 //! A thin, safe layer over the parts of SteamVR the app uses.
 
 use crate::openvr_sys::{self as sys, EVRInputError, EVROverlayError, VROverlayFlags};
-use glam::{Vec2, Vec3};
+use glam::Vec2;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::Path;
+use std::time::Instant;
+use sys::ETrackedDeviceProperty as Prop;
 use vr_overlay::space::Pose;
+use vr_overlay::stage::{HandInput, Shown, Tab};
+use vr_overlay::widget::{tracker_label, Device};
 
 /// Positions are kept in the tracking system's own room coordinates. Those do
 /// not change when the play space is recentred or dragged, so screens stay put.
 const ROOM: sys::ETrackingUniverseOrigin::Type = sys::ETrackingUniverseOrigin::ETrackingUniverseOrigin_TrackingUniverseRawAndUncalibrated;
+
+const DEVICES: usize = 64;
+const APP_KEY: &str = "aiexadia.vr-overlay";
 
 pub type Handle = u64;
 
@@ -40,7 +47,11 @@ pub struct Vr {
     overlay: &'static sys::VR_IVROverlay_FnTable,
     input: &'static sys::VR_IVRInput_FnTable,
     settings: &'static sys::VR_IVRSettings_FnTable,
+    apps: &'static sys::VR_IVRApplications_FnTable,
     restore_priority: bool,
+    /// Devices by their number in SteamVR, without their poses.
+    known: Vec<(usize, Device)>,
+    looked_at: Option<Instant>,
 }
 
 impl Vr {
@@ -82,8 +93,11 @@ impl Vr {
                 overlay: &*(table(sys::IVROverlay_Version)? as *const _),
                 input: &*(table(sys::IVRInput_Version)? as *const _),
                 settings: &*(table(sys::IVRSettings_Version)? as *const _),
+                apps: &*(table(sys::IVRApplications_Version)? as *const _),
                 lib,
                 restore_priority: false,
+                known: Vec::new(),
+                looked_at: None,
             })
         }
     }
@@ -109,12 +123,80 @@ impl Vr {
         index.max(0) as u32
     }
 
-    pub fn head(&self) -> Option<Pose> {
+    /// Where everything will be when the next frame reaches the eyes.
+    fn poses(&self) -> [sys::TrackedDevicePose_t; DEVICES] {
         unsafe {
-            let mut p: sys::TrackedDevicePose_t = std::mem::zeroed();
-            call!(self.system, GetDeviceToAbsoluteTrackingPose, ROOM, 0.0, &mut p, 1);
-            p.bPoseIsValid.then(|| Pose::from_rows(&p.mDeviceToAbsoluteTracking.m))
+            let float = |p| {
+                let mut err = 0;
+                let v = call!(self.system, GetFloatTrackedDeviceProperty, 0, p, &mut err);
+                if err == 0 { v } else { 0.0 }
+            };
+            let rate = float(Prop::ETrackedDeviceProperty_Prop_DisplayFrequency_Float).max(60.0);
+            let delay = float(Prop::ETrackedDeviceProperty_Prop_SecondsFromVsyncToPhotons_Float);
+            let (mut since, mut frame) = (0.0, 0);
+            call!(self.system, GetTimeSinceLastVsync, &mut since, &mut frame);
+            let ahead = (1.0 / rate - since + delay).clamp(0.0, 0.05);
+            let mut p: [sys::TrackedDevicePose_t; DEVICES] = std::mem::zeroed();
+            call!(self.system, GetDeviceToAbsoluteTrackingPose, ROOM, ahead, p.as_mut_ptr(), DEVICES as u32);
+            p
         }
+    }
+
+    /// The head, and every controller and tracker that is on.
+    pub fn tracked(&mut self) -> (Option<Pose>, Vec<Device>) {
+        if self.looked_at.is_none_or(|t| t.elapsed().as_millis() > 1000) {
+            self.known = self.look_for_devices();
+            self.looked_at = Some(Instant::now());
+        }
+        let poses = self.poses();
+        let pose = |i: usize| poses[i].bPoseIsValid.then(|| Pose::from_rows(&poses[i].mDeviceToAbsoluteTracking.m));
+        (pose(0), self.known.iter().map(|(i, d)| Device { pose: pose(*i), ..d.clone() }).collect())
+    }
+
+    /// Names and batteries change slowly and are asked for once a second.
+    fn look_for_devices(&self) -> Vec<(usize, Device)> {
+        use sys::{ETrackedControllerRole as Role, ETrackedDeviceClass as Class};
+        let text = |i: u32, p| unsafe {
+            let (mut buf, mut err) = ([0u8; 256], 0);
+            call!(self.system, GetStringTrackedDeviceProperty, i, p, buf.as_mut_ptr() as _, buf.len() as u32, &mut err);
+            CStr::from_bytes_until_nul(&buf).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+        };
+        let mut found = Vec::new();
+        let mut nameless = 0;
+        for i in 1..DEVICES as u32 {
+            let (on, class, role) = unsafe {
+                (
+                    call!(self.system, IsTrackedDeviceConnected, i),
+                    call!(self.system, GetTrackedDeviceClass, i),
+                    call!(self.system, GetControllerRoleForTrackedDeviceIndex, i),
+                )
+            };
+            let (id, label) = match (class, role) {
+                _ if !on => continue,
+                (_, Role::ETrackedControllerRole_TrackedControllerRole_LeftHand) => ("left".into(), "Left hand".into()),
+                (_, Role::ETrackedControllerRole_TrackedControllerRole_RightHand) => ("right".into(), "Right hand".into()),
+                (Class::ETrackedDeviceClass_TrackedDeviceClass_GenericTracker, _) => {
+                    nameless += 1;
+                    let kind = text(i, Prop::ETrackedDeviceProperty_Prop_ControllerType_String);
+                    (text(i, Prop::ETrackedDeviceProperty_Prop_SerialNumber_String), tracker_label(&kind, nameless))
+                }
+                _ => continue,
+            };
+            let (battery, charging) = unsafe {
+                let mut err = 0;
+                let has = call!(self.system, GetBoolTrackedDeviceProperty, i, Prop::ETrackedDeviceProperty_Prop_DeviceProvidesBatteryStatus_Bool, &mut err);
+                let level = call!(self.system, GetFloatTrackedDeviceProperty, i, Prop::ETrackedDeviceProperty_Prop_DeviceBatteryPercentage_Float, &mut err);
+                let known = has && err == 0;
+                let charging = call!(self.system, GetBoolTrackedDeviceProperty, i, Prop::ETrackedDeviceProperty_Prop_DeviceIsCharging_Bool, &mut err);
+                (known.then_some(level.clamp(0.0, 1.0)), charging && err == 0)
+            };
+            found.push((i as usize, Device { id, label, pose: None, battery, charging }));
+        }
+        found
+    }
+
+    pub fn autostart(&self) -> Autostart {
+        Autostart { apps: self.apps }
     }
 
     /// True once SteamVR asks the app to close.
@@ -137,11 +219,10 @@ impl Vr {
         unsafe { call!(self.overlay, WaitFrameSync, 40) == 0 }
     }
 
-    pub fn create_overlay(&self, key: &str, name: &str, sort: u32) -> Result<Overlay, String> {
+    pub fn create_overlay(&self, key: &str, name: &str) -> Result<Overlay, String> {
         let mut h = 0;
         let (key, name) = (c(key), c(name));
         check("CreateOverlay", unsafe { call!(self.overlay, CreateOverlay, key.as_ptr() as _, name.as_ptr() as _, &mut h) })?;
-        unsafe { call!(self.overlay, SetOverlaySortOrder, h, sort) };
         let o = Overlay { api: self.overlay, handle: h };
         o.flag(VROverlayFlags::VROverlayFlags_IsPremultiplied);
         o.flag(VROverlayFlags::VROverlayFlags_NoBackside);
@@ -240,47 +321,50 @@ pub struct Overlay {
     handle: Handle,
 }
 
-pub enum Mouse {
-    Move(Vec2),
-    Down(Vec2),
-    Up,
-    Leave,
-}
-
 impl Overlay {
     fn flag(&self, f: VROverlayFlags::Type) {
         unsafe { call!(self.api, SetOverlayFlag, self.handle, f, true) };
     }
 
-    pub fn show(&self, on: bool) {
-        unsafe {
-            if on {
-                call!(self.api, ShowOverlay, self.handle);
-            } else {
-                call!(self.api, HideOverlay, self.handle);
-            }
-        }
+    pub fn hide(&self) {
+        unsafe { call!(self.api, HideOverlay, self.handle) };
     }
 
     pub fn width(&self, metres: f32) {
         unsafe { call!(self.api, SetOverlayWidthInMeters, self.handle, metres) };
     }
 
-    /// Below 1, pixels are drawn taller than wide.
-    pub fn pixel_aspect(&self, a: f32) {
-        unsafe { call!(self.api, SetOverlayTexelAspect, self.handle, a) };
+    /// Shows it as asked. `last` is what was asked before, to skip repeats.
+    pub fn show(&self, s: &Shown, last: Option<&Shown>, pixels: (u32, u32)) {
+        let new = |same: fn(&Shown, &Shown) -> bool| last.is_none_or(|l| !same(l, s));
+        unsafe {
+            if new(|a, b| a.width == b.width && a.height == b.height) {
+                self.width(s.width);
+                // Below 1, pixels are drawn taller than wide.
+                let square = pixels.1 as f32 / pixels.0 as f32;
+                let stretch = s.height.map_or(1.0, |h| s.width * square / h);
+                call!(self.api, SetOverlayTexelAspect, self.handle, stretch);
+            }
+            if new(|a, b| a.curve == b.curve) {
+                call!(self.api, SetOverlayCurvature, self.handle, s.curve);
+            }
+            if new(|a, b| a.alpha == b.alpha) {
+                call!(self.api, SetOverlayAlpha, self.handle, s.alpha);
+            }
+            if new(|a, b| a.sort == b.sort) {
+                call!(self.api, SetOverlaySortOrder, self.handle, s.sort);
+            }
+            if new(|a, b| a.pose == b.pose) {
+                call!(self.api, SetOverlayTransformAbsolute, self.handle, ROOM, &mut rows(s.pose));
+            }
+            if last.is_none() {
+                call!(self.api, ShowOverlay, self.handle);
+            }
+        }
     }
 
-    pub fn place(&self, p: Pose) {
-        unsafe { call!(self.api, SetOverlayTransformAbsolute, self.handle, ROOM, &mut rows(p)) };
-    }
-
-    pub fn opacity(&self, amount: f32) {
-        unsafe { call!(self.api, SetOverlayAlpha, self.handle, amount) };
-    }
-
-    pub fn curve(&self, amount: f32) {
-        unsafe { call!(self.api, SetOverlayCurvature, self.handle, amount) };
+    pub fn destroy(self) {
+        unsafe { call!(self.api, DestroyOverlay, self.handle) };
     }
 
     /// `texture` is an ID3D11Texture2D pointer.
@@ -302,7 +386,7 @@ impl Overlay {
     }
 
     /// Mouse events SteamVR sends to a dashboard panel, y counted from the top.
-    pub fn mouse(&self, height: f32) -> Vec<Mouse> {
+    pub fn mouse(&self, height: f32) -> Vec<Tab> {
         let mut out = Vec::new();
         unsafe {
             let mut e: sys::VREvent_t = std::mem::zeroed();
@@ -313,15 +397,47 @@ impl Overlay {
                     Vec2::new(m.x, height - m.y)
                 };
                 match e.eventType as i32 {
-                    T::EVREventType_VREvent_MouseMove => out.push(Mouse::Move(at())),
-                    T::EVREventType_VREvent_MouseButtonDown => out.push(Mouse::Down(at())),
-                    T::EVREventType_VREvent_MouseButtonUp => out.push(Mouse::Up),
-                    T::EVREventType_VREvent_MouseLeave => out.push(Mouse::Leave),
+                    T::EVREventType_VREvent_MouseMove => out.push(Tab::Move(at())),
+                    T::EVREventType_VREvent_MouseButtonDown => out.push(Tab::Down(at())),
+                    T::EVREventType_VREvent_MouseButtonUp => out.push(Tab::Up),
+                    T::EVREventType_VREvent_MouseLeave => out.push(Tab::Leave),
                     _ => {}
                 }
             }
         }
         out
+    }
+}
+
+/// SteamVR's own list of apps to start.
+#[derive(Clone, Copy)]
+pub struct Autostart {
+    apps: &'static sys::VR_IVRApplications_FnTable,
+}
+
+impl Autostart {
+    /// Whether SteamVR starts the app by itself.
+    pub fn is_on(&self) -> bool {
+        let key = c(APP_KEY);
+        unsafe { call!(self.apps, IsApplicationInstalled, key.as_ptr() as _) && call!(self.apps, GetApplicationAutoLaunch, key.as_ptr() as _) }
+    }
+
+    /// `manifest` tells SteamVR where the app is. Switched off, SteamVR
+    /// forgets the app again.
+    pub fn set(&self, manifest: &Path, on: bool) -> Result<(), String> {
+        let (key, path) = (c(APP_KEY), c(&manifest.to_string_lossy()));
+        let e = unsafe {
+            if on {
+                match call!(self.apps, AddApplicationManifest, path.as_ptr() as _, false) {
+                    0 => call!(self.apps, SetApplicationAutoLaunch, key.as_ptr() as _, true),
+                    e => e,
+                }
+            } else {
+                call!(self.apps, SetApplicationAutoLaunch, key.as_ptr() as _, false);
+                call!(self.apps, RemoveApplicationManifest, path.as_ptr() as _)
+            }
+        };
+        if e == 0 { Ok(()) } else { Err(format!("SteamVR refused that (error {e})")) }
     }
 }
 
@@ -338,18 +454,6 @@ pub struct Input {
     grab: u64,
     squeeze: u64,
     stick: u64,
-}
-
-#[derive(Clone, Copy, Default)]
-pub struct HandInput {
-    pub aim: Option<Pose>,
-    pub click: bool,
-    pub right: bool,
-    pub middle: bool,
-    pub grab: bool,
-    /// Grip force on Index controllers, 0 to 1.
-    pub squeeze: f32,
-    pub stick: Vec2,
 }
 
 impl Input {
@@ -373,7 +477,6 @@ impl Input {
         }
         [0, 1].map(|i| self.hand(self.hands[i]))
     }
-
 
     fn hand(&self, hand: u64) -> HandInput {
         unsafe {
@@ -406,15 +509,6 @@ impl Input {
     pub fn buzz(&self, hand: usize, strength: f32) {
         unsafe { call!(self.api, TriggerHapticVibrationAction, self.haptic, 0.0, 0.01, 160.0, strength, self.hands[hand]) };
     }
-}
-
-/// Lays the beam texture between two points, `thickness` metres across.
-pub fn lay_beam(o: &Overlay, from: Vec3, to: Vec3, eye: Vec3, thickness: f32) {
-    let length = from.distance(to).max(0.01);
-    o.width(length);
-    // The picture is 16 times as long as it is tall.
-    o.pixel_aspect(length / 16.0 / thickness);
-    o.place(vr_overlay::space::beam_pose(from, to, eye));
 }
 
 #[cfg(test)]

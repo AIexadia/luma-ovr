@@ -7,12 +7,16 @@ mod capture;
 #[cfg(windows)]
 mod gfx;
 #[cfg(windows)]
+mod keys;
+#[cfg(windows)]
 mod mouse;
 #[cfg(windows)]
 #[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code)]
 mod openvr_sys;
 #[cfg(windows)]
 mod vr;
+#[cfg(windows)]
+mod window;
 
 #[cfg(not(windows))]
 fn main() {
@@ -31,6 +35,7 @@ mod start {
     use windows::core::{w, HSTRING};
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
     use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
     use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -74,6 +79,8 @@ mod start {
             }
             // Without this, scaled monitors report the wrong size.
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            // For reading single windows.
+            let _ = RoInitialize(RO_INIT_MULTITHREADED);
         }
         if !folder.join("input").join("actions.json").exists() {
             say("Some of the app's files are missing. Unzip the whole folder first, then start VR Overlay from there.", MB_ICONWARNING);

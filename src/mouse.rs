@@ -1,14 +1,8 @@
 //! Sends mouse input to Windows.
 
+use vr_overlay::stage::Button;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Button {
-    Left,
-    Right,
-    Middle,
-}
 
 fn send(x: i32, y: i32, data: i32, flags: MOUSE_EVENT_FLAGS) {
     let i = INPUT {

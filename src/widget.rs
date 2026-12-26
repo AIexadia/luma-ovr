@@ -21,6 +21,17 @@ pub struct Device {
     pub charging: bool,
 }
 
+/// A tracker's name from what SteamVR calls its kind, such as
+/// "vive_tracker_waist". `n` tells apart those without a role.
+pub fn tracker_label(kind: &str, n: usize) -> String {
+    let role = kind.strip_prefix("vive_tracker_").unwrap_or_default().replace('_', " ");
+    match role.as_str() {
+        "" | "undefined" | "handed" => format!("Tracker {n}"),
+        "waist" => "Hip".into(),
+        r => r[..1].to_uppercase() + &r[1..],
+    }
+}
+
 /// What a widget sees each frame.
 pub struct World<'a> {
     pub head: Pose,
@@ -173,5 +184,18 @@ pub trait Widget {
     /// The widget's own settings, kept in settings.json under its name.
     fn save(&self) -> serde_json::Value {
         serde_json::Value::Null
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trackers_get_readable_names() {
+        assert_eq!(tracker_label("vive_tracker_waist", 1), "Hip");
+        assert_eq!(tracker_label("vive_tracker_left_foot", 1), "Left foot");
+        assert_eq!(tracker_label("vive_tracker", 2), "Tracker 2");
+        assert_eq!(tracker_label("", 3), "Tracker 3");
     }
 }

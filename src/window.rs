@@ -1,0 +1,211 @@
+//! Finds other programs' windows, shows them and brings them to the front.
+
+use crate::gfx::{Gfx, Source as Texture, Target};
+use vr_overlay::config::Source;
+use windows::core::{factory, h, Interface, Result, BOOL, PWSTR};
+use windows::Foundation::Metadata::ApiInformation;
+use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+use windows::Graphics::DirectX::DirectXPixelFormat;
+use windows::Graphics::SizeInt32;
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_BOX, D3D11_TEXTURE2D_DESC};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::System::Threading::{
+    GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
+use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+fn process(w: HWND) -> u32 {
+    let mut id = 0;
+    unsafe { GetWindowThreadProcessId(w, Some(&mut id)) };
+    id
+}
+
+fn program(w: HWND) -> Option<String> {
+    let mut path = [0u16; 1024];
+    let mut len = path.len() as u32;
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process(w)).ok()?;
+        let got = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(p);
+        got.ok()?;
+    }
+    let path = String::from_utf16_lossy(&path[..len as usize]);
+    path.rsplit('\\').next().map(String::from)
+}
+
+fn describe(w: HWND) -> Option<Source> {
+    let mut buf = [0u16; 512];
+    let len = unsafe { GetWindowTextW(w, &mut buf) } as usize;
+    let title = String::from_utf16_lossy(&buf[..len]);
+    let len = unsafe { GetClassNameW(w, &mut buf) } as usize;
+    let class = String::from_utf16_lossy(&buf[..len]);
+    Some(Source::Window { exe: program(w)?, class, title })
+}
+
+/// Windows a person would recognise as such: visible, titled, and not a part
+/// of the desktop or of another window.
+fn is_real(w: HWND) -> bool {
+    unsafe {
+        let mut cloaked = 0u32;
+        // Store apps keep invisible windows around that claim to be visible.
+        let _ = DwmGetWindowAttribute(w, DWMWA_CLOAKED, &mut cloaked as *mut _ as _, 4);
+        IsWindowVisible(w).as_bool()
+            && cloaked == 0
+            && GetWindowTextLengthW(w) > 0
+            && GetWindow(w, GW_OWNER).map_or(true, |o| o.is_invalid())
+            && GetWindowLongPtrW(w, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 == 0
+            && process(w) != GetCurrentProcessId()
+    }
+}
+
+/// Every open window, the most recently used first.
+pub fn all() -> Vec<(HWND, Source)> {
+    unsafe extern "system" fn add(w: HWND, list: LPARAM) -> BOOL {
+        let list = &mut *(list.0 as *mut Vec<HWND>);
+        list.push(w);
+        true.into()
+    }
+    let mut found: Vec<HWND> = Vec::new();
+    let _ = unsafe { EnumWindows(Some(add), LPARAM(&mut found as *mut _ as isize)) };
+    let shell = |s: &Source| matches!(s, Source::Window { class, .. } if class == "Progman" || class == "Shell_TrayWnd");
+    found.into_iter().filter(|w| is_real(*w)).filter_map(|w| Some((w, describe(w)?))).filter(|(_, s)| !shell(s)).collect()
+}
+
+/// The open window that `wanted` describes. Titles change, so any window of
+/// the same program and kind will do if none has the same title.
+pub fn find(wanted: &Source, taken: &[HWND]) -> Option<HWND> {
+    let Source::Window { exe, class, title } = wanted else { return None };
+    let alike: Vec<_> = all()
+        .into_iter()
+        .filter(|(w, _)| !taken.contains(w))
+        .filter_map(|(w, s)| match s {
+            Source::Window { exe: e, class: c, title: t } if e == *exe && c == *class => Some((w, t)),
+            _ => None,
+        })
+        .collect();
+    alike.iter().find(|(_, t)| t == title).or(alike.first()).map(|(w, _)| *w)
+}
+
+pub struct WindowCapture {
+    pub window: HWND,
+    device: IDirect3DDevice,
+    pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    pool_size: SizeInt32,
+    screen: Option<Texture>,
+    pub target: Option<Target>,
+}
+
+impl WindowCapture {
+    pub fn new(gfx: &Gfx, window: HWND) -> Result<WindowCapture> {
+        unsafe {
+            if IsIconic(window).as_bool() {
+                // A minimised window has no picture. Bring it back without
+                // taking the keyboard away from what is in front.
+                let _ = ShowWindowAsync(window, SW_SHOWNOACTIVATE);
+            }
+            let dxgi: IDXGIDevice = gfx.device.cast()?;
+            let device: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()?;
+            let item: GraphicsCaptureItem = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForWindow(window)?;
+            let size = at_least_one(item.Size()?);
+            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
+            let session = pool.CreateCaptureSession(&item)?;
+            // Windows 11 can leave out the yellow frame; Windows 10 insists on it.
+            let class = h!("Windows.Graphics.Capture.GraphicsCaptureSession");
+            if ApiInformation::IsPropertyPresent(class, h!("IsBorderRequired")).unwrap_or(false) {
+                let _ = session.SetIsBorderRequired(false);
+            }
+            session.StartCapture()?;
+            Ok(WindowCapture { window, device, pool, session, pool_size: size, screen: None, target: None })
+        }
+    }
+
+    pub fn open(&self) -> bool {
+        unsafe { IsWindow(Some(self.window)) }.as_bool()
+    }
+
+    /// Fetches the newest picture. True if `target` changed.
+    pub fn update(&mut self, gfx: &Gfx) -> Result<bool> {
+        let mut newest = None;
+        // No frame waiting is reported as an error without a code.
+        while let Ok(f) = self.pool.TryGetNextFrame() {
+            newest = Some(f);
+        }
+        let Some(frame) = newest else { return Ok(false) };
+        let content = at_least_one(frame.ContentSize()?);
+        unsafe {
+            let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+            let texture: ID3D11Texture2D = access.GetInterface()?;
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            texture.GetDesc(&mut d);
+            let size = (d.Width.min(content.Width as u32), d.Height.min(content.Height as u32));
+            if self.screen.as_ref().is_none_or(|s| s.size != size) {
+                self.screen = Some(gfx.source(size, DXGI_FORMAT_B8G8R8A8_UNORM, None)?);
+                self.target = Some(gfx.target(size)?);
+            }
+            if let (Some(screen), Some(target)) = (&self.screen, &self.target) {
+                let part = D3D11_BOX { left: 0, top: 0, front: 0, right: size.0, bottom: size.1, back: 1 };
+                gfx.ctx.CopySubresourceRegion(&screen.texture, 0, 0, 0, 0, &texture, 0, Some(&part));
+                gfx.compose(target, screen, 0, None);
+            }
+        }
+        drop(frame);
+        if content != self.pool_size {
+            self.pool.Recreate(&self.device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, content)?;
+            self.pool_size = content;
+        }
+        Ok(true)
+    }
+}
+
+impl Drop for WindowCapture {
+    fn drop(&mut self) {
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+    }
+}
+
+fn at_least_one(s: SizeInt32) -> SizeInt32 {
+    SizeInt32 { Width: s.Width.max(1), Height: s.Height.max(1) }
+}
+
+/// Left, top, width, height on the virtual desktop, as captured.
+pub fn area(w: HWND) -> Option<[i32; 4]> {
+    let mut r = RECT::default();
+    unsafe { DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32) }.ok()?;
+    let minimised = unsafe { IsIconic(w) }.as_bool();
+    (!minimised && r.right > r.left && r.bottom > r.top).then_some([r.left, r.top, r.right - r.left, r.bottom - r.top])
+}
+
+/// Whether the mouse would reach this window, or a menu of it, at that spot.
+pub fn uncovered(w: HWND, x: i32, y: i32) -> bool {
+    let top = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+    top == w || !top.is_invalid() && process(top) == process(w) && !is_real(top)
+}
+
+/// Brings a window above the others. The click that follows makes it active.
+pub fn raise(w: HWND) {
+    unsafe {
+        // Asking a frozen program to move would freeze this one too.
+        if IsHungAppWindow(w).as_bool() {
+            return;
+        }
+        if IsIconic(w).as_bool() {
+            let _ = ShowWindow(w, SW_RESTORE);
+        }
+        if GetWindowLongPtrW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 {
+            return;
+        }
+        // Windows only lets the active program put windows in front, but lets
+        // anyone pin a window on top. Unpinned again, it stays in front.
+        for z in [HWND_TOPMOST, HWND_NOTOPMOST] {
+            let _ = SetWindowPos(w, Some(z), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+}

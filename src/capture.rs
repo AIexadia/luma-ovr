@@ -62,9 +62,9 @@ impl Capture {
         self.area[3] as f32 / self.area[2] as f32
     }
 
-    /// True while Windows is refusing to show the monitor.
-    pub fn blocked(&self) -> bool {
-        self.live.is_none()
+    /// There has been a picture. It stays up while Windows refuses new ones.
+    pub fn ready(&self) -> bool {
+        self.has_picture
     }
 
     /// Fetches the newest picture. True if `target` changed.

@@ -1,7 +1,9 @@
 //! Settings, kept in one file next to the app.
 
+use crate::place::Anchor;
 use crate::space::Pose;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::path::Path;
 
 pub const MIN_WIDTH: f32 = 0.2;
@@ -11,6 +13,7 @@ pub const MAX_CURVE: f32 = 0.3;
 pub const MIN_OPACITY: f32 = 0.1;
 /// Widths the slider covers. Each bit of travel grows the screen by the same share.
 const SLIDER_WIDTHS: (f32, f32) = (0.4, 4.0);
+pub const LAYOUTS: usize = 3;
 
 /// The settings that have a slider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,45 +23,84 @@ pub enum Knob {
     Opacity,
 }
 
+/// What a screen shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Config {
-    pub accent: [u8; 3],
-    pub monitor: usize,
-    pub width: f32,
-    pub curve: f32,
-    pub opacity: f32,
-    /// Most pictures a second. 0 means as many as the monitor makes.
-    pub fps: u32,
-    /// How hard to squeeze an Index controller to grab, 0 to 1.
-    pub grip_force: f32,
-    /// Seconds a carried screen trails behind the hand. 0 follows exactly.
-    pub glide: f32,
-    pub locked: bool,
-    pub visible: bool,
-    /// Where the screen was left, in room coordinates.
-    pub place: Option<Pose>,
+pub enum Source {
+    /// Counted from the left.
+    Monitor(usize),
+    /// Windows forgets its handles between runs, so a window is found again by
+    /// its program and kind, and by its title if there are several.
+    Window { exe: String, class: String, title: String },
 }
 
-impl Default for Config {
-    fn default() -> Self {
-        Config { accent: [0xff, 0x6a, 0x45], monitor: 0, width: 1.6, curve: 0.11, opacity: 1.0, fps: 60, grip_force: 0.7, glide: 0.16, locked: false, visible: true, place: None }
+impl Source {
+    pub fn title(&self) -> String {
+        match self {
+            Source::Monitor(n) => format!("Desktop {}", n + 1),
+            Source::Window { title, exe, .. } if title.is_empty() => exe.clone(),
+            Source::Window { title, .. } => title.clone(),
+        }
+    }
+
+    /// The same monitor or window, even if its title has changed since.
+    pub fn same(&self, other: &Source) -> bool {
+        match (self, other) {
+            (Source::Monitor(a), Source::Monitor(b)) => a == b,
+            (Source::Window { .. }, Source::Window { .. }) => self == other,
+            _ => false,
+        }
     }
 }
 
-impl Config {
-    /// Reads the file. A missing or damaged one gives the defaults, never an error.
-    pub fn load(path: &Path) -> Config {
-        let text = std::fs::read_to_string(path).unwrap_or_default();
-        let mut c: Config = serde_json::from_str(&text).unwrap_or_default();
-        c.width = if c.width.is_finite() { c.width.clamp(MIN_WIDTH, MAX_WIDTH) } else { 1.6 };
-        let within = |v: f32, lo: f32, hi: f32, or: f32| if v.is_finite() { v.clamp(lo, hi) } else { or };
-        c.curve = within(c.curve, 0.0, MAX_CURVE, 0.11);
-        c.opacity = within(c.opacity, MIN_OPACITY, 1.0, 1.0);
-        c.grip_force = within(c.grip_force, 0.05, 0.95, 0.7);
-        c.glide = within(c.glide, 0.0, 1.0, 0.16);
-        c.place = c.place.filter(|p| p.is_sane());
-        c
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScreenConfig {
+    pub source: Source,
+    pub width: f32,
+    pub curve: f32,
+    pub opacity: f32,
+    /// Most pictures a second. 0 means as many as there are.
+    pub fps: u32,
+    pub locked: bool,
+    /// Line up with other screens and stand upright while being placed.
+    pub snap: bool,
+    /// Where the screen was left, in room coordinates.
+    pub place: Option<Pose>,
+    pub anchor: Anchor,
+}
+
+impl Default for ScreenConfig {
+    fn default() -> Self {
+        ScreenConfig {
+            source: Source::Monitor(0),
+            width: 1.6,
+            curve: 0.11,
+            opacity: 1.0,
+            fps: 60,
+            locked: false,
+            snap: false,
+            place: None,
+            anchor: Anchor::Room,
+        }
+    }
+}
+
+fn within(v: f32, lo: f32, hi: f32, or: f32) -> f32 {
+    if v.is_finite() { v.clamp(lo, hi) } else { or }
+}
+
+impl ScreenConfig {
+    fn checked(mut self) -> ScreenConfig {
+        self.width = within(self.width, MIN_WIDTH, MAX_WIDTH, 1.6);
+        self.curve = within(self.curve, 0.0, MAX_CURVE, 0.11);
+        self.opacity = within(self.opacity, MIN_OPACITY, 1.0, 1.0);
+        self.place = self.place.filter(|p| p.is_sane());
+        if let Anchor::Locked { offset, .. } | Anchor::Follow { offset, .. } = &self.anchor {
+            if !offset.is_sane() {
+                self.anchor = Anchor::Room;
+            }
+        }
+        self
     }
 
     /// Where a slider sits for this setting, 0 to 1.
@@ -81,6 +123,65 @@ impl Config {
         }
     }
 
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub accent: [u8; 3],
+    /// How hard to squeeze an Index controller to grab, 0 to 1.
+    pub grip_force: f32,
+    /// Seconds a carried screen trails behind the hand. 0 follows exactly.
+    pub glide: f32,
+    pub screens: Vec<ScreenConfig>,
+    pub layouts: Vec<Option<Vec<ScreenConfig>>>,
+    /// The keyboard's and wrist menu's own settings, by name.
+    pub widgets: Map<String, Value>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            accent: [0xff, 0x6a, 0x45],
+            grip_force: 0.7,
+            glide: 0.16,
+            screens: vec![ScreenConfig::default()],
+            layouts: vec![None; LAYOUTS],
+            widgets: Map::new(),
+        }
+    }
+}
+
+impl Config {
+    /// Reads the file. A missing or damaged one gives the defaults, never an
+    /// error, and one damaged part does not cost the rest.
+    pub fn load(path: &Path) -> Config {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let all: Value = serde_json::from_str(&text).unwrap_or_default();
+        let fresh = Config::default();
+        let get = |k: &str| all.get(k).cloned().unwrap_or_default();
+        let screens = |v: Value| -> Option<Vec<ScreenConfig>> {
+            let list = v.as_array()?;
+            Some(list.iter().filter_map(|s| ScreenConfig::deserialize(s).ok()).map(ScreenConfig::checked).collect())
+        };
+        // Before there were several screens, the only one was kept at the top.
+        let first = || {
+            let mut s = ScreenConfig::deserialize(&all).unwrap_or_default();
+            s.source = Source::Monitor(get("monitor").as_u64().unwrap_or(0) as usize);
+            vec![s.checked()]
+        };
+        let mut layouts: Vec<_> = get("layouts").as_array().into_iter().flatten().map(|l| screens(l.clone())).collect();
+        layouts.resize(LAYOUTS, None);
+        Config {
+            accent: serde_json::from_value(get("accent")).unwrap_or(fresh.accent),
+            grip_force: within(get("grip_force").as_f64().map_or(f32::NAN, |v| v as f32), 0.05, 0.95, fresh.grip_force),
+            glide: within(get("glide").as_f64().map_or(f32::NAN, |v| v as f32), 0.0, 1.0, fresh.glide),
+            screens: screens(get("screens")).unwrap_or_else(first),
+            layouts,
+            widgets: get("widgets").as_object().cloned().unwrap_or_default(),
+        }
+    }
+
     /// Writes to a second file first, so a crash cannot leave half a file.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let tmp = path.with_extension("tmp");
@@ -95,7 +196,7 @@ mod tests {
 
     #[test]
     fn sliders_read_back_what_they_set() {
-        let mut c = Config::default();
+        let mut c = ScreenConfig::default();
         for k in [Knob::Size, Knob::Curve, Knob::Opacity] {
             for t in [0.0, 0.3, 0.75, 1.0] {
                 c.set_knob(k, t);
@@ -106,20 +207,54 @@ mod tests {
         assert_eq!(c.curve, 0.0);
     }
 
-    #[test]
-    fn survives_missing_damaged_and_partial_files() {
-        let dir = std::env::temp_dir().join(format!("vr-overlay-test-{}", std::process::id()));
+    fn with_file(name: &str, test: impl Fn(&dyn Fn(&str) -> Config, &Path)) {
+        let dir = std::env::temp_dir().join(format!("vr-overlay-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("settings.json");
-        assert_eq!(Config::load(&file), Config::default());
-        std::fs::write(&file, "{ not json").unwrap();
-        assert_eq!(Config::load(&file), Config::default());
-        std::fs::write(&file, r#"{"width": 900.0, "locked": true}"#).unwrap();
-        let c = Config::load(&file);
-        assert_eq!((c.width, c.locked), (MAX_WIDTH, true));
-        let c = Config { place: Some(Pose::IDENTITY), ..Config::default() };
-        c.save(&file).unwrap();
-        assert_eq!(Config::load(&file), c);
+        let load = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            Config::load(&file)
+        };
+        test(&load, &file);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn survives_missing_damaged_and_partial_files() {
+        with_file("damaged", |load, file| {
+            assert_eq!(Config::load(file), Config::default());
+            assert_eq!(load("{ not json"), Config::default());
+            let c = load(r#"{"accent": "red", "screens": [{"width": 900.0, "locked": true}, 7], "layouts": [[], 3]}"#);
+            assert_eq!(c.accent, Config::default().accent);
+            assert_eq!(c.screens.len(), 1);
+            assert_eq!((c.screens[0].width, c.screens[0].locked), (MAX_WIDTH, true));
+            assert_eq!(c.layouts, vec![Some(vec![]), None, None]);
+            let mut c = Config::default();
+            c.screens[0].place = Some(Pose::IDENTITY);
+            c.screens[0].anchor = Anchor::Follow { device: "left".into(), offset: Pose::IDENTITY };
+            c.screens[0].source = Source::Window { exe: "a.exe".into(), class: "b".into(), title: "c".into() };
+            c.layouts[1] = Some(c.screens.clone());
+            c.save(file).unwrap();
+            assert_eq!(Config::load(file), c);
+        });
+    }
+
+    #[test]
+    fn no_screens_at_all_is_a_choice_and_is_kept() {
+        with_file("none", |load, _| assert!(load(r#"{"screens": []}"#).screens.is_empty()));
+    }
+
+    #[test]
+    fn settings_from_the_one_screen_version_carry_over() {
+        with_file("old", |load, _| {
+            let c = load(
+                r#"{"accent":[1,2,3],"monitor":1,"width":2.5,"curve":0.2,"grip_force":0.6,"locked":true,"visible":false,
+                "place":{"pos":[0.3,-0.3,-0.9],"rot":[0.0,0.0,0.0,1.0]}}"#,
+            );
+            assert_eq!((c.accent, c.grip_force), ([1, 2, 3], 0.6));
+            let s = &c.screens[0];
+            assert_eq!((s.source.clone(), s.width, s.curve, s.locked), (Source::Monitor(1), 2.5, 0.2, true));
+            assert_eq!(s.place.unwrap().pos.z, -0.9);
+        });
     }
 }

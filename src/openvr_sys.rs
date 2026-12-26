@@ -6,6 +6,7 @@ pub type VRActionHandle_t = u64;
 pub type VRActionSetHandle_t = u64;
 pub type VRInputValueHandle_t = u64;
 pub const IVRSystem_Version: &[u8; 14] = b"IVRSystem_026\0";
+pub const IVRApplications_Version: &[u8; 20] = b"IVRApplications_008\0";
 pub const IVROverlay_Version: &[u8; 15] = b"IVROverlay_029\0";
 pub const IVRSettings_Version: &[u8; 16] = b"IVRSettings_003\0";
 pub const k_nActionSetOverlayGlobalPriorityMin: ::std::os::raw::c_int = 16777216;
@@ -1014,6 +1015,70 @@ pub mod EVRDistortionChannel {
     pub const EVRDistortionChannel_InverseBlue: Type = 5;
     pub const EVRDistortionChannel_Count: Type = 6;
 }
+pub mod EVRApplicationError {
+    #[allow(unused_imports)]
+    use super::*;
+    pub type Type = ::std::os::raw::c_int;
+    pub const EVRApplicationError_VRApplicationError_None: Type = 0;
+    pub const EVRApplicationError_VRApplicationError_AppKeyAlreadyExists: Type = 100;
+    pub const EVRApplicationError_VRApplicationError_NoManifest: Type = 101;
+    pub const EVRApplicationError_VRApplicationError_NoApplication: Type = 102;
+    pub const EVRApplicationError_VRApplicationError_InvalidIndex: Type = 103;
+    pub const EVRApplicationError_VRApplicationError_UnknownApplication: Type = 104;
+    pub const EVRApplicationError_VRApplicationError_IPCFailed: Type = 105;
+    pub const EVRApplicationError_VRApplicationError_ApplicationAlreadyRunning: Type = 106;
+    pub const EVRApplicationError_VRApplicationError_InvalidManifest: Type = 107;
+    pub const EVRApplicationError_VRApplicationError_InvalidApplication: Type = 108;
+    pub const EVRApplicationError_VRApplicationError_LaunchFailed: Type = 109;
+    pub const EVRApplicationError_VRApplicationError_ApplicationAlreadyStarting: Type = 110;
+    pub const EVRApplicationError_VRApplicationError_LaunchInProgress: Type = 111;
+    pub const EVRApplicationError_VRApplicationError_OldApplicationQuitting: Type = 112;
+    pub const EVRApplicationError_VRApplicationError_TransitionAborted: Type = 113;
+    pub const EVRApplicationError_VRApplicationError_IsTemplate: Type = 114;
+    pub const EVRApplicationError_VRApplicationError_SteamVRIsExiting: Type = 115;
+    pub const EVRApplicationError_VRApplicationError_WaitingForChaperone: Type = 116;
+    pub const EVRApplicationError_VRApplicationError_BufferTooSmall: Type = 200;
+    pub const EVRApplicationError_VRApplicationError_PropertyNotSet: Type = 201;
+    pub const EVRApplicationError_VRApplicationError_UnknownProperty: Type = 202;
+    pub const EVRApplicationError_VRApplicationError_InvalidParameter: Type = 203;
+    pub const EVRApplicationError_VRApplicationError_NotImplemented: Type = 300;
+}
+pub mod EVRApplicationProperty {
+    #[allow(unused_imports)]
+    use super::*;
+    pub type Type = ::std::os::raw::c_int;
+    pub const EVRApplicationProperty_VRApplicationProperty_Name_String: Type = 0;
+    pub const EVRApplicationProperty_VRApplicationProperty_LaunchType_String: Type = 11;
+    pub const EVRApplicationProperty_VRApplicationProperty_WorkingDirectory_String: Type = 12;
+    pub const EVRApplicationProperty_VRApplicationProperty_BinaryPath_String: Type = 13;
+    pub const EVRApplicationProperty_VRApplicationProperty_Arguments_String: Type = 14;
+    pub const EVRApplicationProperty_VRApplicationProperty_URL_String: Type = 15;
+    pub const EVRApplicationProperty_VRApplicationProperty_Description_String: Type = 50;
+    pub const EVRApplicationProperty_VRApplicationProperty_NewsURL_String: Type = 51;
+    pub const EVRApplicationProperty_VRApplicationProperty_ImagePath_String: Type = 52;
+    pub const EVRApplicationProperty_VRApplicationProperty_ImagePathCapsule_String: Type = 55;
+    pub const EVRApplicationProperty_VRApplicationProperty_Source_String: Type = 53;
+    pub const EVRApplicationProperty_VRApplicationProperty_ActionManifestURL_String: Type = 54;
+    pub const EVRApplicationProperty_VRApplicationProperty_IsDashboardOverlay_Bool: Type = 60;
+    pub const EVRApplicationProperty_VRApplicationProperty_IsTemplate_Bool: Type = 61;
+    pub const EVRApplicationProperty_VRApplicationProperty_IsInstanced_Bool: Type = 62;
+    pub const EVRApplicationProperty_VRApplicationProperty_IsInternal_Bool: Type = 63;
+    pub const EVRApplicationProperty_VRApplicationProperty_WantsCompositorPauseInStandby_Bool:
+        Type = 64;
+    pub const EVRApplicationProperty_VRApplicationProperty_IsHidden_Bool: Type = 65;
+    pub const EVRApplicationProperty_VRApplicationProperty_LastLaunchTime_Uint64: Type = 70;
+    pub const EVRApplicationProperty_VRApplicationProperty_PlatformFamily_Uint64: Type = 71;
+}
+pub mod EVRSceneApplicationState {
+    #[allow(unused_imports)]
+    use super::*;
+    pub type Type = ::std::os::raw::c_int;
+    pub const EVRSceneApplicationState_None: Type = 0;
+    pub const EVRSceneApplicationState_Starting: Type = 1;
+    pub const EVRSceneApplicationState_Quitting: Type = 2;
+    pub const EVRSceneApplicationState_Running: Type = 3;
+    pub const EVRSceneApplicationState_Waiting: Type = 4;
+}
 pub mod VROverlayInputMethod {
     #[allow(unused_imports)]
     use super::*;
@@ -1476,6 +1541,12 @@ pub struct DistortionCoordinate_t {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
+pub struct AppOverrideKeys_t {
+    pub pchKey: *mut ::std::os::raw::c_char,
+    pub pchValue: *mut ::std::os::raw::c_char,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct VROverlayIntersectionParams_t {
     pub vSource: HmdVector3_t,
     pub vDirection: HmdVector3_t,
@@ -1868,6 +1939,160 @@ pub struct VR_IVRSystem_FnTable {
             nVersionBuild: u32,
         ) -> EVRInitError::Type,
     >,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct VR_IVRApplications_FnTable {
+    pub AddApplicationManifest: ::std::option::Option<
+        unsafe extern "C" fn(
+            pchApplicationManifestFullPath: *mut ::std::os::raw::c_char,
+            bTemporary: bool,
+        ) -> EVRApplicationError::Type,
+    >,
+    pub RemoveApplicationManifest: ::std::option::Option<
+        unsafe extern "C" fn(
+            pchApplicationManifestFullPath: *mut ::std::os::raw::c_char,
+        ) -> EVRApplicationError::Type,
+    >,
+    pub IsApplicationInstalled:
+        ::std::option::Option<unsafe extern "C" fn(pchAppKey: *mut ::std::os::raw::c_char) -> bool>,
+    pub GetApplicationCount: ::std::option::Option<unsafe extern "C" fn() -> u32>,
+    pub GetApplicationKeyByIndex: ::std::option::Option<
+        unsafe extern "C" fn(
+            unApplicationIndex: u32,
+            pchAppKeyBuffer: *mut ::std::os::raw::c_char,
+            unAppKeyBufferLen: u32,
+        ) -> EVRApplicationError::Type,
+    >,
+    pub GetApplicationKeyByProcessId: ::std::option::Option<
+        unsafe extern "C" fn(
+            unProcessId: u32,
+            pchAppKeyBuffer: *mut ::std::os::raw::c_char,
+            unAppKeyBufferLen: u32,
+        ) -> EVRApplicationError::Type,
+    >,
+    pub LaunchApplication: ::std::option::Option<
+        unsafe extern "C" fn(pchAppKey: *mut ::std::os::raw::c_char) -> EVRApplicationError::Type,
+    >,
+    pub LaunchTemplateApplication: ::std::option::Option<
+        unsafe extern "C" fn(
+            pchTemplateAppKey: *mut ::std::os::raw::c_char,
+            pchNewAppKey: *mut ::std::os::raw::c_char,
+            pKeys: *mut AppOverrideKeys_t,
+            unKeys: u32,
+        ) -> EVRApplicationError::Type,
+    >,
+    pub LaunchApplicationFromMimeType: ::std::option::Option<
+        unsafe extern "C" fn(
+            pchMimeType: *mut ::std::os::raw::c_char,
+            pchArgs: *mut ::std::os::raw::c_char,
+        ) -> EVRApplicationError::Type,
+    >,
+    pub LaunchDashboardOverlay: ::std::option::Option<
+        unsafe extern "C" fn(pchAppKey: *mut ::std::os::raw::c_char) -> EVRApplicationError::Type,
+    >,
+    pub CancelApplicationLaunch:
+        ::std::option::Option<unsafe extern "C" fn(pchAppKey: *mut ::std::os::raw::c_char) -> bool>,
+    pub IdentifyApplication: ::std::option::Option<
+        unsafe extern "C" fn(
+            unProcessId: u32,
+            pchAppKey: *mut ::std::os::raw::c_char,
+        ) -> EVRApplicationError::Type,
+    >,
+    pub GetApplicationProcessId:
+        ::std::option::Option<unsafe extern "C" fn(pchAppKey: *mut ::std::os::raw::c_char) -> u32>,
+    pub GetApplicationsErrorNameFromEnum: ::std::option::Option<
+        unsafe extern "C" fn(error: EVRApplicationError::Type) -> *mut ::std::os::raw::c_char,
+    >,
+    pub GetApplicationPropertyString: ::std::option::Option<
+        unsafe extern "C" fn(
+            pchAppKey: *mut ::std::os::raw::c_char,
+            eProperty: EVRApplicationProperty::Type,
+            pchPropertyValueBuffer: *mut ::std::os::raw::c_char,
+            unPropertyValueBufferLen: u32,
+            peError: *mut EVRApplicationError::Type,
+        ) -> u32,
+    >,
+    pub GetApplicationPropertyBool: ::std::option::Option<
+        unsafe extern "C" fn(
+            pchAppKey: *mut ::std::os::raw::c_char,
+            eProperty: EVRApplicationProperty::Type,
+            peError: *mut EVRApplicationError::Type,
+        ) -> bool,
+    >,
+    pub GetApplicationPropertyUint64: ::std::option::Option<
+        unsafe extern "C" fn(
+            pchAppKey: *mut ::std::os::raw::c_char,
+            eProperty: EVRApplicationProperty::Type,
+            peError: *mut EVRApplicationError::Type,
+        ) -> u64,
+    >,
+    pub SetApplicationAutoLaunch: ::std::option::Option<
+        unsafe extern "C" fn(
+            pchAppKey: *mut ::std::os::raw::c_char,
+            bAutoLaunch: bool,
+        ) -> EVRApplicationError::Type,
+    >,
+    pub GetApplicationAutoLaunch:
+        ::std::option::Option<unsafe extern "C" fn(pchAppKey: *mut ::std::os::raw::c_char) -> bool>,
+    pub SetDefaultApplicationForMimeType: ::std::option::Option<
+        unsafe extern "C" fn(
+            pchAppKey: *mut ::std::os::raw::c_char,
+            pchMimeType: *mut ::std::os::raw::c_char,
+        ) -> EVRApplicationError::Type,
+    >,
+    pub GetDefaultApplicationForMimeType: ::std::option::Option<
+        unsafe extern "C" fn(
+            pchMimeType: *mut ::std::os::raw::c_char,
+            pchAppKeyBuffer: *mut ::std::os::raw::c_char,
+            unAppKeyBufferLen: u32,
+        ) -> bool,
+    >,
+    pub GetApplicationSupportedMimeTypes: ::std::option::Option<
+        unsafe extern "C" fn(
+            pchAppKey: *mut ::std::os::raw::c_char,
+            pchMimeTypesBuffer: *mut ::std::os::raw::c_char,
+            unMimeTypesBuffer: u32,
+        ) -> bool,
+    >,
+    pub GetApplicationsThatSupportMimeType: ::std::option::Option<
+        unsafe extern "C" fn(
+            pchMimeType: *mut ::std::os::raw::c_char,
+            pchAppKeysThatSupportBuffer: *mut ::std::os::raw::c_char,
+            unAppKeysThatSupportBuffer: u32,
+        ) -> u32,
+    >,
+    pub GetApplicationLaunchArguments: ::std::option::Option<
+        unsafe extern "C" fn(
+            unHandle: u32,
+            pchArgs: *mut ::std::os::raw::c_char,
+            unArgs: u32,
+        ) -> u32,
+    >,
+    pub GetStartingApplication: ::std::option::Option<
+        unsafe extern "C" fn(
+            pchAppKeyBuffer: *mut ::std::os::raw::c_char,
+            unAppKeyBufferLen: u32,
+        ) -> EVRApplicationError::Type,
+    >,
+    pub GetSceneApplicationState:
+        ::std::option::Option<unsafe extern "C" fn() -> EVRSceneApplicationState::Type>,
+    pub PerformApplicationPrelaunchCheck: ::std::option::Option<
+        unsafe extern "C" fn(pchAppKey: *mut ::std::os::raw::c_char) -> EVRApplicationError::Type,
+    >,
+    pub GetSceneApplicationStateNameFromEnum: ::std::option::Option<
+        unsafe extern "C" fn(state: EVRSceneApplicationState::Type) -> *mut ::std::os::raw::c_char,
+    >,
+    pub LaunchInternalProcess: ::std::option::Option<
+        unsafe extern "C" fn(
+            pchBinaryPath: *mut ::std::os::raw::c_char,
+            pchArguments: *mut ::std::os::raw::c_char,
+            pchWorkingDirectory: *mut ::std::os::raw::c_char,
+        ) -> EVRApplicationError::Type,
+    >,
+    pub RegisterSubprocess:
+        ::std::option::Option<unsafe extern "C" fn(nPid: u32) -> EVRApplicationError::Type>,
+    pub GetCurrentSceneProcessId: ::std::option::Option<unsafe extern "C" fn() -> u32>,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]

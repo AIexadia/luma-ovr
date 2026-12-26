@@ -32,6 +32,7 @@ jobs:
           cp target/release/vr-overlay.exe "$out/VR Overlay.exe"
           cp third_party/openvr/openvr_api.dll "$out/"
           cp assets/input/*.json "$out/input/"
+          cp assets/app.vrmanifest "$out/"
           cp LICENSE "$out/licenses/VR Overlay.txt"
           cp third_party/openvr/LICENSE "$out/licenses/OpenVR.txt"
           cp assets/fonts/Figtree-OFL.txt "$out/licenses/Figtree.txt"

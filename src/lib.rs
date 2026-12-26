@@ -5,6 +5,8 @@ pub mod config;
 pub mod cursor;
 pub mod place;
 pub mod pointer;
+pub mod snap;
 pub mod space;
+pub mod stage;
 pub mod ui;
 pub mod widget;

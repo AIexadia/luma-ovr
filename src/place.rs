@@ -85,16 +85,17 @@ impl Placement {
     /// The hand let go: it stays with its device at the new offset.
     pub fn drop_it(&mut self, find: impl Fn(&str) -> Option<Pose>) {
         self.carried = false;
-        self.hold(find);
+        self.settle(find);
     }
 
     /// Changes what it holds on to, without moving it.
     pub fn attach(&mut self, anchor: Anchor, find: impl Fn(&str) -> Option<Pose>) {
         self.anchor = anchor;
-        self.hold(find);
+        self.settle(find);
     }
 
-    fn hold(&mut self, find: impl Fn(&str) -> Option<Pose>) {
+    /// Makes where it is now the place it keeps, after a `put` or `nudge`.
+    pub fn settle(&mut self, find: impl Fn(&str) -> Option<Pose>) {
         let Some(rest) = self.rest() else { return };
         if let Anchor::Locked { device, offset } | Anchor::Follow { device, offset } = &mut self.anchor {
             if let Some(d) = find(device) {

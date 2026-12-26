@@ -1,70 +1,107 @@
 use super::draw::*;
 use super::{Action, Panel, Touch, View, ACCENTS};
+use crate::config::LAYOUTS;
 use tiny_skia::Pixmap;
 
-/// The app's tab in the SteamVR dashboard. It is always reachable, so a lost
-/// or hidden screen can be fetched back from here.
+/// The app's tab in the SteamVR dashboard. It is always reachable, so anything
+/// lost or hidden can be fetched back from here.
 pub struct Dashboard;
 
+const LEFT: f32 = 90.0;
+
 impl Panel for Dashboard {
-    const SIZE: (u32, u32) = (1400, 800);
+    const SIZE: (u32, u32) = (1500, 960);
 
     fn targets(&self, _: &View) -> Vec<(Action, Rect)> {
-        let key = |i: usize| Rect::new(90.0 + i as f32 * 308.0, 300.0, 284.0, 220.0);
-        let mut t = vec![
-            (Action::BringHere, key(0)),
-            (Action::ToggleVisible, key(1)),
-            (Action::ToggleLock, key(2)),
-            (Action::NextMonitor, key(3)),
-            (Action::Quit, Rect::new(1098.0, 604.0, 200.0, 96.0)),
-        ];
-        t.extend((0..ACCENTS.len()).map(|i| (Action::Accent(i), Rect::new(330.0 + i as f32 * 108.0, 604.0, 96.0, 96.0))));
+        let big = [Action::BringHere, Action::AddScreen, Action::ToggleKeyboard, Action::ToggleHideAll, Action::ToggleLockAll];
+        let mut t: Vec<_> =
+            big.into_iter().enumerate().map(|(i, a)| (a, Rect::new(LEFT + i as f32 * 268.0, 270.0, 248.0, 210.0))).collect();
+        t.extend((0..LAYOUTS).map(|i| (Action::Layout(i), Rect::new(330.0 + i as f32 * 176.0, 548.0, 160.0, 92.0))));
+        t.push((Action::SaveLayout, Rect::new(876.0, 548.0, 300.0, 92.0)));
+        t.extend((0..ACCENTS.len()).map(|i| (Action::Accent(i), Rect::new(330.0 + i as f32 * 108.0, 722.0, 96.0, 96.0))));
+        t.push((Action::ToggleAutostart, Rect::new(906.0, 716.0, 290.0, 108.0)));
+        t.push((Action::Quit, Rect::new(1216.0, 724.0, 194.0, 92.0)));
         t
     }
 
     fn draw(&self, view: &View, touch: Touch) -> Pixmap {
         let mut c = Canvas::new(Self::SIZE.0, Self::SIZE.1);
-        c.glass(Rect::new(24.0, 24.0, 1352.0, 752.0), 72.0);
-        c.text(Face::Title(400.0), 64.0, (90.0, 130.0), INK, &format!("Desktop {}", view.monitor + 1));
+        c.glass(Rect::new(24.0, 24.0, 1452.0, 900.0), 72.0);
+        c.text(Face::Title(400.0), 60.0, (LEFT, 118.0), INK, "VR Overlay");
+        let n = view.status.screens;
         let status = match &view.notice {
             Some(n) => n.clone(),
-            None if !view.config.visible => "Hidden".into(),
-            None if view.config.locked => format!("Locked in place, {:.1} m wide. Close this menu to see it.", view.config.width),
-            None => format!("Ready, {:.1} m wide. Close this menu to see it.", view.config.width),
+            None if view.saving => "Pick where to save where everything is now".into(),
+            None if n == 0 => "No screens yet. Press Add screen, then close this menu to see it.".into(),
+            None if view.status.all_hidden => "Everything is hidden".into(),
+            None => format!("{n} screen{}. Close this menu to see {}.", if n == 1 { "" } else { "s" }, if n == 1 { "it" } else { "them" }),
         };
-        c.text(Face::Body(400.0), 34.0, (90.0, 210.0), SOFT, &status);
-        c.text(Face::Body(500.0), 34.0, (90.0, 652.0), INK, "Accent color");
+        c.text(Face::Body(400.0), 32.0, (LEFT, 196.0), SOFT, &Canvas::fit(Face::Body(400.0), 32.0, 1320.0, &status));
+        c.text(Face::Body(500.0), 32.0, (LEFT, 594.0), INK, "Layouts");
+        c.text(Face::Body(500.0), 32.0, (LEFT, 770.0), INK, "Accent color");
         for (action, r) in self.targets(view) {
-            if let Action::Accent(i) = action {
-                let (x, y) = r.center();
-                let [cr, cg, cb] = ACCENTS[i];
-                let big = if touch.hover == Some(action) { 3.0 } else { 0.0 };
-                if view.config.accent == ACCENTS[i] {
-                    c.circle(x, y, 44.0, INK);
-                    c.circle(x, y, 38.0, [0x1a, 0x1c, 0x20, 255]);
-                }
-                c.circle(x, y, 30.0 + big, [cr, cg, cb, 255]);
-                continue;
+            let on = match action {
+                Action::ToggleKeyboard => view.status.keyboard_open,
+                Action::ToggleHideAll => view.status.all_hidden,
+                Action::ToggleLockAll => view.status.all_locked && n > 0,
+                Action::SaveLayout => view.saving,
+                _ => false,
             }
-            let on = (action == Action::ToggleLock && view.config.locked).then_some(view.config.accent);
+            .then_some(view.accent);
             let ink = on.map_or(INK, ink_on);
-            let face = c.key(r, 40.0, key_state(touch, action, on));
-            let (cx, cy) = face.center();
-            let (path, label) = match action {
-                Action::BringHere => (icon::HERE, "Bring it here"),
-                Action::ToggleVisible if view.config.visible => (icon::HIDE, "Hide"),
-                Action::ToggleVisible => (icon::SHOW, "Show"),
-                Action::ToggleLock if view.config.locked => (icon::LOCK, "Unlock"),
-                Action::ToggleLock => (icon::UNLOCK, "Lock in place"),
-                Action::NextMonitor => (icon::SWITCH, "Next monitor"),
-                _ => {
-                    c.icon(icon::QUIT, (cx - 46.0, cy), 40.0, ink);
-                    c.text(Face::Body(600.0), 32.0, (cx - 14.0, cy), ink, "Quit");
-                    continue;
+            match action {
+                Action::Accent(i) => {
+                    let (x, y) = r.center();
+                    let [cr, cg, cb] = ACCENTS[i];
+                    if view.accent == ACCENTS[i] {
+                        c.circle(x, y, 44.0, INK);
+                        c.circle(x, y, 38.0, [0x1a, 0x1c, 0x20, 255]);
+                    }
+                    c.circle(x, y, if touch.hovers(action) { 33.0 } else { 30.0 }, [cr, cg, cb, 255]);
                 }
-            };
-            c.icon(path, (cx, cy - 26.0), 68.0, ink);
-            c.text_centered(Face::Body(600.0), 32.0, (cx, cy + 56.0), ink, label);
+                Action::Layout(i) => {
+                    let face = c.key(r, 28.0, key_state(touch, action, None));
+                    let there = view.layouts[i];
+                    let (x, y) = face.center();
+                    c.text_centered(Face::Body(600.0), 32.0, (x, y), if there || view.saving { INK } else { [150, 153, 158, 255] }, &(i + 1).to_string());
+                    if there {
+                        c.pill(Rect::new(x - 18.0, y + 26.0, 36.0, 6.0), view.accent);
+                    }
+                }
+                Action::SaveLayout => {
+                    let face = c.key(r, 28.0, key_state(touch, action, on));
+                    let (x, y) = face.center();
+                    let label = if view.saving { "Cancel" } else { "Save layout" };
+                    let w = Canvas::text_width(Face::Body(600.0), 30.0, label);
+                    c.icon(icon::SAVE, (x - w / 2.0 - 12.0, y), 34.0, ink);
+                    c.text(Face::Body(600.0), 30.0, (x - w / 2.0 + 18.0, y), ink, label);
+                }
+                Action::ToggleAutostart => {
+                    c.flat(r, 34.0, [255, 255, 255, if touch.hovers(action) { 30 } else { 15 }]);
+                    c.text(Face::Body(600.0), 26.0, (r.x + 22.0, r.y + 38.0), INK, "Start with");
+                    c.text(Face::Body(600.0), 26.0, (r.x + 22.0, r.y + 72.0), INK, "SteamVR");
+                    c.switch(r.x + r.w - 124.0, r.y + 24.0, view.autostart, view.accent);
+                }
+                Action::Quit => {
+                    let (x, y) = c.key(r, 28.0, key_state(touch, action, None)).center();
+                    c.icon(icon::QUIT, (x - 44.0, y), 38.0, INK);
+                    c.text(Face::Body(600.0), 30.0, (x - 14.0, y), INK, "Quit");
+                }
+                _ => {
+                    let (cx, cy) = c.key(r, 40.0, key_state(touch, action, on)).center();
+                    let (path, label) = match action {
+                        Action::BringHere => (icon::HERE, "Bring it here"),
+                        Action::AddScreen => (icon::PLUS, "Add screen"),
+                        Action::ToggleKeyboard => (icon::KEYBOARD, "Keyboard"),
+                        Action::ToggleHideAll if view.status.all_hidden => (icon::SHOW, "Show all"),
+                        Action::ToggleHideAll => (icon::HIDE, "Hide all"),
+                        _ if view.status.all_locked && n > 0 => (icon::LOCK, "Unlock all"),
+                        _ => (icon::UNLOCK, "Lock all"),
+                    };
+                    c.icon(path, (cx, cy - 26.0), 64.0, ink);
+                    c.text_centered(Face::Body(600.0), 30.0, (cx, cy + 56.0), ink, label);
+                }
+            }
         }
         c.finish()
     }
