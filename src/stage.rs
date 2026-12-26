@@ -25,6 +25,15 @@ const AWAY: f32 = 1.4;
 const LOST: f32 = 6.0;
 /// Seconds without pointing before the toolbar fades away.
 const BAR_STAYS: f32 = 1.5;
+/// Degrees off the middle of the view past which nothing can be seen, in any
+/// headset, with some room for a fast turn.
+const OUT_OF_VIEW: f32 = 72.0;
+/// Pictures a second for a screen out of view. Enough not to lose the window.
+const RESTING: u32 = 2;
+/// Degrees between where the head points and the edge of a screen that hides
+/// itself: it shows within the first and leaves past the second, after a moment.
+const LOOKED_AT: (f32, f32) = (12.0, 25.0);
+const LOOK_AWAY: f32 = 1.0;
 /// Seconds over another screen before the toolbar moves there.
 const BAR_MOVES: f32 = 0.25;
 
@@ -127,11 +136,30 @@ struct Screen {
     /// Pick a comfortable width once the picture's shape is known.
     fit: bool,
     fade: f32,
+    /// Degrees from the middle of the view to the nearest edge.
+    off: f32,
+    /// Hidden because the head is turned elsewhere, and how long it has been.
+    away: bool,
+    away_for: f32,
 }
 
 impl Screen {
     fn size(&self) -> Vec2 {
         Vec2::new(self.c.width, self.c.width * self.aspect)
+    }
+
+    fn look(&mut self, head: Pose, used: bool, dt: f32) {
+        let Some(p) = self.at.pose() else { return };
+        let to = p.pos - head.pos;
+        let radius = f32::atan2(self.size().length() / 2.0, to.length());
+        self.off = ((head.rot * Vec3::NEG_Z).angle_between(to) - radius).to_degrees().max(0.0);
+        let stay = !self.c.auto_hide || used || self.off < LOOKED_AT.0 || !self.away && self.off < LOOKED_AT.1;
+        self.away_for = if stay { 0.0 } else { self.away_for + dt };
+        self.away = !stay && (self.away || self.away_for > LOOK_AWAY);
+    }
+
+    fn rate(&self) -> u32 {
+        if self.away || self.c.save_power && self.off > OUT_OF_VIEW { RESTING } else { self.c.fps }
     }
 }
 
@@ -276,7 +304,7 @@ impl Stage {
     fn add(&mut self, c: ScreenConfig) -> u64 {
         self.next_id += 1;
         let at = Placement::new(c.place, c.anchor.clone());
-        self.screens.push(Screen { id: self.next_id, c, at, aspect: 0.5625, live: false, fit: false, fade: 0.0 });
+        self.screens.push(Screen { id: self.next_id, c, at, aspect: 0.5625, live: false, fit: false, fade: 0.0, off: 0.0, away: false, away_for: 0.0 });
         self.next_id
     }
 
@@ -287,9 +315,10 @@ impl Stage {
         [self.hands[0].pointing, self.hands[1].pointing]
     }
 
-    /// Every screen, and whether it needs new pictures.
-    pub fn screens(&self) -> impl Iterator<Item = (u64, &ScreenConfig, bool)> {
-        self.screens.iter().map(|s| (s.id, &s.c, !self.hidden))
+    /// Every screen, and the most pictures a second it needs now. 0 is as many
+    /// as there are, None is not to bother.
+    pub fn screens(&self) -> impl Iterator<Item = (u64, &ScreenConfig, Option<u32>)> {
+        self.screens.iter().map(|s| (s.id, &s.c, (!self.hidden).then(|| s.rate())))
     }
 
     /// Pictures that changed since the last call.
@@ -504,7 +533,7 @@ impl Stage {
 
     /// The screen under the toolbar, if it can be seen.
     fn focused(&self) -> Option<&Screen> {
-        self.focus.and_then(|id| self.screen(id)).filter(|s| s.live && !self.hidden)
+        self.focus.and_then(|id| self.screen(id)).filter(|s| s.live && !s.away && !self.hidden)
     }
 
     /// The toolbar hangs under its screen, slightly forward so it is easy to hit.
@@ -524,7 +553,7 @@ impl Stage {
     fn shape(&self, t: Thing) -> Option<(Pose, Vec2, f32)> {
         match t {
             Thing::Screen(id) => {
-                let s = self.screen(id).filter(|s| s.live && !self.hidden)?;
+                let s = self.screen(id).filter(|s| s.live && !s.away && !self.hidden)?;
                 Some((s.at.pose()?, s.size(), s.c.curve))
             }
             Thing::Toolbar => {
@@ -921,9 +950,17 @@ impl Stage {
     fn glide(&mut self) {
         let (dt, lag) = (self.dt, self.config.glide);
         let find = seen(&self.devices);
+        let settings = self.focus.filter(|_| self.settings.open);
         for s in &mut self.screens {
             s.at.update(dt, lag, &find);
-            ease(&mut s.fade, s.live && !self.hidden, dt);
+            let id = s.id;
+            let used = settings == Some(id)
+                || self.hands.iter().any(|h| match h.held {
+                    Held::Carry { thing, .. } => thing == Thing::Screen(id),
+                    _ => matches!(h.over, Some((Thing::Screen(o), _)) if o == id),
+                });
+            s.look(self.head, used, dt);
+            ease(&mut s.fade, s.live && !s.away && !self.hidden, dt);
         }
         self.picker_at.update(dt, lag, &find);
         for f in [&mut self.bar, &mut self.settings, &mut self.picker] {
@@ -969,6 +1006,8 @@ impl Stage {
             }
             Action::ToggleLock => self.adjust(|c| c.locked = !c.locked),
             Action::ToggleSnap => self.adjust(|c| c.snap = !c.snap),
+            Action::ToggleSavePower => self.adjust(|c| c.save_power = !c.save_power),
+            Action::ToggleAutoHide => self.adjust(|c| c.auto_hide = !c.auto_hide),
             Action::Rate(n) => self.adjust(|c| c.fps = n),
             Action::CloseScreen => {
                 self.settings.open = false;
