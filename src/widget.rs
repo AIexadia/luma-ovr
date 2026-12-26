@@ -74,6 +74,8 @@ pub enum Command {
     ToggleKeyboard,
     ToggleLockAll,
     ToggleHideAll,
+    /// Opens a picture frame between the hands.
+    TakePicture,
     /// Types one character on the PC, with any modifiers held.
     Char { c: char, mods: Mods },
     /// Presses a key that is not a character.

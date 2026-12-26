@@ -1,13 +1,17 @@
 //! Runs the whole app with a pretend headset, controllers and PC.
 
-use glam::{Quat, Vec2, Vec3};
+use glam::{Mat3, Quat, Vec2, Vec3};
+use std::collections::HashMap;
 use tiny_skia::Pixmap;
 use vr_overlay::config::{Config, ScreenConfig, Source};
 use vr_overlay::place::{Anchor, Placement};
 use vr_overlay::space::Pose;
 use vr_overlay::stage::*;
 use vr_overlay::ui::{Action, Dashboard, Panel, Picker, Settings, Stays, Toolbar, View};
+use vr_overlay::keyboard::Keyboard as RealKeyboard;
+use vr_overlay::space::{hit_curved, Ray};
 use vr_overlay::widget::*;
+use vr_overlay::wrist::{Clock, Wrist};
 
 const DT: f32 = 1.0 / 90.0;
 const SCREEN: Layer = Layer::Screen(1);
@@ -44,6 +48,9 @@ impl Desktop for Pc {
         self.did.push(format!("key {k:?}"));
     }
     fn buzz(&mut self, _: usize, _: f32) {}
+    fn take_picture(&mut self) {
+        self.did.push("picture".into());
+    }
     fn start_with_steamvr(&mut self, on: bool) -> Result<(), String> {
         self.did.push(format!("autostart {on}"));
         Ok(())
@@ -110,6 +117,8 @@ struct Sim {
     dashboard: bool,
     tab: Vec<Tab>,
     events: std::rc::Rc<std::cell::RefCell<Vec<Pointer>>>,
+    framing: bool,
+    pictures: HashMap<Layer, Pixmap>,
 }
 
 fn head() -> Pose {
@@ -129,15 +138,28 @@ impl Sim {
     fn with(config: Config) -> Sim {
         let events = std::rc::Rc::default();
         let keyboard = Keyboard { at: Placement::new(None, Anchor::Room), open: false, events: std::rc::Rc::clone(&events) };
+        Sim { events, ..Sim::wearing(config, vec![Box::new(keyboard)]) }
+    }
+
+    /// With the real keyboard and wrist menu.
+    fn complete(config: Config) -> Sim {
+        let clock = || Clock { hour: 21, minute: 41, hours24: true, month: 12, day: 26, weekday: 6 };
+        let wrist = Wrist::new(&Default::default(), Default::default(), clock);
+        Sim::wearing(config, vec![Box::new(RealKeyboard::new(&Default::default())), Box::new(wrist)])
+    }
+
+    fn wearing(config: Config, widgets: Vec<Box<dyn Widget>>) -> Sim {
         let mut s = Sim {
-            stage: Stage::new(config, vec![Box::new(keyboard)], false),
+            stage: Stage::new(config, widgets, false),
             pc: Pc { sources: vec![Source::Monitor(0), Source::Monitor(1), window("Notes")], ..Pc::default() },
             head: Some(head()),
             hands: Default::default(),
             devices: vec![device("left", Vec3::new(-0.2, 1.2, -0.3)), device("right", Vec3::new(0.2, 1.2, -0.3))],
             dashboard: false,
             tab: Vec::new(),
-            events,
+            events: Default::default(),
+            framing: false,
+            pictures: HashMap::new(),
         };
         s.run(30);
         s
@@ -155,10 +177,11 @@ impl Sim {
                 hands: self.hands,
                 devices: self.devices.clone(),
                 dashboard_open: self.dashboard,
+                framing: self.framing,
                 tab: std::mem::take(&mut self.tab),
             };
             self.stage.tick(frame, &mut self.pc);
-            self.stage.pictures();
+            self.pictures.extend(self.stage.pictures());
         }
     }
 
@@ -244,7 +267,7 @@ fn two() -> Config {
 #[test]
 fn starts_with_one_screen_ahead_and_clicks_where_it_points() {
     let mut s = Sim::new();
-    assert!(s.pose(SCREEN).pos.distance(Vec3::new(0.0, 1.6, -1.4)) < 1e-3);
+    assert!(s.pose(SCREEN).pos.distance(Vec3::new(0.0, 1.75, -1.4)) < 1e-3);
     assert_eq!(s.stage.wants_buttons(), [false, false]);
     s.aim(1, s.pose(SCREEN).pos);
     s.run(10);
@@ -540,4 +563,131 @@ fn settings_are_saved_shortly_after_a_change() {
     s.run(100);
     assert!(s.stage.save_due().unwrap().screens[0].locked);
     assert!(s.stage.save_due().is_none());
+}
+
+const KEYS: Layer = Layer::Widget(0);
+const WRIST: Layer = Layer::Widget(1);
+
+impl Sim {
+    /// Holds the left forearm across the body and looks at the watch.
+    fn look_at_wrist(&mut self) {
+        // Palm down, pointing to the right; the watch faces up and back.
+        let rot = Quat::from_mat3(&Mat3::from_cols(Vec3::Z, Vec3::Y, Vec3::NEG_X)) * Quat::from_rotation_z(-0.9);
+        self.devices[0].pose = Some(Pose { pos: Vec3::new(0.05, 1.3, -0.35), rot });
+        self.run(5);
+        // It appears once the eyes are on it, so try each way to hold it.
+        for turn in 0..24 {
+            let roll = Quat::from_rotation_z(turn as f32 * std::f32::consts::TAU / 24.0);
+            self.devices[0].pose = Some(Pose { pos: Vec3::new(0.05, 1.3, -0.35), rot: rot * roll });
+            let look = Quat::from_rotation_x(-0.75);
+            self.head = Some(Pose { rot: look, ..head() });
+            self.run(40);
+            if self.layer(WRIST).is_some_and(|w| w.alpha == 1.0) {
+                return;
+            }
+        }
+        panic!("the wrist menu never showed");
+    }
+
+    fn aspect(&self, l: Layer) -> f32 {
+        self.pictures[&l].height() as f32 / self.pictures[&l].width() as f32
+    }
+
+    /// What the head sees, drawn the way SteamVR would.
+    fn photograph(&self, name: &str, eye: Pose, (w, h): (u32, u32), wide: f32) {
+        let mut out = Pixmap::new(w, h).unwrap();
+        let mut layers = self.stage.layers();
+        layers.sort_by_key(|l| l.sort);
+        for (i, px) in out.pixels_mut().iter_mut().enumerate() {
+            let (x, y) = ((i as u32 % w) as f32 + 0.5, (i as u32 / w) as f32 + 0.5);
+            let dir = Vec3::new((x / w as f32 - 0.5) * wide, (0.5 - y / h as f32) * wide * h as f32 / w as f32, -1.0);
+            let ray = Ray { origin: eye.pos, dir: (eye.rot * dir).normalize() };
+            let sky = (eye.rot * dir).normalize().y * 0.5 + 0.5;
+            let mut c = [90.0 + 90.0 * sky, 120.0 + 40.0 * sky, 130.0 + 40.0 * (1.0 - sky)];
+            for l in &layers {
+                let p = self.pictures.get(&l.layer);
+                let aspect = l.height.map(|h| h / l.width).unwrap_or(p.map_or(0.5625, |p| p.height() as f32 / p.width() as f32));
+                let Some(hit) = hit_curved(ray, l.pose, Vec2::new(l.width, l.width * aspect), l.curve) else { continue };
+                let (rgb, a) = match p {
+                    Some(p) => {
+                        let at = |t: f32, n: u32| ((t * n as f32) as u32).min(n - 1);
+                        let q = p.pixel(at(hit.uv.x, p.width()), at(hit.uv.y, p.height())).unwrap();
+                        ([q.red(), q.green(), q.blue()].map(f32::from), q.alpha() as f32 / 255.0)
+                    }
+                    None => ([40.0 + 60.0 * hit.uv.x, 60.0, 90.0 + 90.0 * hit.uv.y], 1.0),
+                };
+                c = std::array::from_fn(|i| c[i] * (1.0 - a * l.alpha) + rgb[i] * l.alpha);
+            }
+            *px = tiny_skia::ColorU8::from_rgba(c[0] as u8, c[1] as u8, c[2] as u8, 255).premultiply();
+        }
+        std::fs::create_dir_all("preview").unwrap();
+        out.save_png(format!("preview/{name}.png")).unwrap();
+    }
+}
+
+#[test]
+fn the_real_keyboard_opens_from_the_wrist_and_types() {
+    let mut s = Sim::complete(Config::default());
+    s.run(30);
+    assert!(s.layer(WRIST).is_none(), "not while the wrist is turned away");
+    s.look_at_wrist();
+    s.aim_at(1, WRIST, Vec2::new(0.4, 0.88), s.aspect(WRIST));
+    s.click(1);
+    assert!(s.layer(KEYS).is_some());
+    s.head = Some(head());
+    s.devices[0].pose = None;
+    s.put_down();
+    s.run(60);
+    assert!(s.layer(WRIST).is_none(), "gone with its controller");
+    s.pc.did.clear();
+    s.aim_at(1, KEYS, Vec2::new(0.35, 0.5), s.aspect(KEYS));
+    s.click(1);
+    assert!(s.pc.did.len() == 1 && s.pc.did[0].starts_with("type"), "{:?}", s.pc.did);
+    s.dashboard(Action::ToggleKeyboard);
+    s.run(30);
+    assert!(s.layer(KEYS).is_none());
+    assert!(s.stage.config().widgets.contains_key("keyboard"));
+}
+
+/// Straight after opening, nothing may be in the way of anything else.
+#[test]
+fn the_keyboard_leaves_the_toolbar_in_reach() {
+    let mut s = Sim::complete(Config::default());
+    s.dashboard(Action::ToggleKeyboard);
+    s.toolbar(Action::ToggleSettings);
+    assert!(s.layer(Layer::Settings).is_some());
+    s.settings(Action::ToggleLock);
+    assert!(s.stage.config().screens[0].locked);
+}
+
+#[test]
+fn the_picture_frame_gets_both_hands_to_itself() {
+    let mut s = Sim::new();
+    s.aim(1, s.pose(SCREEN).pos);
+    s.run(10);
+    s.framing = true;
+    s.click(1);
+    assert!(s.pc.did.is_empty());
+    assert!(s.layer(Layer::Beam(1)).is_none());
+    s.framing = false;
+    s.dashboard(Action::TakePicture);
+    assert_eq!(s.pc.did, ["picture"]);
+}
+
+/// Not a check: `cargo test --test headset -- --ignored` saves these to ./preview.
+#[test]
+#[ignore]
+fn draws_pictures_of_the_room() {
+    let mut s = Sim::complete(two());
+    s.dashboard(Action::ToggleKeyboard);
+    s.toolbar(Action::ToggleSettings);
+    s.run(30);
+    s.photograph("room-settings", head(), (1400, 1100), 2.4);
+    s.toolbar(Action::ToggleSettings);
+    s.dashboard(Action::AddScreen);
+    s.aim_at(1, Layer::Picker, Vec2::new(0.5, 0.4), 960.0 / 900.0);
+    s.photograph("room-picker", head(), (1400, 1100), 2.4);
+    let mut s = Sim::complete(Config::default());
+    s.look_at_wrist();
+    s.photograph("room-wrist", s.head.unwrap(), (1000, 900), 1.4);
 }

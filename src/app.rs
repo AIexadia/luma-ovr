@@ -1,5 +1,6 @@
 //! Joins the stage to the real world: SteamVR, the graphics card and Windows.
 
+use crate::camera::Camera;
 use crate::capture::{monitors, Capture};
 use crate::gfx::{Gfx, Target};
 use crate::vr::{Autostart, Input, Overlay, Vr};
@@ -14,6 +15,9 @@ use vr_overlay::config::{Config, ScreenConfig, Source};
 use vr_overlay::pointer::to_absolute;
 use vr_overlay::stage::{Button, Desktop, Frame, Layer, Shown, Stage};
 use vr_overlay::ui::{self, Dashboard, Panel};
+use vr_overlay::keyboard::Keyboard;
+use vr_overlay::messages::SharedInbox;
+use vr_overlay::wrist::Wrist;
 use vr_overlay::widget::{Key, Mods, Widget};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1};
@@ -77,6 +81,7 @@ struct Pc {
     input: Input,
     manifest: PathBuf,
     autostart: Autostart,
+    picture_wanted: bool,
     pointed: Option<(u64, Vec2)>,
     sent: Option<(i32, i32)>,
     /// The first few clicks are noted, to check that aim and mouse agree.
@@ -241,6 +246,10 @@ impl Desktop for Pc {
         self.input.buzz(hand, strength);
     }
 
+    fn take_picture(&mut self) {
+        self.picture_wanted = true;
+    }
+
     fn start_with_steamvr(&mut self, on: bool) -> Result<(), String> {
         self.autostart.set(&self.manifest, on)
     }
@@ -256,6 +265,7 @@ struct Quad {
 
 pub struct App {
     // Dropped in this order: textures before the connection to SteamVR.
+    camera: Camera,
     quads: HashMap<Layer, Quad>,
     pc: Pc,
     stage: Stage,
@@ -271,7 +281,7 @@ pub struct App {
 const RENEW: Duration = Duration::from_secs(5);
 
 impl App {
-    pub fn new(mut vr: Vr, folder: &Path) -> Res<App> {
+    pub fn new(mut vr: Vr, folder: &Path, inbox: SharedInbox) -> Res<App> {
         let config_path = folder.join("settings.json");
         let config = Config::load(&config_path);
         let input = vr.load_input(&folder.join("input").join("actions.json"))?;
@@ -293,7 +303,12 @@ impl App {
         let (dashboard, thumb) = vr.create_dashboard("vr-overlay.dashboard", "VR Overlay", Dashboard::SIZE)?;
         thumb.picture(&ui::app_icon(config.accent))?;
         let quads = HashMap::from([(Layer::Dashboard, Quad { overlay: dashboard, target: None, shown: None, ready: false })]);
+        let widgets: Vec<Box<dyn Widget>> = vec![
+            Box::new(Keyboard::new(&saved(&config, "keyboard"))),
+            Box::new(Wrist::new(&saved(&config, "wrist"), inbox, crate::notify::clock)),
+        ];
         Ok(App {
+            camera: Camera::new(&vr)?,
             quads,
             pc: Pc {
                 feeds: HashMap::new(),
@@ -302,11 +317,12 @@ impl App {
                 input,
                 manifest,
                 autostart,
+                picture_wanted: false,
                 pointed: None,
                 sent: None,
                 clicks_logged: 0,
             },
-            stage: Stage::new(config, widgets(), starts),
+            stage: Stage::new(config, widgets, starts),
             config_path,
             last_tick: Instant::now(),
             renew_at: Instant::now() + RENEW,
@@ -320,7 +336,7 @@ impl App {
     pub fn run(&mut self) -> Res<()> {
         let result = self.run_until_told();
         // Whatever happened, let go of the mouse and keep the settings.
-        let frame = Frame { dt: 0.0, head: None, hands: Default::default(), devices: Vec::new(), dashboard_open: false, tab: Vec::new() };
+        let frame = Frame { dt: 0.0, head: None, hands: Default::default(), devices: Vec::new(), dashboard_open: false, framing: false, tab: Vec::new() };
         self.stage.tick(frame, &mut self.pc);
         self.save(&self.stage.config());
         result
@@ -351,10 +367,23 @@ impl App {
         // SteamVR keeps honouring the last request for buttons until it hears
         // otherwise, so this is asked every frame, even when nothing is wanted.
         // Skipping it once left triggers dead everywhere.
-        let wants = if dashboard_open || head.is_none() { [false; 2] } else { self.stage.wants_buttons() };
+        let seeing = head.filter(|_| !dashboard_open);
+        let framing = self.camera.busy();
+        let wants = if seeing.is_none() { [false; 2] } else { self.stage.wants_buttons().map(|w| w || framing) };
         let hands = self.pc.input.read(wants);
+        match seeing {
+            Some(head) => {
+                let free = self.stage.hands_free();
+                self.camera.tick(&self.vr, &self.pc.gfx, &self.pc.input, &hands, head, free, self.stage.settings(), dt);
+            }
+            None => self.camera.pause(),
+        }
+        let framing = self.camera.busy();
         let tab = self.quads[&Layer::Dashboard].overlay.mouse(Dashboard::SIZE.1 as f32);
-        self.stage.tick(Frame { dt, head, hands, devices, dashboard_open, tab }, &mut self.pc);
+        self.stage.tick(Frame { dt, head, hands, devices, dashboard_open, framing, tab }, &mut self.pc);
+        if std::mem::take(&mut self.pc.picture_wanted) {
+            self.camera.arm();
+        }
         self.show()?;
         if let Some(c) = self.stage.save_due() {
             self.save(&c);
@@ -454,13 +483,13 @@ impl App {
             let q = self.quad(s.layer)?;
             if q.ready {
                 let pixels = q.target.as_ref().map_or((1, 1), |t| t.size);
-                q.overlay.show(s, q.shown.as_ref(), pixels);
+                q.overlay.present(s, q.shown.as_ref(), pixels);
                 q.shown = Some(*s);
             }
         }
         for (l, q) in &mut self.quads {
             if q.shown.is_some() && !layers.iter().any(|s| s.layer == *l) {
-                q.overlay.hide();
+                q.overlay.show(false);
                 q.shown = None;
             }
         }
@@ -468,7 +497,6 @@ impl App {
     }
 }
 
-/// The app's own panels: the keyboard and the wrist menu.
-fn widgets() -> Vec<Box<dyn Widget>> {
-    Vec::new()
+fn saved(config: &Config, name: &str) -> serde_json::Value {
+    config.widgets.get(name).cloned().unwrap_or_default()
 }

@@ -4,6 +4,7 @@ mod dashboard;
 mod draw;
 pub mod keyboard;
 mod picker;
+pub mod photo;
 mod settings;
 mod toolbar;
 pub mod wrist;
@@ -46,6 +47,7 @@ pub enum Action {
     ToggleLockAll,
     AddScreen,
     ToggleKeyboard,
+    TakePicture,
     Layout(usize),
     SaveLayout,
     ToggleAutostart,

@@ -45,6 +45,8 @@ pub struct HandInput {
     /// Grip force on Index controllers, 0 to 1.
     pub squeeze: f32,
     pub stick: Vec2,
+    /// How curled each finger is, thumb first, 0 to 1. None if not sensed.
+    pub fingers: Option<[f32; 5]>,
 }
 
 /// SteamVR's own pointer on the dashboard tab, in pixels from the top left.
@@ -62,6 +64,8 @@ pub struct Frame {
     pub hands: [HandInput; 2],
     pub devices: Vec<Device>,
     pub dashboard_open: bool,
+    /// Both hands are holding the camera's picture frame.
+    pub framing: bool,
     pub tab: Vec<Tab>,
 }
 
@@ -78,6 +82,8 @@ pub trait Desktop {
     fn char(&mut self, c: char, mods: Mods);
     fn key(&mut self, key: Key, mods: Mods);
     fn buzz(&mut self, hand: usize, strength: f32);
+    /// Opens the camera's picture frame.
+    fn take_picture(&mut self);
     fn start_with_steamvr(&mut self, on: bool) -> Result<(), String>;
 }
 
@@ -287,6 +293,15 @@ impl Stage {
         std::mem::take(&mut self.pictures)
     }
 
+    /// Neither hand holds or presses anything.
+    pub fn hands_free(&self) -> bool {
+        self.hands.iter().all(|h| h.held == Held::Nothing)
+    }
+
+    pub fn settings(&self) -> &Config {
+        &self.config
+    }
+
     pub fn quit(&self) -> bool {
         self.quit
     }
@@ -353,7 +368,7 @@ impl Stage {
         self.tick_widgets(pc);
         self.handle_tab(&frame.tab, pc);
         // SteamVR's own pointer is in charge while its dashboard is open.
-        if frame.dashboard_open {
+        if frame.dashboard_open || frame.framing {
             self.stand_down(pc);
         } else {
             for (i, now) in frame.hands.into_iter().enumerate() {
@@ -398,7 +413,8 @@ impl Stage {
         let others: Vec<_> = others.collect();
         let spots = [0.0f32, 65.0, -65.0, 130.0, -130.0].map(|turn| {
             let head = Pose { rot: Quat::from_rotation_y(turn.to_radians()) * self.head.rot, ..self.head };
-            Pose::in_front_of(head, away)
+            // A little high, so that a hand can point at the toolbar over the keyboard.
+            Pose::in_front_of(head, away).offset(Vec3::Y * 0.15)
         });
         let free = |p: &Pose| others.iter().all(|(o, w)| o.distance(p.pos) > (w + width) * 0.42);
         // With no room left, a little nearer than the one in front.
@@ -465,6 +481,7 @@ impl Stage {
             Command::Save => self.changed(),
             Command::AddScreen => self.act(Action::AddScreen, None, pc),
             Command::ToggleKeyboard => self.act(Action::ToggleKeyboard, None, pc),
+            Command::TakePicture => self.act(Action::TakePicture, None, pc),
             Command::ToggleLockAll => self.act(Action::ToggleLockAll, None, pc),
             Command::ToggleHideAll => self.act(Action::ToggleHideAll, None, pc),
         }
@@ -973,6 +990,7 @@ impl Stage {
                 }
                 self.put_away.clear();
             }
+            Action::TakePicture => return pc.take_picture(),
             Action::SaveLayout => {
                 self.saving = !self.saving;
                 return;

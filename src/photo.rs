@@ -1,0 +1,418 @@
+//! Taking pictures: the two-handed framing gesture, and which part of the
+//! headset's view the frame covers.
+
+use crate::pointer::Fresh;
+use crate::space::{hit_plane, Pose, Ray};
+use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
+use std::collections::VecDeque;
+
+/// Seconds the gesture must be held before the frame opens.
+const HOLD: f32 = 0.35;
+/// Seconds the hands may lose the gesture before the frame closes.
+const GRACE: f32 = 0.5;
+/// Seconds a frame waits with a finger on the trigger.
+const PATIENCE: f32 = 2.0;
+/// Seconds before the gesture can open another frame.
+const REST: f32 = 1.0;
+/// The same after a picture, to leave time to look at it.
+const REST_AFTER: f32 = 2.2;
+/// Seconds to look back when the trigger is pulled, because pulling it shakes
+/// the hand.
+const LOOK_BACK: f32 = 0.12;
+/// Seconds to wait for hands after being asked to take a picture.
+const ARMED: f32 = 20.0;
+const LAG: f32 = 0.05;
+const MIN_SIDE: f32 = 0.05;
+/// Room left between a hand and the corner it holds, in metres.
+const MARGIN: f32 = 0.015;
+/// A head tilted less than this still takes a level picture.
+const LEVEL: f32 = 0.2;
+
+/// What the camera knows about one hand.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Hand {
+    /// The pointing pose: along the index finger.
+    pub pose: Option<Pose>,
+    /// Thumb to little finger, 0 straight to 1 curled. None if the
+    /// controller does not sense fingers.
+    pub fingers: Option<[f32; 5]>,
+    pub shutter: bool,
+    pub cancel: bool,
+}
+
+/// A rectangle in the room, facing the eye.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    pub pose: Pose,
+    pub size: Vec2,
+}
+
+impl Frame {
+    /// A point on the frame. 0,0 is the top left and 1,1 the bottom right.
+    pub fn at(&self, uv: Vec2) -> Vec3 {
+        self.pose.offset(Vec3::new((uv.x - 0.5) * self.size.x, (0.5 - uv.y) * self.size.y, 0.0)).pos
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    Opened,
+    Closed,
+    /// Take this picture. The frame has closed.
+    Snap(Frame),
+}
+
+#[derive(Default)]
+pub struct Framer {
+    /// The frame as shown.
+    frame: Option<Frame>,
+    recent: VecDeque<(f32, Frame)>,
+    held: f32,
+    lost: f32,
+    rest: f32,
+    /// Seconds left to raise both hands, when opened from a button.
+    armed: Option<f32>,
+    fresh: [Fresh; 2],
+}
+
+impl Framer {
+    pub fn frame(&self) -> Option<Frame> {
+        self.frame
+    }
+
+    /// True while waiting for hands after `arm`.
+    pub fn armed(&self) -> bool {
+        self.armed.is_some()
+    }
+
+    /// While this is true the camera needs the triggers.
+    pub fn busy(&self) -> bool {
+        self.frame.is_some() || self.armed()
+    }
+
+    /// Opens a frame as soon as both hands are up, whatever the fingers do.
+    /// This is the way in for controllers that do not sense fingers.
+    pub fn arm(&mut self) {
+        self.close();
+        self.rest = 0.0;
+        self.armed = Some(ARMED);
+        self.fresh.iter_mut().for_each(Fresh::arrive);
+    }
+
+    pub fn close(&mut self) {
+        *self = Framer { rest: REST, ..Framer::default() };
+    }
+
+    /// One frame. `eye` is the eye the picture is taken from; `gesture` is
+    /// whether the fingers alone may open a frame.
+    pub fn update(&mut self, head: Pose, eye: Pose, hands: &[Hand; 2], gesture: bool, dt: f32) -> Option<Event> {
+        self.rest = (self.rest - dt).max(0.0);
+        let poses = raised(head, hands);
+        let wanted = poses.and_then(|p| between(head, eye, p));
+
+        if !self.busy() {
+            let ready = gesture && self.rest == 0.0 && wanted.is_some_and(|f| f.size.min_element() > MIN_SIDE) && hands.iter().all(|h| framing(h, head));
+            self.held = if ready { self.held + dt } else { 0.0 };
+            if self.held < HOLD {
+                return None;
+            }
+            self.held = 0.0;
+            self.lost = 0.0;
+            self.frame = wanted;
+            self.fresh.iter_mut().for_each(Fresh::arrive);
+            return Some(Event::Opened);
+        }
+
+        let (mut shutter, mut cancel) = (false, false);
+        for (h, fresh) in hands.iter().zip(&mut self.fresh) {
+            let [s, c, ..] = fresh.filter([h.shutter, h.cancel, false, false]);
+            shutter |= s;
+            cancel |= c;
+        }
+        if cancel {
+            self.close();
+            return Some(Event::Closed);
+        }
+
+        if let Some(left) = &mut self.armed {
+            *left -= dt;
+            if let (None, Some(f)) = (self.frame, wanted) {
+                self.frame = Some(f);
+                return Some(Event::Opened);
+            }
+            if self.frame.is_none() && *left > 0.0 {
+                return None;
+            }
+        }
+
+        let by_hand = self.armed.is_none();
+        // A finger settling on the trigger holds the frame still.
+        let on_trigger = by_hand && hands.iter().any(|h| h.fingers.is_some_and(|f| f[1] > 0.4));
+        let kept = wanted.is_some() && (!by_hand || hands.iter().all(still_framing));
+        self.lost = if kept && !on_trigger { 0.0 } else { self.lost + dt };
+        if shutter {
+            if let Some(f) = self.recent.front().map(|r| r.1).or(self.frame) {
+                self.close();
+                self.rest = REST_AFTER;
+                return Some(Event::Snap(f));
+            }
+        }
+        if self.lost > if kept { PATIENCE } else { GRACE } || self.frame.is_none() {
+            self.close();
+            return Some(Event::Closed);
+        }
+        if let (Some(now), Some(next), true) = (self.frame, wanted, kept && !on_trigger) {
+            let t = 1.0 - (-dt / LAG).exp();
+            self.frame = Some(Frame { pose: now.pose.glide(next.pose, dt, LAG), size: now.size.lerp(next.size, t) });
+        }
+        self.recent.iter_mut().for_each(|r| r.0 += dt);
+        while self.recent.front().is_some_and(|r| r.0 > LOOK_BACK) {
+            self.recent.pop_front();
+        }
+        self.recent.extend(self.frame.map(|f| (0.0, f)));
+        None
+    }
+}
+
+/// Both hands held up in view, or None.
+fn raised(head: Pose, hands: &[Hand; 2]) -> Option<[Pose; 2]> {
+    let poses = [hands[0].pose?, hands[1].pose?];
+    let ahead = head.rot * Vec3::NEG_Z;
+    let seen = poses.iter().all(|p| {
+        let to = p.pos - head.pos;
+        (0.12..1.1).contains(&to.length()) && to.normalize().dot(ahead) > 0.6
+    });
+    seen.then_some(poses)
+}
+
+/// Thumb and index finger out, the rest curled, and the index finger running
+/// across the view. That last part sets it apart from pointing at something or
+/// aiming a gun, where the finger runs away from the eyes.
+fn framing(h: &Hand, head: Pose) -> bool {
+    let (Some([thumb, index, middle, ring, little]), Some(p)) = (h.fingers, h.pose) else { return false };
+    let across = (p.rot * Vec3::NEG_Z).dot((p.pos - head.pos).normalize_or_zero()).abs() < 0.6;
+    thumb < 0.4 && index < 0.25 && (middle + ring + little) / 3.0 > 0.6 && across
+}
+
+/// Looser, so that the frame does not flicker, and blind to the finger that
+/// is about to pull the trigger.
+fn still_framing(h: &Hand) -> bool {
+    h.fingers.is_none_or(|[thumb, _, middle, ring, little]| thumb < 0.8 && (middle + ring + little) / 3.0 > 0.35)
+}
+
+/// The rectangle whose opposite corners are at the two hands, as seen by `eye`.
+fn between(head: Pose, eye: Pose, hands: [Pose; 2]) -> Option<Frame> {
+    let mid = (hands[0].pos + hands[1].pos) / 2.0;
+    let z = (eye.pos - mid).try_normalize()?;
+    let rot = upright(head, z)?;
+    let plane = Pose { pos: mid, rot };
+    // The hands may be at different depths; what matters is where they appear.
+    let spot = |p: Pose| {
+        let ray = Ray { origin: eye.pos, dir: (p.pos - eye.pos).normalize_or_zero() };
+        hit_plane(ray, plane, Vec2::ONE).map(|h| Vec2::new(h.uv.x - 0.5, 0.5 - h.uv.y))
+    };
+    let (a, b) = (spot(hands[0])?, spot(hands[1])?);
+    let size = ((a - b).abs() - 2.0 * MARGIN).max(Vec2::splat(MIN_SIDE));
+    Some(Frame { pose: plane.offset(((a + b) / 2.0).extend(0.0)), size })
+}
+
+/// Faces along `z`, turned with the head but level when the head nearly is.
+fn upright(head: Pose, z: Vec3) -> Option<Quat> {
+    let flat = |v: Vec3| (v - z * v.dot(z)).try_normalize();
+    let tilted = flat(head.rot * Vec3::X)?;
+    let steep = z.y.abs();
+    let x = match Vec3::Y.cross(z).try_normalize() {
+        Some(level) => {
+            let roll = f32::atan2(level.cross(tilted).dot(z), level.dot(tilted));
+            // Looking straight up or down there is no level to keep to.
+            let dead = LEVEL * ((0.95 - steep) / 0.2).clamp(0.0, 1.0);
+            Quat::from_axis_angle(z, roll.clamp(-dead, dead)).inverse() * tilted
+        }
+        None => tilted,
+    };
+    Some(Quat::from_mat3(&Mat3::from_cols(x, z.cross(x), z)).normalize())
+}
+
+/// One eye of the headset.
+#[derive(Clone, Copy, Debug)]
+pub struct Eye {
+    pub pose: Pose,
+    /// From eye space to the picture SteamVR makes for this eye.
+    pub projection: Mat4,
+}
+
+/// Where a frame lies in an eye's picture. `Window * (s, t, 1)`, divided by
+/// its third part, takes a point of the photo to a point of the eye's picture;
+/// both count from 0,0 at the top left to 1,1 at the bottom right.
+pub type Window = Mat3;
+
+pub fn window(frame: Frame, eye: Eye) -> Option<Window> {
+    let back = eye.pose.inverse();
+    let see = |s: f32, t: f32| {
+        let p = back.offset(frame.at(Vec2::new(s, t))).pos;
+        let c: Vec4 = eye.projection * p.extend(1.0);
+        Vec3::new((c.x + c.w) / 2.0, (c.w - c.y) / 2.0, c.w)
+    };
+    let (origin, right, down) = (see(0.0, 0.0), see(1.0, 0.0), see(0.0, 1.0));
+    let ahead = [origin, right, down, see(1.0, 1.0)].iter().all(|c| c.z > 1e-4);
+    ahead.then(|| Mat3::from_cols(right - origin, down - origin, origin))
+}
+
+/// Photo size in pixels that keeps the detail of an eye picture of `eye` pixels.
+pub fn pixels(w: &Window, eye: (u32, u32), shape: Vec2) -> (u32, u32) {
+    let scale = Vec2::new(eye.0 as f32, eye.1 as f32);
+    let at = |s: f32, t: f32| {
+        let p = *w * Vec3::new(s, t, 1.0);
+        Vec2::new(p.x, p.y) / p.z * scale
+    };
+    let (a, b, c, d) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0), at(1.0, 1.0));
+    // Pixels per metre, by the sharpest side.
+    let wide = a.distance(b).max(c.distance(d)) / shape.x;
+    let tall = a.distance(c).max(b.distance(d)) / shape.y;
+    let most = 4096.0 / shape.max_element();
+    let side = |m: f32| ((m * wide.max(tall).min(most)).round() as u32).clamp(16, 4096);
+    (side(shape.x), side(shape.y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::FRAC_PI_2;
+
+    const DT: f32 = 1.0 / 90.0;
+    const L: [f32; 5] = [0.0, 0.05, 1.0, 1.0, 0.9];
+    const HEAD: Pose = Pose { pos: Vec3::new(0.0, 1.7, 0.0), rot: Quat::IDENTITY };
+
+    /// A hand at `pos`, its index finger pointing up.
+    fn hand(pos: Vec3, fingers: [f32; 5]) -> Hand {
+        Hand { pose: Some(Pose { pos, rot: Quat::from_rotation_x(FRAC_PI_2) }), fingers: Some(fingers), ..Hand::default() }
+    }
+
+    fn pair(half: Vec2) -> [Hand; 2] {
+        [hand(Vec3::new(-half.x, 1.7 - half.y, -0.4), L), hand(Vec3::new(half.x, 1.7 + half.y, -0.4), L)]
+    }
+
+    fn run(f: &mut Framer, hands: &[Hand; 2], seconds: f32) -> Vec<Event> {
+        (0..(seconds / DT) as usize).filter_map(|_| f.update(HEAD, HEAD, hands, true, DT)).collect()
+    }
+
+    #[test]
+    fn hands_apart_make_it_bigger_and_together_smaller() {
+        let mut f = Framer::default();
+        assert_eq!(run(&mut f, &pair(Vec2::new(0.1, 0.08)), 0.3), []);
+        assert_eq!(run(&mut f, &pair(Vec2::new(0.1, 0.08)), 0.2), [Event::Opened]);
+        let first = f.frame().unwrap();
+        assert!((first.size - Vec2::new(0.17, 0.13)).abs().max_element() < 1e-3, "{first:?}");
+        run(&mut f, &pair(Vec2::new(0.2, 0.15)), 0.5);
+        let big = f.frame().unwrap().size;
+        run(&mut f, &pair(Vec2::new(0.06, 0.05)), 0.5);
+        let small = f.frame().unwrap().size;
+        assert!(big.cmpgt(first.size).all() && small.cmplt(first.size).all());
+    }
+
+    #[test]
+    fn ordinary_play_never_opens_it() {
+        let half = Vec2::new(0.15, 0.1);
+        let aiming = pair(half).map(|h| Hand { pose: h.pose.map(|p| Pose { rot: Quat::IDENTITY, ..p }), ..h });
+        let with = |fingers| pair(half).map(|h| Hand { fingers: Some(fingers), ..h });
+        let low = pair(half).map(|h| Hand { pose: h.pose.map(|p| Pose { pos: p.pos - Vec3::Y * 0.7, ..p }), ..h });
+        let mut one = pair(half);
+        one[0].fingers = Some([1.0; 5]);
+        let wands = pair(half).map(|h| Hand { fingers: None, ..h });
+        for hands in [aiming, with([0.0; 5]), with([1.0; 5]), with([1.0, 0.0, 1.0, 1.0, 1.0]), low, one, wands] {
+            assert_eq!(run(&mut Framer::default(), &hands, 3.0), []);
+        }
+        let mut off = Framer::default();
+        assert!((0..300).all(|_| off.update(HEAD, HEAD, &pair(half), false, DT).is_none()));
+    }
+
+    #[test]
+    fn trigger_takes_the_frame_from_before_the_hand_shook() {
+        let mut f = Framer::default();
+        let hands = pair(Vec2::new(0.15, 0.1));
+        run(&mut f, &hands, 1.0);
+        let steady = f.frame().unwrap();
+        // The finger comes down on the trigger, which moves the hand.
+        let mut pulling = pair(Vec2::new(0.16, 0.12));
+        run(&mut f, &pulling, 0.05);
+        pulling[1].fingers = Some([0.0, 0.7, 1.0, 1.0, 1.0]);
+        run(&mut f, &pulling, 0.05);
+        pulling[1].shutter = true;
+        let events = run(&mut f, &pulling, 0.3);
+        let [Event::Snap(shot)] = events[..] else { panic!("{events:?}") };
+        assert!((shot.size - steady.size).abs().max_element() < 0.002, "{shot:?} {steady:?}");
+        assert!(!f.busy());
+    }
+
+    #[test]
+    fn relaxing_the_hands_or_pressing_cancel_closes_it() {
+        let hands = pair(Vec2::new(0.15, 0.1));
+        let mut f = Framer::default();
+        run(&mut f, &hands, 1.0);
+        let open = hands.map(|h| Hand { fingers: Some([0.0; 5]), ..h });
+        assert_eq!(run(&mut f, &open, 0.3), []);
+        assert_eq!(run(&mut f, &open, 0.4), [Event::Closed]);
+        run(&mut f, &hands, 2.0);
+        assert!(f.frame().is_some());
+        let mut cancel = hands;
+        cancel[0].cancel = true;
+        assert_eq!(run(&mut f, &cancel, 0.2), [Event::Closed]);
+    }
+
+    #[test]
+    fn a_button_opens_it_for_controllers_without_finger_sensing() {
+        let up = pair(Vec2::new(0.15, 0.1)).map(|h| Hand { fingers: None, ..h });
+        let down = up.map(|h| Hand { pose: None, shutter: true, ..h });
+        let mut f = Framer::default();
+        f.arm();
+        // The trigger that pressed the button is still down: not a picture.
+        assert_eq!(run(&mut f, &down, 0.5), []);
+        let held = up.map(|h| Hand { shutter: true, ..h });
+        assert_eq!(run(&mut f, &held, 0.5), [Event::Opened]);
+        assert_eq!(run(&mut f, &up, 0.5), []);
+        assert!(matches!(run(&mut f, &held, 0.2)[..], [Event::Snap(_)]));
+        f.arm();
+        assert_eq!(run(&mut f, &[Hand::default(); 2], ARMED + 1.0), [Event::Closed]);
+    }
+
+    #[test]
+    fn pictures_are_level_unless_the_head_is_really_tilted() {
+        let hands = pair(Vec2::new(0.15, 0.1)).map(|h| h.pose.unwrap());
+        let roll = |r: f32| {
+            let head = Pose { rot: Quat::from_rotation_z(r), ..HEAD };
+            let x = between(head, head, hands).unwrap().pose.rot * Vec3::X;
+            x.y.atan2(x.x)
+        };
+        assert!(roll(0.1).abs() < 1e-4);
+        assert!((roll(0.8) - 0.6).abs() < 1e-3, "{}", roll(0.8));
+        assert!((roll(-0.8) + 0.6).abs() < 1e-3);
+    }
+
+    /// An off-centre, turned eye like a real headset's. A spot in the room must
+    /// come out at the same place whichever way it is worked out.
+    #[test]
+    fn the_window_matches_what_the_eye_sees() {
+        let (l, r, down, up) = (-1.3f32, 1.0f32, -1.1f32, 1.2f32);
+        let (n, f) = (0.1f32, 100.0f32);
+        let projection = Mat4::from_cols_array_2d(&[
+            [2.0 / (r - l), 0.0, 0.0, 0.0],
+            [0.0, 2.0 / (up - down), 0.0, 0.0],
+            [(r + l) / (r - l), (up + down) / (up - down), -f / (f - n), -1.0],
+            [0.0, 0.0, -f * n / (f - n), 0.0],
+        ]);
+        let eye = Eye { pose: Pose { pos: Vec3::new(0.03, 1.7, 0.0), rot: Quat::from_rotation_y(-0.1) }, projection };
+        let frame = Frame { pose: Pose { pos: Vec3::new(0.1, 1.6, -0.5), rot: Quat::from_euler(glam::EulerRot::YXZ, 0.3, -0.2, 0.1) }, size: Vec2::new(0.4, 0.3) };
+        let w = window(frame, eye).unwrap();
+        for uv in [Vec2::ZERO, Vec2::ONE, Vec2::new(0.3, 0.8)] {
+            let p = eye.pose.inverse().offset(frame.at(uv)).pos;
+            let (tx, ty) = (p.x / -p.z, p.y / -p.z);
+            let want = Vec2::new((tx - l) / (r - l), (up - ty) / (up - down));
+            let got = w * uv.extend(1.0);
+            assert!((Vec2::new(got.x, got.y) / got.z).distance(want) < 1e-4);
+        }
+        let (pw, ph) = pixels(&w, (2000, 2000), frame.size);
+        assert!((pw as f32 / ph as f32 - 4.0 / 3.0).abs() < 0.01 && (500..1200).contains(&pw), "{pw}x{ph}");
+        let behind = Frame { pose: Pose { pos: Vec3::new(0.0, 1.7, 1.0), ..frame.pose }, ..frame };
+        assert!(window(behind, eye).is_none());
+    }
+}

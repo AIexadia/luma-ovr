@@ -66,6 +66,10 @@ fn main() {
     Settings.draw(&v, Touch::default()).save_png("preview/settings-2.png").unwrap();
     ui::app_icon(ui::ACCENTS[0]).save_png("preview/icon.png").unwrap();
     ui::dot(v.accent).save_png("preview/dot.png").unwrap();
+    ui::photo::corner(ui::ACCENTS[0]).save_png("preview/photo-corner.png").unwrap();
+    for h in [ui::photo::Hint::RaiseHands, ui::photo::Hint::PullTrigger, ui::photo::Hint::Saved, ui::photo::Hint::Failed] {
+        ui::photo::hint(h, ui::ACCENTS[0]).save_png(format!("preview/photo-{h:?}.png")).unwrap();
+    }
     ui::beam().save_png("preview/beam.png").unwrap();
     keyboard();
 }

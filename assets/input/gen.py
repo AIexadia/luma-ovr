@@ -21,12 +21,13 @@ manifest = {
     + [{"name": P + "stick", "type": "vector2", "requirement": "suggested"},
        {"name": P + "squeeze", "type": "vector1", "requirement": "optional"},
        {"name": B + "aim", "type": "pose", "requirement": "mandatory"},
+       *({"name": f"{B}fingers_{h}", "type": "skeleton", "skeleton": f"/skeleton/hand/{h}", "requirement": "optional"} for h in ("left", "right")),
        {"name": "/actions/base/out/haptic", "type": "vibration", "requirement": "optional"}],
     "action_sets": [{"name": "/actions/base", "usage": "leftright"}, {"name": "/actions/pointer", "usage": "leftright"}],
     "localization": [{"language_tag": "en_US", "/actions/base": "Always on", "/actions/pointer": "While pointing at a screen",
         P + "click": "Left click", P + "right_click": "Right click", P + "middle_click": "Middle click",
         P + "grab": "Grab and move", P + "squeeze": "Grab by squeezing hard", P + "stick": "Scroll, or push and resize while grabbing",
-        B + "aim": "Pointer", "/actions/base/out/haptic": "Feedback"}],
+        B + "aim": "Pointer", B + "fingers_left": "Left fingers", B + "fingers_right": "Right fingers", "/actions/base/out/haptic": "Feedback"}],
 }
 (here / "actions.json").write_text(json.dumps(manifest, indent=2) + "\n")
 for name, c in controllers.items():
@@ -43,7 +44,11 @@ for name, c in controllers.items():
         pointer.append({"path": f"{root}/input/{path}", "mode": mode, "inputs": {"position": {"output": P + "stick"}}})
         poses.append({"output": B + "aim", "path": f"{root}/pose/tip"})
         haptics.append({"output": "/actions/base/out/haptic", "path": f"{root}/output/haptic"})
+    base = {"poses": poses, "haptics": haptics}
+    # A wand only guesses at fingers, which is not good enough for gestures.
+    if name != "vive_controller":
+        base["skeleton"] = [{"output": f"{B}fingers_{h}", "path": f"/user/hand/{h}/input/skeleton/{h}"} for h in ("left", "right")]
     (here / f"{name}.json").write_text(json.dumps({
         "controller_type": name, "name": "VR Overlay defaults", "description": "",
-        "bindings": {"/actions/base": {"poses": poses, "haptics": haptics},
+        "bindings": {"/actions/base": base,
                      "/actions/pointer": {"sources": pointer}}}, indent=2) + "\n")

@@ -8,6 +8,7 @@ pub mod keyboard;
 pub mod keys;
 pub mod osc;
 pub mod messages;
+pub mod photo;
 pub mod place;
 pub mod pointer;
 pub mod snap;

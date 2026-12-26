@@ -1,7 +1,7 @@
 //! A thin, safe layer over the parts of SteamVR the app uses.
 
 use crate::openvr_sys::{self as sys, EVRInputError, EVROverlayError, VROverlayFlags};
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::Path;
 use std::time::Instant;
@@ -121,6 +121,27 @@ impl Vr {
         let mut index = -1;
         unsafe { call!(self.system, GetDXGIOutputInfo, &mut index) };
         index.max(0) as u32
+    }
+
+    /// The eye pictures are taken from, for a head at `head`.
+    pub fn eye(&self, head: Pose, left: bool) -> vr_overlay::photo::Eye {
+        let eye = if left { sys::EVREye::EVREye_Eye_Left } else { sys::EVREye::EVREye_Eye_Right };
+        unsafe {
+            let at = call!(self.system, GetEyeToHeadTransform, eye);
+            let p = call!(self.system, GetProjectionMatrix, eye, 0.05, 100.0);
+            vr_overlay::photo::Eye { pose: head.then(Pose::from_rows(&at.m)), projection: glam::Mat4::from_cols_array_2d(&p.m).transpose() }
+        }
+    }
+
+    /// Looks up a SteamVR interface that the app can do without.
+    pub fn interface(&self, version: &CStr) -> Option<*const c_void> {
+        type Get = unsafe extern "C" fn(*const c_char, *mut i32) -> isize;
+        let mut err = 0;
+        let p = unsafe {
+            let get: Get = *self.lib.get(b"VR_GetGenericInterface\0").ok()?;
+            get(c(&format!("FnTable:{}", version.to_string_lossy())).as_ptr(), &mut err)
+        };
+        (p != 0 && err == 0).then_some(p as *const c_void)
     }
 
     /// Where everything will be when the next frame reaches the eyes.
@@ -277,6 +298,7 @@ impl Vr {
             pointer: set("/actions/pointer")?,
             hands: [source("/user/hand/left")?, source("/user/hand/right")?],
             aim: action("/actions/base/in/aim")?,
+            fingers: [action("/actions/base/in/fingers_left")?, action("/actions/base/in/fingers_right")?],
             haptic: action("/actions/base/out/haptic")?,
             click: action("/actions/pointer/in/click")?,
             right_click: action("/actions/pointer/in/right_click")?,
@@ -326,40 +348,60 @@ impl Overlay {
         unsafe { call!(self.api, SetOverlayFlag, self.handle, f, true) };
     }
 
-    pub fn hide(&self) {
-        unsafe { call!(self.api, HideOverlay, self.handle) };
-    }
-
     pub fn width(&self, metres: f32) {
         unsafe { call!(self.api, SetOverlayWidthInMeters, self.handle, metres) };
     }
 
-    /// Shows it as asked. `last` is what was asked before, to skip repeats.
-    pub fn show(&self, s: &Shown, last: Option<&Shown>, pixels: (u32, u32)) {
-        let new = |same: fn(&Shown, &Shown) -> bool| last.is_none_or(|l| !same(l, s));
+    pub fn place(&self, p: Pose) {
+        unsafe { call!(self.api, SetOverlayTransformAbsolute, self.handle, ROOM, &mut rows(p)) };
+    }
+
+    pub fn opacity(&self, amount: f32) {
+        unsafe { call!(self.api, SetOverlayAlpha, self.handle, amount) };
+    }
+
+    pub fn sort(&self, order: u32) {
+        unsafe { call!(self.api, SetOverlaySortOrder, self.handle, order) };
+    }
+
+    /// Below 1, pixels are drawn taller than wide.
+    fn pixel_aspect(&self, a: f32) {
+        unsafe { call!(self.api, SetOverlayTexelAspect, self.handle, a) };
+    }
+
+    pub fn show(&self, on: bool) {
         unsafe {
-            if new(|a, b| a.width == b.width && a.height == b.height) {
-                self.width(s.width);
-                // Below 1, pixels are drawn taller than wide.
-                let square = pixels.1 as f32 / pixels.0 as f32;
-                let stretch = s.height.map_or(1.0, |h| s.width * square / h);
-                call!(self.api, SetOverlayTexelAspect, self.handle, stretch);
-            }
-            if new(|a, b| a.curve == b.curve) {
-                call!(self.api, SetOverlayCurvature, self.handle, s.curve);
-            }
-            if new(|a, b| a.alpha == b.alpha) {
-                call!(self.api, SetOverlayAlpha, self.handle, s.alpha);
-            }
-            if new(|a, b| a.sort == b.sort) {
-                call!(self.api, SetOverlaySortOrder, self.handle, s.sort);
-            }
-            if new(|a, b| a.pose == b.pose) {
-                call!(self.api, SetOverlayTransformAbsolute, self.handle, ROOM, &mut rows(s.pose));
-            }
-            if last.is_none() {
+            if on {
                 call!(self.api, ShowOverlay, self.handle);
+            } else {
+                call!(self.api, HideOverlay, self.handle);
             }
+        }
+    }
+
+    /// Shows it as asked. `last` is what was asked before, to skip repeats.
+    pub fn present(&self, s: &Shown, last: Option<&Shown>, pixels: (u32, u32)) {
+        let new = |same: fn(&Shown, &Shown) -> bool| last.is_none_or(|l| !same(l, s));
+        if new(|a, b| a.width == b.width && a.height == b.height) {
+            self.width(s.width);
+            let square = pixels.1 as f32 / pixels.0 as f32;
+            let stretch = s.height.map_or(1.0, |h| s.width * square / h);
+            self.pixel_aspect(stretch);
+        }
+        if new(|a, b| a.curve == b.curve) {
+            unsafe { call!(self.api, SetOverlayCurvature, self.handle, s.curve) };
+        }
+        if new(|a, b| a.alpha == b.alpha) {
+            self.opacity(s.alpha);
+        }
+        if new(|a, b| a.sort == b.sort) {
+            self.sort(s.sort);
+        }
+        if new(|a, b| a.pose == b.pose) {
+            self.place(s.pose);
+        }
+        if last.is_none() {
+            self.show(true);
         }
     }
 
@@ -447,6 +489,7 @@ pub struct Input {
     pointer: u64,
     hands: [u64; 2],
     aim: u64,
+    fingers: [u64; 2],
     haptic: u64,
     click: u64,
     right_click: u64,
@@ -475,7 +518,20 @@ impl Input {
         unsafe {
             call!(self.api, UpdateActionState, sets.as_mut_ptr(), size_of::<sys::VRActiveActionSet_t>() as u32, sets.len() as u32);
         }
-        [0, 1].map(|i| self.hand(self.hands[i]))
+        [0, 1].map(|i| HandInput { fingers: self.fingers(self.fingers[i]), ..self.hand(self.hands[i]) })
+    }
+
+    fn fingers(&self, action: u64) -> Option<[f32; 5]> {
+        unsafe {
+            let mut a: sys::InputSkeletalActionData_t = std::mem::zeroed();
+            let e = call!(self.api, GetSkeletalActionData, action, &mut a, size_of_val(&a) as u32);
+            if e != 0 || !a.bActive {
+                return None;
+            }
+            let mut s: sys::VRSkeletalSummaryData_t = std::mem::zeroed();
+            let e = call!(self.api, GetSkeletalSummaryData, action, sys::EVRSummaryType::EVRSummaryType_VRSummaryType_FromDevice, &mut s);
+            (e == 0).then_some(s.flFingerCurl)
+        }
     }
 
     fn hand(&self, hand: u64) -> HandInput {
@@ -502,6 +558,7 @@ impl Input {
                 grab: digital(self.grab),
                 squeeze: analog(self.squeeze).x,
                 stick: analog(self.stick),
+                fingers: None,
             }
         }
     }
@@ -509,6 +566,15 @@ impl Input {
     pub fn buzz(&self, hand: usize, strength: f32) {
         unsafe { call!(self.api, TriggerHapticVibrationAction, self.haptic, 0.0, 0.01, 160.0, strength, self.hands[hand]) };
     }
+}
+
+/// Lays a line texture between two points, `thickness` metres across.
+pub fn lay_beam(o: &Overlay, from: Vec3, to: Vec3, eye: Vec3, thickness: f32) {
+    let length = from.distance(to).max(0.01);
+    o.width(length);
+    // The picture is 16 times as long as it is tall.
+    o.pixel_aspect(length / 16.0 / thickness);
+    o.place(vr_overlay::space::beam_pose(from, to, eye));
 }
 
 #[cfg(test)]

@@ -23,6 +23,16 @@
           "output": "/actions/base/out/haptic",
           "path": "/user/hand/right/output/haptic"
         }
+      ],
+      "skeleton": [
+        {
+          "output": "/actions/base/in/fingers_left",
+          "path": "/user/hand/left/input/skeleton/left"
+        },
+        {
+          "output": "/actions/base/in/fingers_right",
+          "path": "/user/hand/right/input/skeleton/right"
+        }
       ]
     },
     "/actions/pointer": {

@@ -1,7 +1,7 @@
 # VR Overlay
 
-Your Windows desktop, floating inside any SteamVR game. Early days: one screen
-works, with more on the way.
+Your Windows desktop, single windows, a keyboard and a wrist menu, floating
+inside any SteamVR game. Free, open source, nothing to install.
 
 ## Use it
 
@@ -20,12 +20,32 @@ works, with more on the way.
 While grabbing, push the stick up or down to move the screen away or closer,
 and left or right to resize it. The orange bar under the screen also grabs it.
 If you lose the screen, open the SteamVR dashboard, choose the VR Overlay tab
-and press **Bring it here**.
+and press **Bring all here**.
 
-The sliders button on the bar opens the screen's settings: size, curve, opacity,
-frame rate and lock. Two more live in `settings.json`: `grip_force` (how hard to
-squeeze, 0 to 1) and `glide` (how softly a carried screen follows, in seconds).
-Edit that file while the app is closed.
+### Screens
+
+Point at a screen to bring out its bar. From left to right: grab it, choose what
+it shows, make it smaller or bigger, open its settings, lock it in place, close
+it. The settings hold size, curve, opacity, frame rate and:
+
+- **Where it stays**: in the room, attached to a hand or tracker, or following
+  one while ignoring small movements. Press the name to pick another hand or
+  tracker.
+- **Snapping**: off unless you turn it on. Lines the screen up with its
+  neighbours while you place it.
+
+**Add screen** in the dashboard tab or on the wrist menu lists your monitors and
+open windows. If a window closes, its screen waits and returns with it. Menus
+that a program opens as separate windows only show on a monitor screen. On
+Windows 10, Windows draws a yellow edge around a captured window.
+
+**Save layout** and then 1, 2 or 3 remembers every screen as it is now; pressing
+the number later brings that back. **Start with SteamVR** is there too. Turn it
+off before deleting the app.
+
+Two more settings live in `settings.json`: `grip_force` (how hard to squeeze, 0
+to 1) and `glide` (how softly a carried screen follows, in seconds). Edit that
+file while the app is closed.
 
 ### Wrist menu
 
@@ -41,6 +61,23 @@ Messages come from Windows' own notifications, so Discord's desktop
 notifications must be on. The app does not touch Discord or your account, and
 never saves messages. If Windows blocks access, the menu says so and takes you
 to the right settings page.
+## Take pictures
+
+Frame the view with your hands: thumbs and index fingers out, other fingers
+curled, one hand at each opposite corner. A frame opens between them. Move your
+hands apart to make it bigger and together to make it smaller, then pull a
+trigger. The picture is what the headset shows inside the frame, with your
+screens and other overlays in it. Relax your hands, or press A or B, to cancel.
+
+The gesture needs controllers that sense fingers, such as Index. With any
+controller, **Take a picture** in the dashboard tab opens the frame too; close
+the dashboard and hold up both hands.
+
+Pictures are saved as PNG in `Pictures\VR Overlay`. In `settings.json`,
+`photo_folder` changes that, `photo_gesture` turns the gesture off, and
+`photo_left_eye` takes pictures from the left eye instead of the right.
+
+## Good to know
 
 Buttons can be changed in SteamVR's controller settings. Settings are kept in
 `settings.json` next to the app, and problems are noted in `log.txt`. To remove

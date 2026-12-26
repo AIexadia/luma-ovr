@@ -209,3 +209,67 @@ pub fn raise(w: HWND) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use windows::core::w;
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+
+    fn pump() {
+        let mut m = MSG::default();
+        unsafe {
+            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&m);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    fn open(x: i32) -> HWND {
+        let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+        unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Test"), style, x, 100, 400, 300, None, None, None, None) }.unwrap()
+    }
+
+    #[test]
+    fn a_real_window_is_captured_and_brought_to_the_front() {
+        let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        let (below, above) = (open(100), open(150));
+        (0..20).for_each(|_| pump());
+        raise(above);
+        let [x, y, w, h] = area(below).unwrap();
+        assert!(w > 300 && h > 200, "{w} {h}");
+        let top = || unsafe { GetAncestor(WindowFromPoint(POINT { x: x + w / 2, y: y + h / 2 }), GA_ROOT) };
+        assert_eq!(top(), above);
+        raise(below);
+        assert_eq!(top(), below);
+        assert!(uncovered(below, x + w / 2, y + h / 2));
+
+        if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
+            eprintln!("this Windows cannot capture windows, so that was not checked");
+            return;
+        }
+        let g = unsafe {
+            let f: IDXGIFactory1 = CreateDXGIFactory1().unwrap();
+            Gfx::new(&f.EnumAdapters1(0).unwrap()).unwrap()
+        };
+        let mut c = WindowCapture::new(&g, below).unwrap();
+        let got = (0..300).any(|_| {
+            pump();
+            c.update(&g).unwrap()
+        });
+        assert!(got, "no picture arrived");
+        let t = c.target.as_ref().unwrap();
+        assert!(t.size.0.abs_diff(w as u32) < 4 && t.size.1.abs_diff(h as u32) < 4, "{:?} for {w}x{h}", t.size);
+        let px = g.read(t).unwrap();
+        assert!(px.chunks(4).any(|p| p[..3] != [0, 0, 0]), "the picture is black");
+        eprintln!("captured {:?}", t.size);
+        unsafe {
+            DestroyWindow(below).unwrap();
+            DestroyWindow(above).unwrap();
+        }
+        assert!(!c.open());
+    }
+}

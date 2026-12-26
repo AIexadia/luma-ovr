@@ -133,6 +133,12 @@ pub struct Config {
     pub grip_force: f32,
     /// Seconds a carried screen trails behind the hand. 0 follows exactly.
     pub glide: f32,
+    /// Open a picture frame when both hands make the framing gesture.
+    pub photo_gesture: bool,
+    /// Take pictures from the left eye instead of the right.
+    pub photo_left_eye: bool,
+    /// Where pictures go. Empty means "VR Overlay" in the Pictures folder.
+    pub photo_folder: String,
     pub screens: Vec<ScreenConfig>,
     pub layouts: Vec<Option<Vec<ScreenConfig>>>,
     /// The keyboard's and wrist menu's own settings, by name.
@@ -145,6 +151,9 @@ impl Default for Config {
             accent: [0xff, 0x6a, 0x45],
             grip_force: 0.7,
             glide: 0.16,
+            photo_gesture: true,
+            photo_left_eye: false,
+            photo_folder: String::new(),
             screens: vec![ScreenConfig::default()],
             layouts: vec![None; LAYOUTS],
             widgets: Map::new(),
@@ -176,6 +185,9 @@ impl Config {
             accent: serde_json::from_value(get("accent")).unwrap_or(fresh.accent),
             grip_force: within(get("grip_force").as_f64().map_or(f32::NAN, |v| v as f32), 0.05, 0.95, fresh.grip_force),
             glide: within(get("glide").as_f64().map_or(f32::NAN, |v| v as f32), 0.0, 1.0, fresh.glide),
+            photo_gesture: get("photo_gesture").as_bool().unwrap_or(fresh.photo_gesture),
+            photo_left_eye: get("photo_left_eye").as_bool().unwrap_or(fresh.photo_left_eye),
+            photo_folder: get("photo_folder").as_str().map(String::from).unwrap_or_default(),
             screens: screens(get("screens")).unwrap_or_else(first),
             layouts,
             widgets: get("widgets").as_object().cloned().unwrap_or_default(),

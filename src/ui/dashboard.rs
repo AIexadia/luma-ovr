@@ -13,9 +13,9 @@ impl Panel for Dashboard {
     const SIZE: (u32, u32) = (1500, 960);
 
     fn targets(&self, _: &View) -> Vec<(Action, Rect)> {
-        let big = [Action::BringHere, Action::AddScreen, Action::ToggleKeyboard, Action::ToggleHideAll, Action::ToggleLockAll];
+        let big = [Action::BringHere, Action::AddScreen, Action::ToggleKeyboard, Action::TakePicture, Action::ToggleHideAll, Action::ToggleLockAll];
         let mut t: Vec<_> =
-            big.into_iter().enumerate().map(|(i, a)| (a, Rect::new(LEFT + i as f32 * 268.0, 270.0, 248.0, 210.0))).collect();
+            big.into_iter().enumerate().map(|(i, a)| (a, Rect::new(LEFT + i as f32 * 222.0, 270.0, 206.0, 210.0))).collect();
         t.extend((0..LAYOUTS).map(|i| (Action::Layout(i), Rect::new(330.0 + i as f32 * 176.0, 548.0, 160.0, 92.0))));
         t.push((Action::SaveLayout, Rect::new(876.0, 548.0, 300.0, 92.0)));
         t.extend((0..ACCENTS.len()).map(|i| (Action::Accent(i), Rect::new(330.0 + i as f32 * 108.0, 722.0, 96.0, 96.0))));
@@ -90,16 +90,17 @@ impl Panel for Dashboard {
                 _ => {
                     let (cx, cy) = c.key(r, 40.0, key_state(touch, action, on)).center();
                     let (path, label) = match action {
-                        Action::BringHere => (icon::HERE, "Bring it here"),
+                        Action::BringHere => (icon::HERE, "Bring all here"),
                         Action::AddScreen => (icon::PLUS, "Add screen"),
                         Action::ToggleKeyboard => (icon::KEYBOARD, "Keyboard"),
+                        Action::TakePicture => (icon::CAMERA, "Take picture"),
                         Action::ToggleHideAll if view.status.all_hidden => (icon::SHOW, "Show all"),
                         Action::ToggleHideAll => (icon::HIDE, "Hide all"),
                         _ if view.status.all_locked && n > 0 => (icon::LOCK, "Unlock all"),
                         _ => (icon::UNLOCK, "Lock all"),
                     };
                     c.icon(path, (cx, cy - 26.0), 64.0, ink);
-                    c.text_centered(Face::Body(600.0), 30.0, (cx, cy + 56.0), ink, label);
+                    c.text_centered(Face::Body(600.0), 28.0, (cx, cy + 56.0), ink, label);
                 }
             }
         }

@@ -105,7 +105,7 @@ pub struct Keyboard {
 /// Below eye level at a comfortable distance, tilted towards the face.
 fn in_front(head: Pose) -> Pose {
     let ahead = Pose::in_front_of(head, 0.6);
-    Pose { pos: ahead.pos - Vec3::Y * 0.35, rot: tilted(ahead.rot) }
+    Pose { pos: ahead.pos - Vec3::Y * 0.46, rot: tilted(ahead.rot) }
 }
 
 fn tilted(level: Quat) -> Quat {

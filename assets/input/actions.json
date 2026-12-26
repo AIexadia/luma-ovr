@@ -50,6 +50,18 @@
       "requirement": "mandatory"
     },
     {
+      "name": "/actions/base/in/fingers_left",
+      "type": "skeleton",
+      "skeleton": "/skeleton/hand/left",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/base/in/fingers_right",
+      "type": "skeleton",
+      "skeleton": "/skeleton/hand/right",
+      "requirement": "optional"
+    },
+    {
       "name": "/actions/base/out/haptic",
       "type": "vibration",
       "requirement": "optional"
@@ -77,6 +89,8 @@
       "/actions/pointer/in/squeeze": "Grab by squeezing hard",
       "/actions/pointer/in/stick": "Scroll, or push and resize while grabbing",
       "/actions/base/in/aim": "Pointer",
+      "/actions/base/in/fingers_left": "Left fingers",
+      "/actions/base/in/fingers_right": "Right fingers",
       "/actions/base/out/haptic": "Feedback"
     }
   ]
