@@ -144,7 +144,6 @@ impl Vr {
         unsafe { call!(self.overlay, SetOverlaySortOrder, h, sort) };
         let o = Overlay { api: self.overlay, handle: h };
         o.flag(VROverlayFlags::VROverlayFlags_IsPremultiplied);
-        o.flag(VROverlayFlags::VROverlayFlags_VisibleInDashboard);
         o.flag(VROverlayFlags::VROverlayFlags_NoBackside);
         Ok(o)
     }

@@ -29,8 +29,8 @@ impl Panel for Dashboard {
         let status = match &view.notice {
             Some(n) => n.clone(),
             None if !view.visible => "Hidden".into(),
-            None if view.locked => format!("Locked in place, {:.1} m wide", view.width),
-            None => format!("Grab it to move it, {:.1} m wide", view.width),
+            None if view.locked => format!("Locked in place, {:.1} m wide. Close this menu to see it.", view.width),
+            None => format!("Ready, {:.1} m wide. Close this menu to see it.", view.width),
         };
         c.text(Face::Body(400.0), 34.0, (90.0, 210.0), SOFT, &status);
         c.text(Face::Body(500.0), 34.0, (90.0, 652.0), INK, "Accent color");

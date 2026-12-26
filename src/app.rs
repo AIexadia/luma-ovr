@@ -188,8 +188,7 @@ impl App {
         self.last_tick = Instant::now();
         let Some(head) = self.vr.head() else {
             // The headset is not tracked: let go of everything until it is.
-            self.release_all();
-            self.show_pointers(false);
+            self.stand_down();
             return Ok(());
         };
         if self.place.is_none() {
@@ -198,11 +197,14 @@ impl App {
             self.place = Some(saved.unwrap_or_else(|| Pose::in_front_of(head, 1.4)));
         }
         self.handle_dashboard(head);
-        if self.config.visible {
-            self.handle_hands(head, dt);
+        // SteamVR's own pointer is in charge while its dashboard is open.
+        if self.config.visible && !self.vr.dashboard_open() {
+            let inputs = self.input.read([0, 1].map(|i| self.hands[i].pointing));
+            for (i, now) in inputs.into_iter().enumerate() {
+                self.handle_hand(i, now, head, dt);
+            }
         } else {
-            self.release_all();
-            self.show_pointers(false);
+            self.stand_down();
         }
         self.draw()?;
         if self.save_at.is_some_and(|t| Instant::now() >= t) {
@@ -211,21 +213,13 @@ impl App {
         Ok(())
     }
 
-    fn handle_hands(&mut self, head: Pose, dt: f32) {
-        // SteamVR's own pointer is in charge while the dashboard is open.
-        let busy = self.vr.dashboard_open();
-        let wanted = [0, 1].map(|i| self.hands[i].pointing && !busy);
-        let inputs = self.input.read(wanted);
-        for i in 0..2 {
-            if busy {
-                self.let_go(i);
-                self.hands[i].pointing = false;
-                self.hands[i].beam.show(false);
-                self.hands[i].dot.show(false);
-            } else {
-                self.handle_hand(i, inputs[i], head, dt);
-            }
-        }
+    /// Lets go of everything and gives the controllers back. SteamVR keeps
+    /// honouring the last request for buttons until it hears otherwise, so this
+    /// has to be said out loud: skipping it once left triggers dead everywhere.
+    fn stand_down(&mut self) {
+        self.release_all();
+        self.show_pointers(false);
+        self.input.read([false, false]);
     }
 
     fn aim(&self, ray: Ray, held: Held) -> Option<(Spot, Hit)> {
