@@ -500,3 +500,59 @@ impl App {
 fn saved(config: &Config, name: &str) -> serde_json::Value {
     config.widgets.get(name).cloned().unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vr::fake::{self, seen};
+    use glam::{Quat, Vec3};
+    use vr_overlay::space::Pose;
+    use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+
+    /// The whole app with real graphics and windows, and a pretend SteamVR.
+    #[test]
+    fn runs_from_start_to_finish() {
+        let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        let folder = std::env::temp_dir().join(format!("vr-overlay-run-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut config = Config::default();
+        let windows = window::all();
+        println!("windows: {}", windows.len());
+        config.screens.extend(windows.into_iter().take(2).map(|(_, source)| ScreenConfig { source, ..Default::default() }));
+        config.screens.push(ScreenConfig {
+            source: Source::Window { exe: "none.exe".into(), class: "none".into(), title: "none".into() },
+            ..Default::default()
+        });
+        let screens = config.screens.len();
+        config.widgets.insert("keyboard".into(), serde_json::json!({ "open": true }));
+        config.save(&folder.join("settings.json")).unwrap();
+
+        let mut app = App::new(fake::vr(), &folder, Default::default()).unwrap();
+        // Points at the keyboard, away from the screens: this must not move
+        // the mouse of whoever runs the test.
+        let down = Quat::from_rotation_x(-1.0);
+        seen(|s| s.hand = Some(Pose { pos: Vec3::new(0.0, 1.5, -0.35), rot: down }));
+        for _ in 0..150 {
+            app.tick().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let shown = || -> Vec<String> { seen(|s| s.visible.iter().map(|h| format!("{} x{}", s.names[h], s.textures.get(h).unwrap_or(&0))).collect()) };
+        let now = shown();
+        println!("shown: {now:?}");
+        let has = |list: &[String], name: &str| list.iter().any(|n| n.starts_with(name) && !n.ends_with(" x0"));
+        assert!(has(&now, "vr-overlay.widget-0-"), "keyboard");
+        assert!(has(&now, "vr-overlay.beam-1-") && has(&now, "vr-overlay.dot-1-"), "pointer");
+        assert!(now.iter().all(|n| !n.ends_with(" x0")), "something is shown without a picture");
+        assert!(seen(|s| s.textures.iter().any(|(h, n)| s.names[h] == "vr-overlay.dashboard" && *n > 0)));
+        seen(|s| s.hand = None);
+        (0..5).for_each(|_| app.tick().unwrap());
+        assert!(!has(&shown(), "vr-overlay.beam"));
+
+        let last = Frame { dt: 0.0, head: None, hands: Default::default(), devices: Vec::new(), dashboard_open: false, framing: false, tab: Vec::new() };
+        app.stage.tick(last, &mut app.pc);
+        app.save(&app.stage.config());
+        assert_eq!(Config::load(&folder.join("settings.json")).screens.len(), screens);
+        drop(app);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}

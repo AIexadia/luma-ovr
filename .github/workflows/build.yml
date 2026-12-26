@@ -22,7 +22,7 @@ jobs:
             ~/.cargo/registry
             target
           key: windows-${{ hashFiles('Cargo.lock') }}
-      - run: cargo test --release --locked
+      - run: cargo test --release --locked -- --show-output
       - run: cargo build --release --locked
       - name: Lay out the folder people unzip
         shell: bash

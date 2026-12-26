@@ -249,7 +249,7 @@ mod tests {
         assert!(uncovered(below, x + w / 2, y + h / 2));
 
         if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
-            eprintln!("this Windows cannot capture windows, so that was not checked");
+            println!("this Windows cannot capture windows, so that was not checked");
             return;
         }
         let g = unsafe {
@@ -266,7 +266,7 @@ mod tests {
         assert!(t.size.0.abs_diff(w as u32) < 4 && t.size.1.abs_diff(h as u32) < 4, "{:?} for {w}x{h}", t.size);
         let px = g.read(t).unwrap();
         assert!(px.chunks(4).any(|p| p[..3] != [0, 0, 0]), "the picture is black");
-        eprintln!("captured {:?}", t.size);
+        println!("captured {:?}", t.size);
         unsafe {
             DestroyWindow(below).unwrap();
             DestroyWindow(above).unwrap();

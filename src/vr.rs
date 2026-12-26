@@ -592,3 +592,124 @@ mod tests {
         }
     }
 }
+
+/// A stand-in for SteamVR with a headset and one pointing hand, which only
+/// notes what it is asked to show.
+#[cfg(test)]
+pub mod fake {
+    use super::*;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    pub struct Seen {
+        pub names: HashMap<Handle, String>,
+        pub visible: HashSet<Handle>,
+        pub textures: HashMap<Handle, u32>,
+        pub hand: Option<Pose>,
+    }
+
+    pub static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+
+    pub fn seen<R>(f: impl FnOnce(&mut Seen) -> R) -> R {
+        f(SEEN.lock().unwrap().get_or_insert_default())
+    }
+
+    extern "C" fn nothing() -> usize {
+        0
+    }
+
+    /// A table where every call does nothing and reports success.
+    fn table<T>() -> Box<T> {
+        let slots = vec![nothing as extern "C" fn() -> usize as usize; size_of::<T>() / size_of::<usize>()];
+        // Every table is a plain list of functions.
+        unsafe { Box::new(std::ptr::read(slots.as_ptr() as *const T)) }
+    }
+
+    fn valid(p: Pose) -> sys::TrackedDevicePose_t {
+        let mut t: sys::TrackedDevicePose_t = unsafe { std::mem::zeroed() };
+        t.mDeviceToAbsoluteTracking = rows(p);
+        t.bPoseIsValid = true;
+        t
+    }
+
+    unsafe extern "C" fn create(_: *mut c_char, name: *mut c_char, out: *mut Handle) -> i32 {
+        let _ = name;
+        *out = seen(|s| {
+            let h = s.names.len() as u64 + 1;
+            s.names.insert(h, String::new());
+            h
+        });
+        0
+    }
+    unsafe extern "C" fn create_named(key: *mut c_char, name: *mut c_char, out: *mut Handle) -> i32 {
+        create(key, name, out);
+        let key = CStr::from_ptr(key).to_string_lossy().into_owned();
+        seen(|s| s.names.insert(*out, key));
+        0
+    }
+    unsafe extern "C" fn dashboard(key: *mut c_char, name: *mut c_char, main: *mut Handle, thumb: *mut Handle) -> i32 {
+        create_named(key, name, main);
+        create(key, name, thumb)
+    }
+    unsafe extern "C" fn show(h: Handle) -> i32 {
+        seen(|s| s.visible.insert(h));
+        0
+    }
+    unsafe extern "C" fn hide(h: Handle) -> i32 {
+        seen(|s| s.visible.remove(&h));
+        0
+    }
+    unsafe extern "C" fn texture(h: Handle, _: *mut sys::Texture_t) -> i32 {
+        seen(|s| *s.textures.entry(h).or_default() += 1);
+        0
+    }
+    unsafe extern "C" fn poses(_: i32, _: f32, out: *mut sys::TrackedDevicePose_t, _: u32) {
+        *out = valid(Pose { pos: glam::Vec3::new(0.0, 1.6, 0.0), rot: glam::Quat::IDENTITY });
+    }
+    unsafe extern "C" fn aim(_: u64, _: i32, out: *mut sys::InputPoseActionData_t, _: u32, hand: u64) -> i32 {
+        if let Some(p) = seen(|s| s.hand).filter(|_| hand == 2) {
+            (*out).bActive = true;
+            (*out).pose = valid(p);
+        }
+        0
+    }
+    unsafe extern "C" fn source(path: *mut c_char, out: *mut u64) -> i32 {
+        *out = if CStr::from_ptr(path).to_bytes().ends_with(b"right") { 2 } else { 1 };
+        0
+    }
+    unsafe extern "C" fn eye(_: i32) -> sys::HmdMatrix34_t {
+        rows(Pose::IDENTITY)
+    }
+    unsafe extern "C" fn projection(_: i32, _: f32, _: f32) -> sys::HmdMatrix44_t {
+        sys::HmdMatrix44_t { m: glam::Mat4::IDENTITY.to_cols_array_2d() }
+    }
+
+    pub fn vr() -> Vr {
+        let dll = Path::new(env!("CARGO_MANIFEST_DIR")).join("third_party/openvr/openvr_api.dll");
+        let mut system = table::<sys::VR_IVRSystem_FnTable>();
+        system.GetDeviceToAbsoluteTrackingPose = Some(poses);
+        system.GetEyeToHeadTransform = Some(eye);
+        system.GetProjectionMatrix = Some(projection);
+        let mut overlay = table::<sys::VR_IVROverlay_FnTable>();
+        overlay.CreateOverlay = Some(create_named);
+        overlay.CreateDashboardOverlay = Some(dashboard);
+        overlay.ShowOverlay = Some(show);
+        overlay.HideOverlay = Some(hide);
+        overlay.SetOverlayTexture = Some(texture);
+        let mut input = table::<sys::VR_IVRInput_FnTable>();
+        input.GetPoseActionDataForNextFrame = Some(aim);
+        input.GetInputSourceHandle = Some(source);
+        Vr {
+            lib: unsafe { libloading::Library::new(dll) }.unwrap(),
+            system: Box::leak(system),
+            overlay: Box::leak(overlay),
+            input: Box::leak(input),
+            settings: Box::leak(table()),
+            apps: Box::leak(table()),
+            restore_priority: false,
+            known: Vec::new(),
+            looked_at: None,
+        }
+    }
+}
