@@ -2,6 +2,7 @@
 
 use crate::camera::Camera;
 use crate::capture::{monitors, Capture};
+use crate::game::PasteToGame;
 use crate::gfx::{Gfx, Target};
 use crate::vr::{Autostart, Input, Overlay, Vr};
 use crate::window::{self, WindowCapture};
@@ -12,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
 use vr_overlay::config::{Config, ScreenConfig, Source};
+use vr_overlay::paste::News;
 use vr_overlay::pointer::to_absolute;
 use vr_overlay::stage::{Button, Desktop, Frame, Layer, Shown, Stage};
 use vr_overlay::ui::{self, Dashboard, Panel};
@@ -82,6 +84,7 @@ struct Pc {
     manifest: PathBuf,
     autostart: Autostart,
     picture_wanted: bool,
+    paste: PasteToGame,
     pointed: Option<(u64, Vec2)>,
     sent: Option<(i32, i32)>,
     /// The first few clicks are noted, to check that aim and mouse agree.
@@ -250,6 +253,14 @@ impl Desktop for Pc {
         self.picture_wanted = true;
     }
 
+    fn paste_to_game(&mut self) {
+        self.paste.start();
+    }
+
+    fn paste_news(&self) -> News {
+        self.paste.news()
+    }
+
     fn start_with_steamvr(&mut self, on: bool) -> Result<(), String> {
         self.autostart.set(&self.manifest, on)
     }
@@ -318,6 +329,7 @@ impl App {
                 manifest,
                 autostart,
                 picture_wanted: false,
+                paste: PasteToGame::new(vr.scene()),
                 pointed: None,
                 sent: None,
                 clicks_logged: 0,
@@ -359,6 +371,7 @@ impl App {
         let dt = self.last_tick.elapsed().as_secs_f32().min(0.1);
         self.last_tick = Instant::now();
         self.pc.update(self.stage.screens());
+        self.pc.paste.tick(dt);
         if !self.pc.gfx.alive() {
             return Err("the graphics driver was reset".into());
         }

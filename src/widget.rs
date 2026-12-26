@@ -2,6 +2,7 @@
 //! The app looks after overlays, textures, pointers and grabbing. Widgets know
 //! nothing about Windows or SteamVR, so they can be tested anywhere.
 
+use crate::paste::News;
 use crate::place::Placement;
 use crate::space::Pose;
 use tiny_skia::Pixmap;
@@ -63,6 +64,8 @@ pub struct Status {
     pub all_locked: bool,
     pub all_hidden: bool,
     pub keyboard_open: bool,
+    /// How pasting into the game is going.
+    pub paste: News,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +79,8 @@ pub enum Command {
     ToggleHideAll,
     /// Opens a picture frame between the hands.
     TakePicture,
+    /// Pastes the clipboard's text into the running VR game.
+    PasteToGame,
     /// Types one character on the PC, with any modifiers held.
     Char { c: char, mods: Mods },
     /// Presses a key that is not a character.

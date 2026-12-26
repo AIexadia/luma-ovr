@@ -280,6 +280,7 @@ impl Keyboard {
                 self.close();
                 world.out.push(Command::Save);
             }
+            Spot::Paste => world.out.push(Command::PasteToGame),
             Spot::Device => self.next_device(world),
             Spot::Tighter | Spot::Looser => {
                 let by = if spot == Spot::Looser { 0.05 } else { -0.05 };
@@ -406,10 +407,13 @@ impl Keyboard {
             match self.mode() {
                 Mode::Free => "Stays where you put it. Grab the bar at the bottom to move it.",
                 Mode::Locked => "Fixed to your controller or tracker, exactly as you placed it.",
-                Mode::Follow => "Drifts after your hand but holds still for small movements, so both hands can type.",
+                Mode::Follow => "Drifts after your hand, but holds still while both hands type.",
             }
             .into()
         };
+        if let Some((words, bad)) = world.status.paste.words() {
+            (self.hint, self.warn) = (words.into(), bad);
+        }
     }
 }
 
@@ -534,7 +538,8 @@ impl Widget for Keyboard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::keyboard::targets;
+    use crate::paste::News;
+    use crate::ui::{self, keyboard::targets};
     use crate::widget::{Device, Mods, Status};
     use std::net::UdpSocket;
 
@@ -545,6 +550,7 @@ mod tests {
         head: Pose,
         devices: Vec<Device>,
         out: Vec<Command>,
+        paste: News,
     }
 
     fn at(x: f32, y: f32, z: f32) -> Pose {
@@ -558,7 +564,7 @@ mod tests {
     impl Rig {
         fn new(saved: serde_json::Value) -> Rig {
             let devices = vec![device("left", "Left hand", at(-0.2, 1.1, -0.3)), device("LHR-1", "Hip", at(0.0, 0.9, 0.0))];
-            Rig { k: Keyboard::new(&saved), head: at(0.0, 1.6, 0.0), devices, out: vec![] }
+            Rig { k: Keyboard::new(&saved), head: at(0.0, 1.6, 0.0), devices, out: vec![], paste: News::Nothing }
         }
 
         fn with(&mut self, f: impl FnOnce(&mut Keyboard, &mut World)) {
@@ -568,7 +574,7 @@ mod tests {
                 devices: &self.devices,
                 accent: [255, 0, 0],
                 glide: 0.1,
-                status: Status::default(),
+                status: Status { paste: self.paste, ..Status::default() },
                 out: &mut self.out,
             };
             f(&mut self.k, &mut w);
@@ -732,6 +738,40 @@ mod tests {
         let mut again = Rig::new(r.k.save());
         again.run(5);
         assert!(again.place().distance(Vec3::new(0.4, 1.2, -0.7)) < 1e-3);
+    }
+
+    #[test]
+    fn pastes_into_the_game_and_says_how_it_went() {
+        let mut r = Rig::new(serde_json::Value::Null);
+        r.k.open(r.head);
+        r.tap(Spot::Paste);
+        assert_eq!(r.out.iter().filter(|c| **c == Command::PasteToGame).count(), 1);
+        for (news, bad) in [(News::Done, false), (News::NoGame, true), (News::NoText, true), (News::Refused, true), (News::Nothing, false)] {
+            r.paste = news;
+            r.run(1);
+            assert_eq!(r.k.warn, bad);
+            assert!(ui::keyboard::hint_fits(&r.k.hint), "{}", r.k.hint);
+        }
+    }
+
+    #[test]
+    fn hints_are_never_cut_short() {
+        let mut r = Rig::new(serde_json::Value::Null);
+        r.k.open(r.head);
+        for mode in [Mode::Free, Mode::Locked, Mode::Follow] {
+            r.tap(Spot::Mode(mode));
+            for tracked in [true, false] {
+                if !tracked {
+                    r.devices.iter_mut().for_each(|d| d.pose = None);
+                }
+                r.run(1);
+                assert!(ui::keyboard::hint_fits(&r.k.hint), "{}", r.k.hint);
+            }
+            r.devices[0].pose = Some(at(-0.2, 1.1, -0.3));
+        }
+        r.k.chat = true;
+        r.run(1);
+        assert!(ui::keyboard::hint_fits(&r.k.hint), "{}", r.k.hint);
     }
 
     #[test]

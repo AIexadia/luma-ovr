@@ -7,6 +7,8 @@ mod camera;
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
+mod game;
+#[cfg(windows)]
 mod gfx;
 #[cfg(windows)]
 mod typing;

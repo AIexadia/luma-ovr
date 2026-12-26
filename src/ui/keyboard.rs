@@ -15,7 +15,7 @@ const KEY_H: f32 = 84.0;
 const PLATE: Rect = Rect::new(20.0, 14.0, 1400.0, 700.0);
 const TEXT: Rect = Rect::new(LEFT, 42.0, 642.0, 60.0);
 const MODES: Rect = Rect::new(880.0, 42.0, 432.0, 60.0);
-const HINT: Rect = Rect::new(LEFT, 114.0, 830.0, 52.0);
+const HINT: Rect = Rect::new(LEFT, 114.0, 690.0, 52.0);
 const SLACK: Rect = Rect::new(1230.0, 116.0, 100.0, 48.0);
 const DARK: Rgba = [0x17, 0x18, 0x1b, 255];
 
@@ -24,6 +24,11 @@ pub enum Mode {
     Free,
     Locked,
     Follow,
+}
+
+/// Whether a hint is shown whole.
+pub fn hint_fits(text: &str) -> bool {
+    Canvas::text_width(Face::Body(400.0), 21.0, text) <= HINT.w - 8.0
 }
 
 /// Everything on the keyboard that reacts to a pointer.
@@ -39,6 +44,8 @@ pub enum Spot {
     Tighter,
     Looser,
     Handle,
+    /// Pastes the clipboard into the running game.
+    Paste,
 }
 
 /// What the keyboard shows.
@@ -69,6 +76,7 @@ pub fn targets(keys: &[KeyDef], mode: Mode) -> Vec<(Spot, Rect)> {
     let mut t: Vec<_> = keys.iter().enumerate().map(|(i, k)| (Spot::Key(i), key_rect(k))).collect();
     t.push((Spot::VrChat, Rect::new(710.0, 42.0, 150.0, 60.0)));
     t.push((Spot::Hide, Rect::new(1332.0, 42.0, 60.0, 60.0)));
+    t.push((Spot::Paste, Rect::new(748.0, 116.0, 172.0, 48.0)));
     let y = MODES.y + 6.0;
     t.push((Spot::Mode(Mode::Free), Rect::new(MODES.x + 6.0, y, 80.0, 48.0)));
     t.push((Spot::Mode(Mode::Locked), Rect::new(MODES.x + 92.0, y, 172.0, 48.0)));
@@ -167,6 +175,7 @@ fn cells(s: &Scene) -> Vec<Cell> {
                     Look::Key { cap, letter, state: state(spot, lit), dark: !matches!(cap, Cap::Char(..)), latch, accent: if lit { s.accent } else { [0; 3] } }
                 }
                 Spot::VrChat => Look::Label { text: "VRChat".into(), state: state(spot, s.limit.is_some()), accent: s.accent },
+                Spot::Paste => Look::Label { text: "Paste to game".into(), state: state(spot, false), accent: s.accent },
                 Spot::Device => Look::Label { text: Canvas::fit(BOLD, 22.0, r.w - 28.0, s.device), state: state(spot, false), accent: s.accent },
                 Spot::Mode(m) => {
                     let text = match m {

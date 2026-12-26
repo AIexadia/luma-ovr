@@ -213,6 +213,32 @@ pub fn raise(w: HWND) {
     }
 }
 
+/// The main window of a running program: the one used last, if it has several.
+pub fn of_process(id: u32) -> Option<HWND> {
+    all().into_iter().map(|(w, _)| w).find(|w| process(*w) == id)
+}
+
+/// Makes a window the one that gets the keyboard. Windows may refuse, and it
+/// takes a moment, so look at the foreground window afterwards.
+pub fn activate(w: HWND) {
+    unsafe {
+        if IsHungAppWindow(w).as_bool() {
+            return;
+        }
+        if IsIconic(w).as_bool() {
+            let _ = ShowWindowAsync(w, SW_RESTORE);
+        }
+        // Only the program that made the last input may do this. An empty
+        // mouse movement makes that us.
+        crate::mouse::nudge();
+        let _ = SetForegroundWindow(w);
+    }
+}
+
+/// Tests that move windows about take turns.
+#[cfg(test)]
+pub static DESK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,6 +265,7 @@ mod tests {
 
     #[test]
     fn a_real_window_is_captured_and_brought_to_the_front() {
+        let _alone = DESK.lock();
         let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
         let (below, above) = (open(100), open(150));
         (0..20).for_each(|_| pump());

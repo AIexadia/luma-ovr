@@ -4,6 +4,7 @@
 //! this produces, so the whole app can be run in a test.
 
 use crate::config::{Config, Knob, ScreenConfig, Source, MAX_WIDTH, MIN_WIDTH};
+use crate::paste::News;
 use crate::place::{Anchor, Placement};
 use crate::pointer::{ClickSteady, Fresh, Squeeze, Wheel};
 use crate::snap::snap;
@@ -84,6 +85,9 @@ pub trait Desktop {
     fn buzz(&mut self, hand: usize, strength: f32);
     /// Opens the camera's picture frame.
     fn take_picture(&mut self);
+    /// Pastes the clipboard into the running game, over the next moments.
+    fn paste_to_game(&mut self);
+    fn paste_news(&self) -> News;
     fn start_with_steamvr(&mut self, on: bool) -> Result<(), String>;
 }
 
@@ -455,7 +459,7 @@ impl Stage {
             devices: &self.devices,
             accent: self.config.accent,
             glide: self.config.glide,
-            status: status(&self.screens, self.hidden, &self.widgets),
+            status: Status { paste: pc.paste_news(), ..status(&self.screens, self.hidden, &self.widgets) },
             out: &mut out,
         };
         let r = f(&mut self.widgets, &mut world);
@@ -478,6 +482,7 @@ impl Stage {
             Command::Buzz { hand, strength } => pc.buzz(hand, strength),
             Command::Char { c, mods } => pc.char(c, mods),
             Command::Key { key, mods } => pc.key(key, mods),
+            Command::PasteToGame => pc.paste_to_game(),
             Command::Save => self.changed(),
             Command::AddScreen => self.act(Action::AddScreen, None, pc),
             Command::ToggleKeyboard => self.act(Action::ToggleKeyboard, None, pc),
@@ -1309,5 +1314,6 @@ fn status(screens: &[Screen], hidden: bool, widgets: &[Box<dyn Widget>]) -> Stat
         all_locked: !screens.is_empty() && screens.iter().all(|s| s.c.locked),
         all_hidden: hidden,
         keyboard_open: widgets.iter().any(|w| w.name() == "keyboard" && w.is_open()),
+        paste: News::Nothing,
     }
 }
