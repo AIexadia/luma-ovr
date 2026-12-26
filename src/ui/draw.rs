@@ -1,0 +1,285 @@
+use ab_glyph::{Font, FontRef, PxScale, ScaleFont, VariableFont};
+use std::sync::OnceLock;
+use tiny_skia::*;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect { x, y, w, h }
+    }
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+    pub fn inset(&self, d: f32) -> Rect {
+        Rect::new(self.x + d, self.y + d, self.w - 2.0 * d, self.h - 2.0 * d)
+    }
+    pub fn shift(&self, dx: f32, dy: f32) -> Rect {
+        Rect::new(self.x + dx, self.y + dy, self.w, self.h)
+    }
+    pub fn center(&self) -> (f32, f32) {
+        (self.x + self.w / 2.0, self.y + self.h / 2.0)
+    }
+}
+
+pub type Rgba = [u8; 4];
+pub const INK: Rgba = [0xf3, 0xf3, 0xf1, 255];
+pub const SOFT: Rgba = [0xcf, 0xd1, 0xd4, 255];
+
+#[derive(Clone, Copy)]
+pub enum Face {
+    Body(f32),
+    Title(f32),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Key {
+    Idle,
+    Hover,
+    Down,
+    /// Switched on: filled with the accent.
+    On([u8; 3]),
+}
+
+pub mod icon {
+    pub const MINUS: &str = "M5 12h14";
+    pub const PLUS: &str = "M12 5v14M5 12h14";
+    pub const LOCK: &str = "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3";
+    pub const UNLOCK: &str = "M6 11h12v9H6zM8.5 11V7a3.5 3.5 0 0 1 6.8-1.2";
+    pub const HIDE: &str = "M2 12s4-6.5 10-6.5S22 12 22 12s-4 6.5-10 6.5S2 12 2 12zM12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5M4 20L20 4";
+    pub const SHOW: &str = "M2 12s4-6.5 10-6.5S22 12 22 12s-4 6.5-10 6.5S2 12 2 12zM12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5";
+    pub const HERE: &str = "M3 5h18v11H3zM12 23v-5M9 20.5l3-3l3 3";
+    pub const SWITCH: &str = "M4 8h15M15 4l4 4l-4 4M20 16H5M9 12l-4 4l4 4";
+    pub const QUIT: &str = "M12 3v8M7 6a8 8 0 1 0 10 0";
+}
+
+pub struct Canvas {
+    map: Pixmap,
+}
+
+fn color(c: Rgba) -> Color {
+    Color::from_rgba8(c[0], c[1], c[2], c[3])
+}
+
+fn round_rect(r: Rect, radius: f32) -> Option<Path> {
+    let q = radius.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
+    let k = q * 0.4477; // distance of the curve handles from the corner
+    let (l, t, rt, b) = (r.x, r.y, r.x + r.w, r.y + r.h);
+    let mut p = PathBuilder::new();
+    p.move_to(l + q, t);
+    p.line_to(rt - q, t);
+    p.cubic_to(rt - k, t, rt, t + k, rt, t + q);
+    p.line_to(rt, b - q);
+    p.cubic_to(rt, b - k, rt - k, b, rt - q, b);
+    p.line_to(l + q, b);
+    p.cubic_to(l + k, b, l, b - k, l, b - q);
+    p.line_to(l, t + q);
+    p.cubic_to(l, t + k, l + k, t, l + q, t);
+    p.close();
+    p.finish()
+}
+
+fn vertical(r: Rect, stops: &[(f32, Rgba)]) -> Shader<'static> {
+    let stops = stops.iter().map(|&(p, c)| GradientStop::new(p, color(c))).collect();
+    LinearGradient::new(
+        Point::from_xy(r.x, r.y),
+        Point::from_xy(r.x, r.y + r.h),
+        stops,
+        SpreadMode::Pad,
+        Transform::identity(),
+    )
+    .unwrap_or(Shader::SolidColor(Color::BLACK))
+}
+
+fn paint(shader: Shader<'static>) -> Paint<'static> {
+    Paint { shader, anti_alias: true, ..Paint::default() }
+}
+
+fn font(face: Face) -> FontRef<'static> {
+    static BODY: OnceLock<FontRef<'static>> = OnceLock::new();
+    static TITLE: OnceLock<FontRef<'static>> = OnceLock::new();
+    let (cell, bytes, weight): (_, &'static [u8], f32) = match face {
+        Face::Body(w) => (&BODY, include_bytes!("../../assets/fonts/Figtree.ttf"), w),
+        Face::Title(w) => (&TITLE, include_bytes!("../../assets/fonts/Sora.ttf"), w),
+    };
+    let mut f = cell.get_or_init(|| FontRef::try_from_slice(bytes).expect("bundled font")).clone();
+    f.set_variation(b"wght", weight);
+    f
+}
+
+impl Canvas {
+    pub fn new(w: u32, h: u32) -> Canvas {
+        Canvas { map: Pixmap::new(w, h).expect("panel sizes are fixed and non-zero") }
+    }
+
+    pub fn finish(self) -> Pixmap {
+        self.map
+    }
+
+    fn fill(&mut self, r: Rect, radius: f32, shader: Shader<'static>) {
+        if let Some(p) = round_rect(r, radius) {
+            self.map.fill_path(&p, &paint(shader), FillRule::Winding, Transform::identity(), None);
+        }
+    }
+
+    fn edge(&mut self, r: Rect, radius: f32, width: f32, shader: Shader<'static>) {
+        if let Some(p) = round_rect(r.inset(width / 2.0), radius - width / 2.0) {
+            let stroke = Stroke { width, ..Stroke::default() };
+            self.map.stroke_path(&p, &paint(shader), &stroke, Transform::identity(), None);
+        }
+    }
+
+    pub fn circle(&mut self, x: f32, y: f32, r: f32, c: Rgba) {
+        self.fill(Rect::new(x - r, y - r, 2.0 * r, 2.0 * r), r, Shader::SolidColor(color(c)));
+    }
+
+    /// A blurred shadow, built from stacked outlines so it needs no blur pass.
+    pub fn shadow(&mut self, r: Rect, radius: f32, blur: f32, drop: f32, alpha: u8) {
+        let steps = 14;
+        for i in 0..steps {
+            let grow = blur * (1.0 - 2.0 * i as f32 / steps as f32) / 2.0;
+            let a = (alpha as f32 / steps as f32 * 1.4).round().max(1.0) as u8;
+            self.fill(r.inset(-grow).shift(0.0, drop), radius + grow, Shader::SolidColor(color([0, 0, 0, a])));
+        }
+    }
+
+    pub fn glass(&mut self, r: Rect, radius: f32) {
+        self.fill(
+            r,
+            radius,
+            vertical(r, &[(0.0, [0x33, 0x36, 0x3c, 0xf5]), (0.45, [0x1d, 0x1f, 0x23, 0xf7]), (1.0, [0x14, 0x15, 0x18, 0xfa])]),
+        );
+        self.edge(r, radius, 1.5, vertical(r, &[(0.0, [255, 255, 255, 110]), (0.35, [255, 255, 255, 34]), (1.0, [255, 255, 255, 22])]));
+    }
+
+    pub fn well(&mut self, r: Rect, radius: f32) {
+        self.fill(r, radius, vertical(r, &[(0.0, [6, 6, 7, 255]), (0.25, [0x0e, 0x0f, 0x11, 255]), (1.0, [0x11, 0x12, 0x14, 255])]));
+        self.edge(r, radius, 1.5, vertical(r, &[(0.0, [0, 0, 0, 0]), (0.7, [255, 255, 255, 8]), (1.0, [255, 255, 255, 44])]));
+    }
+
+    /// A raised key. Returns where its face ended up, for the label.
+    pub fn key(&mut self, r: Rect, radius: f32, key: Key) -> Rect {
+        let face = if key == Key::Down { r.shift(0.0, 3.0) } else { r };
+        self.shadow(r, radius, 14.0, 6.0, 90);
+        self.fill(r.shift(0.0, 4.0), radius, Shader::SolidColor(color([0x0b, 0x0c, 0x0e, 255])));
+        let (top, bottom): (Rgba, Rgba) = match key {
+            Key::Idle => ([0x3c, 0x3f, 0x46, 255], [0x2b, 0x2d, 0x32, 255]),
+            Key::Hover => ([0x55, 0x59, 0x62, 255], [0x41, 0x44, 0x4b, 255]),
+            Key::Down => ([0x2a, 0x2c, 0x31, 255], [0x33, 0x36, 0x3c, 255]),
+            Key::On([r, g, b]) => {
+                let dim = |c: u8| (c as f32 * 0.88) as u8;
+                ([r, g, b, 255], [dim(r), dim(g), dim(b), 255])
+            }
+        };
+        self.fill(face, radius, vertical(face, &[(0.0, top), (1.0, bottom)]));
+        self.edge(face, radius, 1.5, vertical(face, &[(0.0, [255, 255, 255, 96]), (0.4, [255, 255, 255, 14]), (1.0, [255, 255, 255, 6])]));
+        face
+    }
+
+    pub fn pill(&mut self, r: Rect, accent: [u8; 3]) {
+        let [cr, cg, cb] = accent;
+        self.fill(r, r.h / 2.0, Shader::SolidColor(color([cr, cg, cb, 255])));
+        self.edge(r, r.h / 2.0, 1.5, vertical(r, &[(0.0, [255, 255, 255, 130]), (0.6, [255, 255, 255, 0]), (1.0, [255, 255, 255, 0])]));
+    }
+
+    /// Draws a 24 by 24 line icon centred on a point.
+    pub fn icon(&mut self, path: &str, (cx, cy): (f32, f32), size: f32, c: Rgba) {
+        let Ok(bez) = kurbo::BezPath::from_svg(path) else {
+            debug_assert!(false, "bad icon {path}");
+            return;
+        };
+        let mut p = PathBuilder::new();
+        for el in bez.elements() {
+            use kurbo::PathEl::*;
+            match *el {
+                MoveTo(a) => p.move_to(a.x as f32, a.y as f32),
+                LineTo(a) => p.line_to(a.x as f32, a.y as f32),
+                QuadTo(a, b) => p.quad_to(a.x as f32, a.y as f32, b.x as f32, b.y as f32),
+                CurveTo(a, b, d) => p.cubic_to(a.x as f32, a.y as f32, b.x as f32, b.y as f32, d.x as f32, d.y as f32),
+                ClosePath => p.close(),
+            }
+        }
+        let Some(p) = p.finish() else { return };
+        let s = size / 24.0;
+        let at = Transform::from_translate(cx - size / 2.0, cy - size / 2.0).pre_scale(s, s);
+        let stroke = Stroke { width: 1.9, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
+        self.map.stroke_path(&p, &paint(Shader::SolidColor(color(c))), &stroke, at, None);
+    }
+
+    pub fn text_width(face: Face, size: f32, text: &str) -> f32 {
+        layout(&font(face), size, text).1
+    }
+
+    /// Draws one line, vertically centred on `cy`. Returns its right edge.
+    pub fn text(&mut self, face: Face, size: f32, (x, cy): (f32, f32), c: Rgba, text: &str) -> f32 {
+        let f = font(face);
+        let (glyphs, width) = layout(&f, size, text);
+        let cap = f.as_scaled(PxScale::from(size)).ascent() * 0.72;
+        let base = cy + cap / 2.0;
+        let (w, h) = (self.map.width() as i32, self.map.height() as i32);
+        for (id, gx) in glyphs {
+            let g = id.with_scale_and_position(size, ab_glyph::point(x + gx, base));
+            let Some(o) = f.outline_glyph(g) else { continue };
+            let b = o.px_bounds();
+            let px = self.map.pixels_mut();
+            o.draw(|dx, dy, cover| {
+                let (ix, iy) = (b.min.x as i32 + dx as i32, b.min.y as i32 + dy as i32);
+                if ix < 0 || iy < 0 || ix >= w || iy >= h {
+                    return;
+                }
+                let d = &mut px[(iy * w + ix) as usize];
+                let a = cover.min(1.0) * c[3] as f32 / 255.0;
+                let mix = |s: f32, d: u8| (s * a + d as f32 * (1.0 - a)).round() as u8;
+                let alpha = mix(255.0, d.alpha());
+                let ch = |s: u8, d: u8| mix(s as f32, d).min(alpha);
+                *d = PremultipliedColorU8::from_rgba(ch(c[0], d.red()), ch(c[1], d.green()), ch(c[2], d.blue()), alpha)
+                    .expect("channels are clamped to alpha");
+            });
+        }
+        x + width
+    }
+
+    pub fn text_centered(&mut self, face: Face, size: f32, (cx, cy): (f32, f32), c: Rgba, text: &str) {
+        let w = Self::text_width(face, size, text);
+        self.text(face, size, (cx - w / 2.0, cy), c, text);
+    }
+}
+
+fn layout(f: &FontRef<'_>, size: f32, text: &str) -> (Vec<(ab_glyph::GlyphId, f32)>, f32) {
+    let s = f.as_scaled(PxScale::from(size));
+    let (mut x, mut prev, mut out) = (0.0, None, Vec::new());
+    for ch in text.chars() {
+        let id = f.glyph_id(ch);
+        if let Some(p) = prev {
+            x += s.kern(p, id);
+        }
+        out.push((id, x));
+        x += s.h_advance(id);
+        prev = Some(id);
+    }
+    (out, x)
+}
+
+/// Dark text on bright accents, light on dark ones.
+pub fn ink_on(accent: [u8; 3]) -> Rgba {
+    let [r, g, b] = accent.map(|c| c as f32);
+    if 0.3 * r + 0.59 * g + 0.11 * b > 110.0 { [0x1a, 0x12, 0x0e, 255] } else { INK }
+}
+
+pub fn key_state(touch: super::Touch, action: super::Action, on: Option<[u8; 3]>) -> Key {
+    if touch.pressed == Some(action) {
+        Key::Down
+    } else if let Some(accent) = on {
+        Key::On(accent)
+    } else if touch.hover == Some(action) {
+        Key::Hover
+    } else {
+        Key::Idle
+    }
+}

@@ -1,0 +1,419 @@
+//! A thin, safe layer over the parts of SteamVR the app uses.
+
+use crate::openvr_sys::{self as sys, EVRInputError, EVROverlayError, VROverlayFlags};
+use glam::{Vec2, Vec3};
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::path::Path;
+use vr_overlay::space::Pose;
+
+/// Positions are kept in the tracking system's own room coordinates. Those do
+/// not change when the play space is recentred or dragged, so screens stay put.
+const ROOM: sys::ETrackingUniverseOrigin::Type = sys::ETrackingUniverseOrigin::ETrackingUniverseOrigin_TrackingUniverseRawAndUncalibrated;
+
+pub type Handle = u64;
+
+/// Calls a function from one of the SteamVR tables.
+macro_rules! call {
+    ($table:expr, $f:ident $(, $arg:expr)*) => {
+        ($table.$f.expect("SteamVR interface is complete"))($($arg),*)
+    };
+}
+
+fn c(s: &str) -> CString {
+    CString::new(s.replace('\0', "")).expect("nul bytes were removed")
+}
+
+fn rows(p: Pose) -> sys::HmdMatrix34_t {
+    sys::HmdMatrix34_t { m: p.to_rows() }
+}
+
+#[derive(Debug)]
+pub enum StartError {
+    /// SteamVR is not running yet.
+    NotRunning,
+    Other(String),
+}
+
+pub struct Vr {
+    lib: libloading::Library,
+    system: &'static sys::VR_IVRSystem_FnTable,
+    overlay: &'static sys::VR_IVROverlay_FnTable,
+    input: &'static sys::VR_IVRInput_FnTable,
+    settings: &'static sys::VR_IVRSettings_FnTable,
+    restore_priority: bool,
+}
+
+impl Vr {
+    pub fn start(dll: &Path) -> Result<Vr, StartError> {
+        type Init = unsafe extern "C" fn(*mut i32, i32) -> isize;
+        type Get = unsafe extern "C" fn(*const c_char, *mut i32) -> isize;
+        type Describe = unsafe extern "C" fn(i32) -> *const c_char;
+        let other = |e: String| StartError::Other(e);
+        unsafe {
+            let lib = libloading::Library::new(dll).map_err(|e| other(format!("openvr_api.dll could not be loaded: {e}")))?;
+            let init: Init = *lib.get(b"VR_InitInternal\0").map_err(|e| other(e.to_string()))?;
+            let get: Get = *lib.get(b"VR_GetGenericInterface\0").map_err(|e| other(e.to_string()))?;
+            let describe: Describe = *lib.get(b"VR_GetVRInitErrorAsEnglishDescription\0").map_err(|e| other(e.to_string()))?;
+            let mut err = 0;
+            // A background app connects only if SteamVR is already up, and never starts it.
+            init(&mut err, sys::EVRApplicationType::EVRApplicationType_VRApplication_Background);
+            if err == sys::EVRInitError::EVRInitError_VRInitError_Init_NoServerForBackgroundApp {
+                return Err(StartError::NotRunning);
+            }
+            if err == 0 {
+                shutdown(&lib);
+                init(&mut err, sys::EVRApplicationType::EVRApplicationType_VRApplication_Overlay);
+            }
+            if err != 0 {
+                return Err(other(CStr::from_ptr(describe(err)).to_string_lossy().into_owned()));
+            }
+            let table = |version: &[u8]| -> Result<isize, StartError> {
+                let version = CStr::from_bytes_with_nul(version).expect("version strings end in nul").to_string_lossy();
+                let mut err = 0;
+                let p = get(c(&format!("FnTable:{version}")).as_ptr(), &mut err);
+                if p == 0 || err != 0 {
+                    shutdown(&lib);
+                    return Err(other(format!("This version of SteamVR is too old ({version} is missing). Update SteamVR and try again.")));
+                }
+                Ok(p)
+            };
+            Ok(Vr {
+                system: &*(table(sys::IVRSystem_Version)? as *const _),
+                overlay: &*(table(sys::IVROverlay_Version)? as *const _),
+                input: &*(table(sys::IVRInput_Version)? as *const _),
+                settings: &*(table(sys::IVRSettings_Version)? as *const _),
+                lib,
+                restore_priority: false,
+            })
+        }
+    }
+
+    /// Lets a pointed-at screen take the trigger away from the game. SteamVR
+    /// has this off by default; it is put back when the app closes.
+    pub fn take_input_priority(&mut self) {
+        let (section, key) = (c("steamvr"), c("globalActionSetPriority"));
+        unsafe {
+            let mut err = 0;
+            let on = call!(self.settings, GetBool, section.as_ptr() as _, key.as_ptr() as _, &mut err);
+            if !on {
+                call!(self.settings, SetBool, section.as_ptr() as _, key.as_ptr() as _, true, &mut err);
+                self.restore_priority = err == 0;
+            }
+        }
+    }
+
+    /// Which graphics adapter the headset is plugged into.
+    pub fn adapter(&self) -> u32 {
+        let mut index = -1;
+        unsafe { call!(self.system, GetDXGIOutputInfo, &mut index) };
+        index.max(0) as u32
+    }
+
+    pub fn head(&self) -> Option<Pose> {
+        unsafe {
+            let mut p: sys::TrackedDevicePose_t = std::mem::zeroed();
+            call!(self.system, GetDeviceToAbsoluteTrackingPose, ROOM, 0.0, &mut p, 1);
+            p.bPoseIsValid.then(|| Pose::from_rows(&p.mDeviceToAbsoluteTracking.m))
+        }
+    }
+
+    /// True once SteamVR asks the app to close.
+    pub fn should_quit(&self) -> bool {
+        unsafe {
+            let mut e: sys::VREvent_t = std::mem::zeroed();
+            let mut quit = false;
+            while call!(self.system, PollNextEvent, &mut e, size_of::<sys::VREvent_t>() as u32) {
+                quit |= e.eventType == sys::EVREventType::EVREventType_VREvent_Quit as u32;
+            }
+            if quit {
+                call!(self.system, AcknowledgeQuit_Exiting);
+            }
+            quit
+        }
+    }
+
+    /// Waits for the headset's next frame. False if SteamVR did not answer.
+    pub fn wait_frame(&self) -> bool {
+        unsafe { call!(self.overlay, WaitFrameSync, 40) == 0 }
+    }
+
+    pub fn create_overlay(&self, key: &str, name: &str, sort: u32) -> Result<Overlay, String> {
+        let mut h = 0;
+        let (key, name) = (c(key), c(name));
+        check("CreateOverlay", unsafe { call!(self.overlay, CreateOverlay, key.as_ptr() as _, name.as_ptr() as _, &mut h) })?;
+        unsafe { call!(self.overlay, SetOverlaySortOrder, h, sort) };
+        let o = Overlay { api: self.overlay, handle: h };
+        o.flag(VROverlayFlags::VROverlayFlags_IsPremultiplied);
+        o.flag(VROverlayFlags::VROverlayFlags_VisibleInDashboard);
+        o.flag(VROverlayFlags::VROverlayFlags_NoBackside);
+        Ok(o)
+    }
+
+    /// Returns the tab's panel and its small icon.
+    pub fn create_dashboard(&self, key: &str, name: &str, size: (u32, u32)) -> Result<(Overlay, Overlay), String> {
+        let (mut main, mut thumb) = (0, 0);
+        let (key, name) = (c(key), c(name));
+        check("CreateDashboardOverlay", unsafe {
+            call!(self.overlay, CreateDashboardOverlay, key.as_ptr() as _, name.as_ptr() as _, &mut main, &mut thumb)
+        })?;
+        let main = Overlay { api: self.overlay, handle: main };
+        let thumb = Overlay { api: self.overlay, handle: thumb };
+        main.flag(VROverlayFlags::VROverlayFlags_IsPremultiplied);
+        thumb.flag(VROverlayFlags::VROverlayFlags_IsPremultiplied);
+        unsafe {
+            call!(self.overlay, SetOverlayInputMethod, main.handle, sys::VROverlayInputMethod::VROverlayInputMethod_Mouse);
+            let mut scale = sys::HmdVector2_t { v: [size.0 as f32, size.1 as f32] };
+            call!(self.overlay, SetOverlayMouseScale, main.handle, &mut scale);
+        }
+        main.width(2.6);
+        Ok((main, thumb))
+    }
+
+    pub fn dashboard_open(&self) -> bool {
+        unsafe { call!(self.overlay, IsDashboardVisible) }
+    }
+
+    pub fn load_input(&self, manifest: &Path) -> Result<Input, String> {
+        let path = c(&manifest.to_string_lossy());
+        check_input("SetActionManifestPath", unsafe { call!(self.input, SetActionManifestPath, path.as_ptr() as _) })?;
+        let set = |name: &str| {
+            let mut h = 0;
+            let n = c(name);
+            check_input(name, unsafe { call!(self.input, GetActionSetHandle, n.as_ptr() as _, &mut h) }).map(|_| h)
+        };
+        let action = |name: &str| {
+            let mut h = 0;
+            let n = c(name);
+            check_input(name, unsafe { call!(self.input, GetActionHandle, n.as_ptr() as _, &mut h) }).map(|_| h)
+        };
+        let source = |name: &str| {
+            let mut h = 0;
+            let n = c(name);
+            check_input(name, unsafe { call!(self.input, GetInputSourceHandle, n.as_ptr() as _, &mut h) }).map(|_| h)
+        };
+        Ok(Input {
+            api: self.input,
+            base: set("/actions/base")?,
+            pointer: set("/actions/pointer")?,
+            hands: [source("/user/hand/left")?, source("/user/hand/right")?],
+            aim: action("/actions/base/in/aim")?,
+            haptic: action("/actions/base/out/haptic")?,
+            click: action("/actions/pointer/in/click")?,
+            right_click: action("/actions/pointer/in/right_click")?,
+            middle_click: action("/actions/pointer/in/middle_click")?,
+            grab: action("/actions/pointer/in/grab")?,
+            stick: action("/actions/pointer/in/stick")?,
+        })
+    }
+}
+
+unsafe fn shutdown(lib: &libloading::Library) {
+    if let Ok(f) = lib.get::<unsafe extern "C" fn()>(b"VR_ShutdownInternal\0") {
+        f();
+    }
+}
+
+impl Drop for Vr {
+    fn drop(&mut self) {
+        unsafe {
+            if self.restore_priority {
+                let (section, key) = (c("steamvr"), c("globalActionSetPriority"));
+                let mut err = 0;
+                call!(self.settings, SetBool, section.as_ptr() as _, key.as_ptr() as _, false, &mut err);
+            }
+            shutdown(&self.lib);
+        }
+    }
+}
+
+fn check(what: &str, e: EVROverlayError::Type) -> Result<(), String> {
+    if e == 0 { Ok(()) } else { Err(format!("{what} failed with SteamVR overlay error {e}")) }
+}
+
+fn check_input(what: &str, e: EVRInputError::Type) -> Result<(), String> {
+    if e == 0 { Ok(()) } else { Err(format!("{what} failed with SteamVR input error {e}")) }
+}
+
+#[derive(Clone, Copy)]
+pub struct Overlay {
+    api: &'static sys::VR_IVROverlay_FnTable,
+    handle: Handle,
+}
+
+pub enum Mouse {
+    Move(Vec2),
+    Down(Vec2),
+    Up,
+    Leave,
+}
+
+impl Overlay {
+    fn flag(&self, f: VROverlayFlags::Type) {
+        unsafe { call!(self.api, SetOverlayFlag, self.handle, f, true) };
+    }
+
+    pub fn show(&self, on: bool) {
+        unsafe {
+            if on {
+                call!(self.api, ShowOverlay, self.handle);
+            } else {
+                call!(self.api, HideOverlay, self.handle);
+            }
+        }
+    }
+
+    pub fn width(&self, metres: f32) {
+        unsafe { call!(self.api, SetOverlayWidthInMeters, self.handle, metres) };
+    }
+
+    /// Below 1, pixels are drawn taller than wide.
+    pub fn pixel_aspect(&self, a: f32) {
+        unsafe { call!(self.api, SetOverlayTexelAspect, self.handle, a) };
+    }
+
+    pub fn place(&self, p: Pose) {
+        unsafe { call!(self.api, SetOverlayTransformAbsolute, self.handle, ROOM, &mut rows(p)) };
+    }
+
+    /// `texture` is an ID3D11Texture2D pointer.
+    pub fn texture(&self, texture: *mut c_void) -> Result<(), String> {
+        let mut t = sys::Texture_t {
+            handle: texture,
+            eType: sys::ETextureType::ETextureType_TextureType_DirectX,
+            eColorSpace: sys::EColorSpace::EColorSpace_ColorSpace_Gamma,
+        };
+        check("SetOverlayTexture", unsafe { call!(self.api, SetOverlayTexture, self.handle, &mut t) })
+    }
+
+    /// For small pictures that rarely change. Premultiplied RGBA.
+    pub fn picture(&self, p: &tiny_skia::Pixmap) -> Result<(), String> {
+        let mut data = p.data().to_vec();
+        check("SetOverlayRaw", unsafe {
+            call!(self.api, SetOverlayRaw, self.handle, data.as_mut_ptr() as _, p.width(), p.height(), 4)
+        })
+    }
+
+    /// Mouse events SteamVR sends to a dashboard panel, y counted from the top.
+    pub fn mouse(&self, height: f32) -> Vec<Mouse> {
+        let mut out = Vec::new();
+        unsafe {
+            let mut e: sys::VREvent_t = std::mem::zeroed();
+            while call!(self.api, PollNextOverlayEvent, self.handle, &mut e, size_of::<sys::VREvent_t>() as u32) {
+                use sys::EVREventType as T;
+                let at = || {
+                    let m = e.data.mouse;
+                    Vec2::new(m.x, height - m.y)
+                };
+                match e.eventType as i32 {
+                    T::EVREventType_VREvent_MouseMove => out.push(Mouse::Move(at())),
+                    T::EVREventType_VREvent_MouseButtonDown => out.push(Mouse::Down(at())),
+                    T::EVREventType_VREvent_MouseButtonUp => out.push(Mouse::Up),
+                    T::EVREventType_VREvent_MouseLeave => out.push(Mouse::Leave),
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+}
+
+pub struct Input {
+    api: &'static sys::VR_IVRInput_FnTable,
+    base: u64,
+    pointer: u64,
+    hands: [u64; 2],
+    aim: u64,
+    haptic: u64,
+    click: u64,
+    right_click: u64,
+    middle_click: u64,
+    grab: u64,
+    stick: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct HandInput {
+    pub aim: Option<Pose>,
+    pub click: bool,
+    pub right: bool,
+    pub middle: bool,
+    pub grab: bool,
+    pub stick: Vec2,
+}
+
+impl Input {
+    /// Reads both hands. Only a hand in `pointing` takes its buttons from the game.
+    pub fn read(&self, pointing: [bool; 2]) -> [HandInput; 2] {
+        let set = |id, hand, priority| sys::VRActiveActionSet_t {
+            ulActionSet: id,
+            ulRestrictedToDevice: hand,
+            ulSecondaryActionSet: 0,
+            unPadding: 0,
+            nPriority: priority,
+        };
+        let mut sets = vec![set(self.base, 0, 0)];
+        for (hand, on) in self.hands.into_iter().zip(pointing) {
+            if on {
+                sets.push(set(self.pointer, hand, sys::k_nActionSetOverlayGlobalPriorityMin));
+            }
+        }
+        unsafe {
+            call!(self.api, UpdateActionState, sets.as_mut_ptr(), size_of::<sys::VRActiveActionSet_t>() as u32, sets.len() as u32);
+        }
+        [0, 1].map(|i| self.hand(self.hands[i]))
+    }
+
+
+    fn hand(&self, hand: u64) -> HandInput {
+        unsafe {
+            let digital = |action| {
+                let mut d: sys::InputDigitalActionData_t = std::mem::zeroed();
+                let e = call!(self.api, GetDigitalActionData, action, &mut d, size_of_val(&d) as u32, hand);
+                e == 0 && d.bActive && d.bState
+            };
+            let mut pose: sys::InputPoseActionData_t = std::mem::zeroed();
+            let e = call!(self.api, GetPoseActionDataForNextFrame, self.aim, ROOM, &mut pose, size_of_val(&pose) as u32, hand);
+            let aim = (e == 0 && pose.bActive && pose.pose.bPoseIsValid)
+                .then(|| Pose::from_rows(&pose.pose.mDeviceToAbsoluteTracking.m));
+            let mut s: sys::InputAnalogActionData_t = std::mem::zeroed();
+            let e = call!(self.api, GetAnalogActionData, self.stick, &mut s, size_of_val(&s) as u32, hand);
+            HandInput {
+                aim,
+                click: digital(self.click),
+                right: digital(self.right_click),
+                middle: digital(self.middle_click),
+                grab: digital(self.grab),
+                stick: if e == 0 && s.bActive { Vec2::new(s.x, s.y) } else { Vec2::ZERO },
+            }
+        }
+    }
+
+    pub fn buzz(&self, hand: usize, strength: f32) {
+        unsafe { call!(self.api, TriggerHapticVibrationAction, self.haptic, 0.0, 0.01, 160.0, strength, self.hands[hand]) };
+    }
+}
+
+/// Lays the beam texture between two points, `thickness` metres across.
+pub fn lay_beam(o: &Overlay, from: Vec3, to: Vec3, eye: Vec3, thickness: f32) {
+    let length = from.distance(to).max(0.01);
+    o.width(length);
+    // The picture is 16 times as long as it is tall.
+    o.pixel_aspect(length / 16.0 / thickness);
+    o.place(vr_overlay::space::beam_pose(from, to, eye));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Checks the bundled library loads and answers. SteamVR itself is not
+    /// there on a build machine, so it must report that, not crash.
+    #[test]
+    fn library_loads_without_steamvr() {
+        let dll = Path::new(env!("CARGO_MANIFEST_DIR")).join("third_party/openvr/openvr_api.dll");
+        match Vr::start(&dll) {
+            Err(StartError::Other(e)) => assert!(!e.contains("could not be loaded"), "{e}"),
+            Err(StartError::NotRunning) | Ok(_) => {}
+        }
+    }
+}

@@ -1,0 +1,115 @@
+#![windows_subsystem = "windows"]
+
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
+mod capture;
+#[cfg(windows)]
+mod gfx;
+#[cfg(windows)]
+mod mouse;
+#[cfg(windows)]
+#[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code)]
+mod openvr_sys;
+#[cfg(windows)]
+mod vr;
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("VR Overlay runs on Windows. Try `cargo run --example preview` to see its panels.");
+}
+
+#[cfg(windows)]
+mod start {
+    use crate::vr::{StartError, Vr};
+    use std::collections::HashSet;
+    use std::io::Write;
+    use std::panic::AssertUnwindSafe;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    use windows::core::{w, HSTRING};
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
+    static SEEN: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+
+    pub fn log(line: &str) {
+        if let Ok(mut f) = LOG.lock() {
+            if let Some(f) = f.as_mut() {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+    }
+
+    /// For problems that repeat many times a second.
+    pub fn log_once(kind: &'static str, line: &str) {
+        if SEEN.lock().is_ok_and(|mut s| s.get_or_insert_default().insert(kind)) {
+            log(line);
+        }
+    }
+
+    fn say(message: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+        unsafe { MessageBoxW(None, &HSTRING::from(message), w!("VR Overlay"), style | MB_SETFOREGROUND) }
+    }
+
+    fn folder() -> PathBuf {
+        std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default()
+    }
+
+    pub fn main() {
+        let folder = folder();
+        // One small log, replaced on every start.
+        *LOG.lock().expect("nothing else is running yet") = std::fs::File::create(folder.join("log.txt")).ok();
+        log(&format!("VR Overlay {}", env!("CARGO_PKG_VERSION")));
+        std::panic::set_hook(Box::new(|p| log(&format!("crash: {p}"))));
+        unsafe {
+            let _one = CreateMutexW(None, true, w!("VrOverlayIsRunning"));
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                say("VR Overlay is already running. Look for its tab in the SteamVR dashboard.", MB_ICONINFORMATION);
+                return;
+            }
+            // Without this, scaled monitors report the wrong size.
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+        if !folder.join("input").join("actions.json").exists() {
+            say("Some of the app's files are missing. Unzip the whole folder first, then start VR Overlay from there.", MB_ICONWARNING);
+            return;
+        }
+        let mut recent = Vec::new();
+        loop {
+            let result = match Vr::start(&folder.join("openvr_api.dll")) {
+                Ok(vr) => std::panic::catch_unwind(AssertUnwindSafe(|| crate::app::App::new(vr, &folder).and_then(|mut a| a.run())))
+                    .unwrap_or_else(|_| Err("the app crashed".into())),
+                Err(StartError::NotRunning) => {
+                    if say("Start SteamVR, then press Retry.", MB_RETRYCANCEL | MB_ICONINFORMATION) == IDRETRY {
+                        continue;
+                    }
+                    return;
+                }
+                Err(StartError::Other(e)) => Err(e),
+            };
+            let Err(e) = result else { return };
+            log(&format!("restarting: {e}"));
+            // Recover by itself, unless it keeps failing.
+            recent.retain(|t: &Instant| t.elapsed() < Duration::from_secs(60));
+            recent.push(Instant::now());
+            if recent.len() >= 3 {
+                say(&format!("VR Overlay had to stop.\n\n{e}\n\nDetails are in log.txt next to the app."), MB_ICONERROR);
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+
+#[cfg(windows)]
+use start::{log, log_once};
+
+#[cfg(windows)]
+fn main() {
+    start::main()
+}

@@ -1,2 +1,42 @@
-# vr-overlay
-Open source SteamVR desktop overlay
+# VR Overlay
+
+Your Windows desktop, floating inside any SteamVR game. Early days: one screen
+works, with more on the way.
+
+## Use it
+
+1. Unzip the folder anywhere and start SteamVR.
+2. Run `VR Overlay.exe`.
+3. Point at the screen with a controller.
+
+| | Index | Touch | Vive wand |
+|---|---|---|---|
+| Left click | trigger | trigger | trigger |
+| Right click | A | X / A | menu |
+| Middle click | B | Y / B | press trackpad |
+| Grab and move | grip | grip | grip |
+| Scroll | thumbstick | thumbstick | trackpad |
+
+While grabbing, push the stick up or down to move the screen away or closer,
+and left or right to resize it. The orange bar under the screen also grabs it.
+If you lose the screen, open the SteamVR dashboard, choose the VR Overlay tab
+and press **Bring it here**.
+
+Buttons can be changed in SteamVR's controller settings. Settings are kept in
+`settings.json` next to the app, and problems are noted in `log.txt`. To remove
+the app, quit it and delete the folder.
+
+While it runs, the app turns on SteamVR's `globalActionSetPriority` setting so
+that clicking the screen does not also fire in your game. It turns it back off
+when it closes, if it was off before.
+
+## Build it
+
+`cargo build --release` on Windows. `cargo run --example preview` draws the
+app's panels to `preview/` on any system.
+
+SteamVR bindings in `src/openvr_sys.rs` are generated from `openvr_capi.h` with
+`bindgen`. The default controller bindings come from `assets/input/gen.py`.
+
+MIT licensed. OpenVR is © Valve (BSD 3-Clause); the Figtree and Sora fonts are
+under the SIL Open Font License.

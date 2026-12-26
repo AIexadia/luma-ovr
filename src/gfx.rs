@@ -1,0 +1,336 @@
+//! Direct3D: turns a captured monitor and the app's own drawings into textures
+//! SteamVR can show.
+
+use std::ffi::c_void;
+use tiny_skia::Pixmap;
+use windows::core::{s, Interface, Result, PCSTR};
+use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+use windows::Win32::Graphics::Direct3D::*;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::IDXGIAdapter1;
+use vr_overlay::cursor::CursorImage;
+
+const SHADER: &str = r#"
+cbuffer C : register(b0) { float2 size; float radius; uint turn; };
+Texture2D tex : register(t0);
+SamplerState smp : register(s0);
+struct V { float4 pos : SV_Position; float2 uv : TEXCOORD; };
+
+V vs(uint id : SV_VertexID) {
+    V v;
+    v.uv = float2(id & 1, id >> 1);
+    v.pos = float4(v.uv.x * 2 - 1, 1 - v.uv.y * 2, 0, 1);
+    return v;
+}
+
+// Undo the rotation of a turned monitor: turn counts quarter turns clockwise.
+float2 unturn(float2 p) {
+    if (turn == 1) return float2(p.y, 1 - p.x);
+    if (turn == 2) return 1 - p;
+    if (turn == 3) return float2(1 - p.y, p.x);
+    return p;
+}
+
+float4 screen(V v) : SV_Target {
+    float3 c = tex.Sample(smp, unturn(v.uv)).rgb;
+    float2 q = abs(v.uv - 0.5) * size - size * 0.5 + radius;
+    float d = length(max(q, 0)) + min(max(q.x, q.y), 0) - radius;
+    float inside = saturate(0.5 - d);
+    float edge = saturate(d + 3) * lerp(0.45, 0.12, v.uv.y);
+    return float4(lerp(c, 1, edge) * inside, inside);
+}
+
+float4 picture(V v) : SV_Target { return tex.Sample(smp, v.uv); }
+"#;
+
+#[repr(C)]
+struct Constants {
+    size: [f32; 2],
+    radius: f32,
+    turn: u32,
+}
+
+pub struct Gfx {
+    pub device: ID3D11Device,
+    pub ctx: ID3D11DeviceContext,
+    vs: ID3D11VertexShader,
+    screen: ID3D11PixelShader,
+    picture: ID3D11PixelShader,
+    sampler: ID3D11SamplerState,
+    blend: ID3D11BlendState,
+    constants: ID3D11Buffer,
+}
+
+pub struct Target {
+    pub texture: ID3D11Texture2D,
+    rtv: ID3D11RenderTargetView,
+    pub size: (u32, u32),
+}
+
+impl Target {
+    pub fn raw(&self) -> *mut c_void {
+        self.texture.as_raw()
+    }
+}
+
+/// A texture the app draws from.
+pub struct Source {
+    pub texture: ID3D11Texture2D,
+    view: ID3D11ShaderResourceView,
+    pub size: (u32, u32),
+}
+
+fn compile(entry: PCSTR, model: PCSTR) -> Result<ID3DBlob> {
+    let (mut code, mut errors) = (None, None);
+    let r = unsafe {
+        D3DCompile(SHADER.as_ptr() as _, SHADER.len(), None, None, None, entry, model, 0, 0, &mut code, Some(&mut errors))
+    };
+    if let (Err(_), Some(e)) = (&r, &errors) {
+        let e: &ID3DBlob = e;
+        let text = unsafe { std::slice::from_raw_parts(e.GetBufferPointer() as *const u8, e.GetBufferSize()) };
+        crate::log(&format!("shader: {}", String::from_utf8_lossy(text)));
+    }
+    r?;
+    Ok(code.expect("a compiled shader"))
+}
+
+fn bytes(b: &ID3DBlob) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize()) }
+}
+
+fn desc(size: (u32, u32), format: DXGI_FORMAT, bind: D3D11_BIND_FLAG, shared: bool) -> D3D11_TEXTURE2D_DESC {
+    D3D11_TEXTURE2D_DESC {
+        Width: size.0,
+        Height: size.1,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: format,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: bind.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: if shared { D3D11_RESOURCE_MISC_SHARED.0 as u32 } else { 0 },
+    }
+}
+
+impl Gfx {
+    pub fn new(adapter: &IDXGIAdapter1) -> Result<Gfx> {
+        let (mut device, mut ctx) = (None, None);
+        unsafe {
+            D3D11CreateDevice(
+                adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                Default::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut ctx),
+            )?;
+            let (device, ctx) = (device.expect("a device"), ctx.expect("a context"));
+            let (mut vs, mut screen, mut picture) = (None, None, None);
+            device.CreateVertexShader(bytes(&compile(s!("vs"), s!("vs_4_0"))?), None, Some(&mut vs))?;
+            device.CreatePixelShader(bytes(&compile(s!("screen"), s!("ps_4_0"))?), None, Some(&mut screen))?;
+            device.CreatePixelShader(bytes(&compile(s!("picture"), s!("ps_4_0"))?), None, Some(&mut picture))?;
+            let mut sampler = None;
+            device.CreateSamplerState(
+                &D3D11_SAMPLER_DESC {
+                    Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                    AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                    AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                    AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                    MaxLOD: f32::MAX,
+                    ..Default::default()
+                },
+                Some(&mut sampler),
+            )?;
+            // Premultiplied "over".
+            let mut b = D3D11_BLEND_DESC::default();
+            b.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+                BlendEnable: true.into(),
+                SrcBlend: D3D11_BLEND_ONE,
+                DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOp: D3D11_BLEND_OP_ADD,
+                SrcBlendAlpha: D3D11_BLEND_ONE,
+                DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOpAlpha: D3D11_BLEND_OP_ADD,
+                RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+            };
+            let mut blend = None;
+            device.CreateBlendState(&b, Some(&mut blend))?;
+            let mut constants = None;
+            device.CreateBuffer(
+                &D3D11_BUFFER_DESC {
+                    ByteWidth: size_of::<Constants>() as u32,
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                    ..Default::default()
+                },
+                None,
+                Some(&mut constants),
+            )?;
+            Ok(Gfx {
+                vs: vs.expect("a shader"),
+                screen: screen.expect("a shader"),
+                picture: picture.expect("a shader"),
+                sampler: sampler.expect("a sampler"),
+                blend: blend.expect("a blend state"),
+                constants: constants.expect("a buffer"),
+                device,
+                ctx,
+            })
+        }
+    }
+
+    /// False once the graphics driver has reset and everything must be rebuilt.
+    pub fn alive(&self) -> bool {
+        unsafe { self.device.GetDeviceRemovedReason() }.is_ok()
+    }
+
+    pub fn target(&self, size: (u32, u32)) -> Result<Target> {
+        unsafe {
+            let d = desc(size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, true);
+            let mut texture = None;
+            self.device.CreateTexture2D(&d, None, Some(&mut texture))?;
+            let texture = texture.expect("a texture");
+            let mut rtv = None;
+            self.device.CreateRenderTargetView(&texture, None, Some(&mut rtv))?;
+            Ok(Target { texture, rtv: rtv.expect("a view"), size })
+        }
+    }
+
+    pub fn source(&self, size: (u32, u32), format: DXGI_FORMAT, data: Option<&[u8]>) -> Result<Source> {
+        unsafe {
+            let init = data.map(|d| {
+                assert_eq!(d.len(), size.0 as usize * size.1 as usize * 4);
+                D3D11_SUBRESOURCE_DATA { pSysMem: d.as_ptr() as _, SysMemPitch: size.0 * 4, SysMemSlicePitch: 0 }
+            });
+            let mut texture = None;
+            let d = desc(size, format, D3D11_BIND_SHADER_RESOURCE, false);
+            self.device.CreateTexture2D(&d, init.as_ref().map(|i| i as *const _), Some(&mut texture))?;
+            let texture = texture.expect("a texture");
+            let mut view = None;
+            self.device.CreateShaderResourceView(&texture, None, Some(&mut view))?;
+            Ok(Source { texture, view: view.expect("a view"), size })
+        }
+    }
+
+    fn draw(&self, to: &Target, ps: &ID3D11PixelShader, from: &Source, view: D3D11_VIEWPORT, k: Constants, blend: bool) {
+        unsafe {
+            let c = &self.ctx;
+            c.UpdateSubresource(&self.constants, 0, None, &k as *const _ as _, 0, 0);
+            c.OMSetRenderTargets(Some(&[Some(to.rtv.clone())]), None);
+            c.OMSetBlendState(if blend { Some(&self.blend) } else { None }, None, u32::MAX);
+            c.RSSetViewports(Some(&[view]));
+            c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            c.VSSetShader(&self.vs, None);
+            c.PSSetShader(ps, None);
+            c.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
+            c.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+            c.PSSetShaderResources(0, Some(&[Some(from.view.clone())]));
+            c.Draw(4, 0);
+            c.PSSetShaderResources(0, Some(&[None]));
+            c.OMSetRenderTargets(None, None);
+        }
+    }
+
+    /// Draws a monitor with rounded, lit edges, then its mouse cursor.
+    pub fn compose(&self, to: &Target, screen: &Source, turn: u32, cursor: Option<(&Source, (i32, i32))>) {
+        let (w, h) = (to.size.0 as f32, to.size.1 as f32);
+        let view = D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: w, Height: h, MinDepth: 0.0, MaxDepth: 1.0 };
+        let k = |turn| Constants { size: [w, h], radius: h.min(w) * 0.022, turn };
+        self.draw(to, &self.screen, screen, view, k(turn), false);
+        if let Some((image, (x, y))) = cursor {
+            let view = D3D11_VIEWPORT {
+                TopLeftX: x as f32,
+                TopLeftY: y as f32,
+                Width: image.size.0 as f32,
+                Height: image.size.1 as f32,
+                ..view
+            };
+            self.draw(to, &self.picture, image, view, k(0), true);
+        }
+        unsafe { self.ctx.Flush() };
+    }
+
+    pub fn cursor(&self, c: &CursorImage) -> Result<Source> {
+        self.source((c.width, c.height), DXGI_FORMAT_B8G8R8A8_UNORM, Some(&c.bgra))
+    }
+
+    /// Copies one of the app's own drawings into a texture SteamVR can read.
+    pub fn show(&self, to: &Target, p: &Pixmap) -> Result<()> {
+        let from = self.source((p.width(), p.height()), DXGI_FORMAT_R8G8B8A8_UNORM, Some(p.data()))?;
+        let view = D3D11_VIEWPORT { Width: to.size.0 as f32, Height: to.size.1 as f32, MaxDepth: 1.0, ..Default::default() };
+        let k = Constants { size: [0.0; 2], radius: 0.0, turn: 0 };
+        self.draw(to, &self.picture, &from, view, k, false);
+        unsafe { self.ctx.Flush() };
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vr_overlay::cursor;
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+
+    fn read(g: &Gfx, t: &Target) -> Vec<[u8; 4]> {
+        let d = D3D11_TEXTURE2D_DESC {
+            Usage: D3D11_USAGE_STAGING,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            ..desc(t.size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_FLAG(0), false)
+        };
+        unsafe {
+            let mut copy = None;
+            g.device.CreateTexture2D(&d, None, Some(&mut copy)).unwrap();
+            let copy = copy.unwrap();
+            g.ctx.CopyResource(&copy, &t.texture);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            g.ctx.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut m)).unwrap();
+            let mut out = Vec::new();
+            for y in 0..t.size.1 as usize {
+                let row = (m.pData as *const u8).add(y * m.RowPitch as usize) as *const [u8; 4];
+                out.extend_from_slice(std::slice::from_raw_parts(row, t.size.0 as usize));
+            }
+            out
+        }
+    }
+
+    /// Needs any graphics adapter; Windows always has a software one.
+    #[test]
+    fn composes_a_turned_monitor_with_its_cursor() {
+        let g = unsafe {
+            let f: IDXGIFactory1 = CreateDXGIFactory1().unwrap();
+            Gfx::new(&f.EnumAdapters1(0).unwrap()).unwrap()
+        };
+        // What Windows hands over for a 200x400 monitor turned 90 degrees:
+        // 400x200, here blue on the left half and red on the right.
+        let (blue, red) = ([200u8, 0, 0, 0], [0u8, 0, 200, 0]);
+        let data: Vec<u8> = (0..400 * 200).flat_map(|i| if i % 400 < 200 { blue } else { red }).collect();
+        let s = g.source((400, 200), DXGI_FORMAT_B8G8R8A8_UNORM, Some(&data)).unwrap();
+        let t = g.target((200, 400)).unwrap();
+        let white = g.cursor(&cursor::from_color(&[255; 10 * 10 * 4], 10, 10, 40)).unwrap();
+        g.compose(&t, &s, 1, Some((&white, (100, 50))));
+        let px = read(&g, &t);
+        let at = |x: usize, y: usize| px[y * 200 + x];
+        assert_eq!(at(0, 0), [0; 4], "rounded corner");
+        assert_eq!(at(105, 55), [255; 4], "cursor");
+        assert_eq!(at(50, 100), [200, 0, 0, 255], "top is the left of the source");
+        assert_eq!(at(50, 300), [0, 0, 200, 255]);
+    }
+
+    #[test]
+    fn copies_the_apps_own_drawings_unchanged() {
+        let g = unsafe {
+            let f: IDXGIFactory1 = CreateDXGIFactory1().unwrap();
+            Gfx::new(&f.EnumAdapters1(0).unwrap()).unwrap()
+        };
+        let mut p = Pixmap::new(8, 8).unwrap();
+        p.fill(tiny_skia::Color::from_rgba8(255, 0, 0, 255));
+        let t = g.target((8, 8)).unwrap();
+        g.show(&t, &p).unwrap();
+        assert_eq!(read(&g, &t)[27], [0, 0, 255, 255]);
+    }
+}

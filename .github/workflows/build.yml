@@ -1,0 +1,43 @@
+name: Build
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - name: Lay out the folder people unzip
+        shell: bash
+        run: |
+          out="dist/VR Overlay"
+          mkdir -p "$out/input" "$out/licenses"
+          cp target/release/vr-overlay.exe "$out/VR Overlay.exe"
+          cp third_party/openvr/openvr_api.dll "$out/"
+          cp assets/input/*.json "$out/input/"
+          cp LICENSE "$out/licenses/VR Overlay.txt"
+          cp third_party/openvr/LICENSE "$out/licenses/OpenVR.txt"
+          cp assets/fonts/Figtree-OFL.txt "$out/licenses/Figtree.txt"
+          cp assets/fonts/Sora-OFL.txt "$out/licenses/Sora.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VR-Overlay
+          path: dist
+          retention-days: 14
