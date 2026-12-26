@@ -7,7 +7,7 @@ mod capture;
 #[cfg(windows)]
 mod gfx;
 #[cfg(windows)]
-mod keys;
+mod typing;
 #[cfg(windows)]
 mod mouse;
 #[cfg(windows)]

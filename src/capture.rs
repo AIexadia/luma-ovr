@@ -58,10 +58,6 @@ impl Capture {
         })
     }
 
-    pub fn aspect(&self) -> f32 {
-        self.area[3] as f32 / self.area[2] as f32
-    }
-
     /// There has been a picture. It stays up while Windows refuses new ones.
     pub fn ready(&self) -> bool {
         self.has_picture

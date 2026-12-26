@@ -4,7 +4,7 @@ use crate::capture::{monitors, Capture};
 use crate::gfx::{Gfx, Target};
 use crate::vr::{Autostart, Input, Overlay, Vr};
 use crate::window::{self, WindowCapture};
-use crate::{keys, mouse};
+use crate::{mouse, typing};
 use glam::Vec2;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -230,11 +230,11 @@ impl Desktop for Pc {
     }
 
     fn char(&mut self, c: char, mods: Mods) {
-        keys::char(c, mods);
+        typing::char(c, mods);
     }
 
     fn key(&mut self, key: Key, mods: Mods) {
-        keys::key(key, mods);
+        typing::key(key, mods);
     }
 
     fn buzz(&mut self, hand: usize, strength: f32) {
