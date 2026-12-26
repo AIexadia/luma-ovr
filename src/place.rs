@@ -64,6 +64,11 @@ impl Placement {
         self.target.or(self.pose)
     }
 
+    /// True while a hand holds it.
+    pub fn carried(&self) -> bool {
+        self.carried
+    }
+
     /// Puts it down at once.
     pub fn put(&mut self, pose: Pose) {
         self.pose = Some(pose);
