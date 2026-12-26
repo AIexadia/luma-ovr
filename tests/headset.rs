@@ -637,7 +637,7 @@ fn the_real_keyboard_opens_from_the_wrist_and_types() {
     s.run(30);
     assert!(s.layer(WRIST).is_none(), "not while the wrist is turned away");
     s.look_at_wrist();
-    s.aim_at(1, WRIST, Vec2::new(0.4, 0.69), s.aspect(WRIST));
+    s.aim_at(1, WRIST, Vec2::new(0.32, 0.69), s.aspect(WRIST));
     s.click(1);
     assert!(s.layer(KEYS).is_some());
     s.head = Some(head());

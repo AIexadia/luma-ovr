@@ -38,6 +38,7 @@ const PLAY: &str = "M8 5v14l11-7z";
 const PAUSE: &str = "M8.5 5v14M15.5 5v14";
 const NOTE: &str = "M9 18V5l10-2v13M9 18a2.7 2.7 0 1 1-5.4 0a2.7 2.7 0 1 1 5.4 0M19 16a2.7 2.7 0 1 1-5.4 0a2.7 2.7 0 1 1 5.4 0";
 const BUBBLE: &str = "M4 5h16v11h-9l-4 4v-4H4zM8 9h8M8 12h5";
+const PASTE: &str = "M8 5H5v16h14V5h-3M8 3h8v4H8zM12 11v6M9 14.5l3 3l3-3";
 const BOLT: &str = "M13 3L6 13h5l-1 8l7-10h-5z";
 
 pub const PIXELS: (u32, u32) = (((SIZE.0 + 2.0 * EDGE) * S) as u32, ((STRIP.y + STRIP.h + 2.0 * EDGE) * S) as u32);
@@ -61,6 +62,7 @@ pub enum Act {
     Share,
     AddScreen,
     Keyboard,
+    Paste,
     LockAll,
     HideAll,
 }
@@ -83,6 +85,8 @@ pub struct Row {
 pub enum Side {
     Messages { rows: Vec<Row>, above: bool, below: bool },
     Message(Row),
+    /// How pasting into the game went.
+    Paste(&'static str),
     Settings { hand: usize, always: bool },
 }
 
@@ -133,6 +137,7 @@ fn targets(v: &View) -> Vec<(Act, Rect)> {
         Side::Messages { rows, .. } if rows.is_empty() && v.access == Access::Denied => t.push((Act::Allow, LIST)),
         Side::Messages { rows, .. } => t.extend((0..rows.len()).map(|i| (Act::Open(i), row(i)))),
         Side::Message(_) => t.push((Act::Close, LIST)),
+        Side::Paste(_) => {}
         Side::Settings { .. } => {
             let half = |r: Rect, i: usize| Rect::new(r.x + r.w - 208.0 + i as f32 * 100.0, r.y + 13.0, 100.0, 44.0);
             t.extend([0, 1].map(|i| (Act::Hand(i), half(row(0), i))));
@@ -152,8 +157,8 @@ fn targets(v: &View) -> Vec<(Act, Rect)> {
         }
         t.push((Act::Share, button(76.0)));
     }
-    let w = (SIZE.0 - 2.0 * PAD - 3.0 * 14.0) / 4.0;
-    let keys = [Act::AddScreen, Act::Keyboard, Act::LockAll, Act::HideAll];
+    let w = (SIZE.0 - 2.0 * PAD - 4.0 * 14.0) / 5.0;
+    let keys = [Act::AddScreen, Act::Keyboard, Act::Paste, Act::LockAll, Act::HideAll];
     t.extend(keys.iter().enumerate().map(|(i, a)| (*a, Rect::new(PAD + i as f32 * (w + 14.0), SIZE.1 - PAD - 84.0, w, 84.0))));
     t
 }
@@ -340,6 +345,7 @@ impl Pen<'_> {
         self.round_button(HEAD_RIGHT.shift(-56.0, 0.0), Act::Settings, if open { icon::CLOSE } else { icon::SLIDERS }, open);
         match &v.side {
             Side::Message(m) => self.message(LIST, m, Act::Close),
+            Side::Paste(words) => self.note("Paste to game", words, None),
             Side::Messages { rows, .. } if rows.is_empty() => match v.access {
                 Access::Denied => self.note(
                     "Windows is not sharing notifications",
@@ -452,6 +458,7 @@ impl Pen<'_> {
             let (icon, label, on) = match a {
                 Act::AddScreen => (icon::PLUS, "Add screen", false),
                 Act::Keyboard => (KEYBOARD, "Keyboard", s.keyboard_open),
+                Act::Paste => (PASTE, "Paste to game", false),
                 Act::LockAll if s.all_locked => (icon::LOCK, "Unlock all", true),
                 Act::LockAll => (icon::UNLOCK, "Lock all", false),
                 Act::HideAll if s.all_hidden => (icon::SHOW, "Show all", true),

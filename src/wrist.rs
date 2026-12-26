@@ -236,6 +236,10 @@ impl Wrist {
             self.view.side = Side::Settings { hand: self.settings.hand, always: self.settings.always };
             return;
         }
+        if let Some((words, _)) = world.status.paste.words() {
+            self.view.side = Side::Paste(words);
+            return;
+        }
         let last = inbox.messages.len().saturating_sub(ROWS);
         self.scroll = self.scroll.clamp(0.0, last as f32);
         let first = self.scroll.round() as usize;
@@ -258,6 +262,7 @@ impl Wrist {
         match a {
             Act::AddScreen => return out.push(Command::AddScreen),
             Act::Keyboard => return out.push(Command::ToggleKeyboard),
+            Act::Paste => return out.push(Command::PasteToGame),
             Act::LockAll => return out.push(Command::ToggleLockAll),
             Act::HideAll => return out.push(Command::ToggleHideAll),
             Act::Media(p) => return self.deck.press(p),
@@ -614,6 +619,7 @@ mod tests {
         for (a, c) in [
             (Act::AddScreen, Command::AddScreen),
             (Act::Keyboard, Command::ToggleKeyboard),
+            (Act::Paste, Command::PasteToGame),
             (Act::LockAll, Command::ToggleLockAll),
             (Act::HideAll, Command::ToggleHideAll),
         ] {
