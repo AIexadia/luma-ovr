@@ -27,6 +27,21 @@ frame rate and lock. Two more live in `settings.json`: `grip_force` (how hard to
 squeeze, 0 to 1) and `glide` (how softly a carried screen follows, in seconds).
 Edit that file while the app is closed.
 
+### Wrist menu
+
+Turn your left wrist towards your face, as if to check a watch. The menu shows
+the time, the batteries of your controllers and trackers, and new Discord
+messages, and has buttons for your screens and keyboard. Point at it with the
+other hand; press a message to read all of it, or the time to switch between 12
+and 24 hours. Grab the menu to move it on your arm, and push the stick sideways
+while holding it to resize it. The sliders button moves it to the other wrist or
+keeps it always visible, and the speaker button stops the buzz for new messages.
+
+Messages come from Windows' own notifications, so Discord's desktop
+notifications must be on. The app does not touch Discord or your account, and
+never saves messages. If Windows blocks access, the menu says so and takes you
+to the right settings page.
+
 Buttons can be changed in SteamVR's controller settings. Settings are kept in
 `settings.json` next to the app, and problems are noted in `log.txt`. To remove
 the app, quit it and delete the folder.
