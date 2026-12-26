@@ -1,6 +1,8 @@
 //! The wrist menu: time, batteries, Discord messages and the big switches.
 //! It shows when the wearer turns the wrist to look at it.
 
+use crate::chatbox::Caption;
+use crate::media::SharedDeck;
 use crate::messages::{age, SharedInbox};
 use crate::place::{Anchor, Placement};
 use crate::space::Pose;
@@ -53,6 +55,8 @@ struct Settings {
     hours24: Option<bool>,
     /// No buzz for new messages. They are still listed.
     muted: bool,
+    /// Shows the song in VRChat's chatbox.
+    share_song: bool,
     width: f32,
     /// Where it sits, seen from the controller.
     offset: Pose,
@@ -60,7 +64,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { hand: 0, always: false, hours24: None, muted: false, width: 0.24, offset: on_wrist(0) }
+        Settings { hand: 0, always: false, hours24: None, muted: false, share_song: false, width: 0.24, offset: on_wrist(0) }
     }
 }
 
@@ -91,6 +95,8 @@ pub struct Wrist {
     place: Placement,
     inbox: SharedInbox,
     clock: fn() -> Clock,
+    deck: SharedDeck,
+    caption: Caption,
     page: Page,
     scroll: f32,
     heard: u64,
@@ -124,6 +130,9 @@ impl Wrist {
             muted: s.muted,
             side: Side::Messages { rows: Vec::new(), above: false, below: false },
             status: Status::default(),
+            song: None,
+            share: s.share_song,
+            unheard: false,
             accent: [255; 3],
             hover: [None; 2],
             pressed: [None; 2],
@@ -133,6 +142,8 @@ impl Wrist {
             settings: s,
             inbox,
             clock,
+            deck: SharedDeck::default(),
+            caption: Caption::default(),
             page: Page::Messages,
             scroll: 0.0,
             heard: 0,
@@ -145,6 +156,23 @@ impl Wrist {
             pressed: [None; 2],
             view,
             drawn: None,
+        }
+    }
+
+    /// Adds media controls. The keyboard passes the caption on to VRChat.
+    pub fn playing(mut self, deck: SharedDeck, caption: Caption) -> Wrist {
+        self.deck = deck;
+        self.caption = caption;
+        self
+    }
+
+    fn update_song(&mut self) {
+        self.view.song = self.deck.song();
+        self.view.share = self.settings.share_song;
+        let line = self.view.song.as_ref().filter(|s| s.playing && self.settings.share_song).map(|s| s.line());
+        if let Ok(mut c) = self.caption.lock() {
+            self.view.unheard = c.heard == Some(false);
+            c.text = line;
         }
     }
 
@@ -190,6 +218,7 @@ impl Wrist {
         self.view.muted = self.settings.muted;
         self.view.status = world.status;
         self.view.accent = world.accent;
+        self.update_song();
         let Ok(inbox) = self.inbox.lock() else { return };
         self.view.access = inbox.access;
         let now = SystemTime::now();
@@ -231,6 +260,7 @@ impl Wrist {
             Act::Keyboard => return out.push(Command::ToggleKeyboard),
             Act::LockAll => return out.push(Command::ToggleLockAll),
             Act::HideAll => return out.push(Command::ToggleHideAll),
+            Act::Media(p) => return self.deck.press(p),
             Act::Close => return self.page = Page::Messages,
             Act::Settings => {
                 self.page = if self.page == Page::Settings { Page::Messages } else { Page::Settings };
@@ -254,6 +284,7 @@ impl Wrist {
                 self.settings.hours24 = Some(!shown);
             }
             Act::Mute => self.settings.muted = !self.settings.muted,
+            Act::Share => self.settings.share_song = !self.settings.share_song,
             Act::Hand(h) => self.wear(h),
             Act::Always(on) => self.settings.always = on,
             Act::Reset => {
@@ -416,6 +447,7 @@ impl Widget for Wrist {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::{Press, Song, COVER};
     use crate::messages::Message;
     use crate::widget::Device;
     use std::time::Duration;
@@ -612,10 +644,39 @@ mod tests {
     }
 
     #[test]
+    fn the_strip_controls_the_player_and_shares_the_song() {
+        let mut r = Rig::new(serde_json::Value::Null);
+        let (deck, caption) = (SharedDeck::default(), Caption::default());
+        r.wrist = Wrist::new(&serde_json::Value::Null, SharedInbox::default(), evening).playing(deck.clone(), caption.clone());
+        r.run(0.5);
+        let low = (300.0, ui::PIXELS.1 as f32 - 60.0);
+        assert!(!r.wrist.is_handle(low.0, low.1), "nothing plays, so nothing hangs there");
+        let mut song = Song { title: "Night Drive".into(), artist: "The Testers".into(), playing: true, can_skip: true, ..Default::default() };
+        deck.set_song(Some(song.clone()));
+        r.run(0.1);
+        assert!(r.wrist.is_handle(low.0, low.1));
+        r.press(Act::Media(Press::Next));
+        r.press(Act::Media(Press::Toggle));
+        assert_eq!(deck.presses(Duration::ZERO), [Press::Next, Press::Toggle]);
+        let said = || caption.lock().unwrap().text.clone();
+        assert_eq!(said(), None, "off until asked for");
+        r.press(Act::Share);
+        assert_eq!(said().as_deref(), Some("♪ Night Drive · The Testers"));
+        assert_eq!(r.out.last(), Some(&Command::Save));
+        // Also while nobody looks at the wrist.
+        r.devices.clear();
+        r.run(1.0);
+        song.playing = false;
+        deck.set_song(Some(song));
+        r.run(0.1);
+        assert_eq!(said(), None, "a paused song is not shown");
+    }
+
+    #[test]
     fn a_press_that_slides_off_does_nothing() {
         let mut r = Rig::new(serde_json::Value::Null);
         r.run(0.5);
-        let down = Pointer::Down(100.0, ui::PIXELS.1 as f32 - 90.0);
+        let down = Pointer::Down(100.0, 650.0);
         r.with(|w, world| w.pointer(1, down, world));
         assert_eq!(r.wrist.pressed[1], Some(Act::AddScreen));
         r.with(|w, world| w.pointer(1, Pointer::Up(-50.0, 0.0), world));
@@ -702,6 +763,23 @@ mod tests {
         ]);
         r.with(|w, world| w.pointer(1, Pointer::Hover(1000.0, 260.0), world));
         shot(&mut r, "messages");
+        let cover = (0..COVER * COVER).flat_map(|i| [(i / COVER * 2 + 40) as u8, 60, (i % COVER * 2 + 50) as u8, 255]).collect();
+        let song = Song {
+            title: "Night Drive".into(),
+            artist: "The Testers".into(),
+            playing: true,
+            can_skip: true,
+            can_go_back: true,
+            cover: Some(std::sync::Arc::new(cover)),
+        };
+        r.wrist.deck.set_song(Some(song.clone()));
+        shot(&mut r, "song");
+        r.run(0.1);
+        r.press(Act::Share);
+        r.wrist.caption.lock().unwrap().heard = Some(false);
+        r.wrist.deck.set_song(Some(Song { title: "A rather long video title that somebody uploaded with many words".into(), playing: false, can_go_back: false, cover: None, ..song }));
+        shot(&mut r, "song-shared");
+        r.wrist.deck.set_song(None);
         r.press(Act::Open(1));
         shot(&mut r, "message");
         r.press(Act::Close);

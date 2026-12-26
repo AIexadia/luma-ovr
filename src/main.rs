@@ -18,6 +18,8 @@ mod notify;
 #[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code)]
 mod openvr_sys;
 #[cfg(windows)]
+mod player;
+#[cfg(windows)]
 mod vr;
 #[cfg(windows)]
 mod window;

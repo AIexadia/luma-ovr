@@ -2,12 +2,31 @@
 
 use crate::osc::Arg;
 use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
 /// The most VRChat shows, in characters.
 pub const LIMIT: usize = 144;
 /// Seconds between messages. VRChat mutes people for half a minute when they
 /// come faster than it likes; people report trouble below about 1.5.
 const GAP: f32 = 1.6;
+/// Seconds after which a song is shown again. VRChat hides messages after a
+/// time each person chooses, normally 30 seconds.
+const AGAIN: f32 = 20.0;
+/// Seconds a finished message stays before a song may replace it.
+const READ: f32 = 12.0;
+/// Seconds without a key after which a half typed line no longer keeps songs away.
+const ABANDONED: f32 = 30.0;
+
+/// The song to show while nobody types, from the wrist menu to the keyboard,
+/// which does all the talking to VRChat.
+#[derive(Debug, Default)]
+pub struct Note {
+    pub text: Option<String>,
+    /// Whether VRChat listens, as far as the keyboard knows.
+    pub heard: Option<bool>,
+}
+
+pub type Caption = Arc<Mutex<Note>>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
@@ -44,11 +63,19 @@ pub struct Chatbox {
     shown: String,
     typing: bool,
     told_typing: bool,
+    song: Option<String>,
+    /// The song friends see now, unless something typed replaced it.
+    sung: Option<String>,
+    /// Seconds until the song goes out again.
+    again: f32,
+    /// Seconds before a song may replace what was typed.
+    hold: f32,
 }
 
 impl Chatbox {
     pub fn edit(&mut self, text: String) {
         self.typing = !text.is_empty();
+        self.hold = if self.typing { ABANDONED } else { 0.0 };
         self.live = Some(text);
     }
 
@@ -76,10 +103,22 @@ impl Chatbox {
         }
     }
 
+    /// What to show while nobody types. Typing always goes first.
+    pub fn song(&mut self, song: Option<String>) {
+        self.song = song;
+    }
+
+    /// VRChat has only just started listening: show the song again.
+    pub fn repeat_song(&mut self) {
+        self.again = 0.0;
+    }
+
     /// Call once a frame. Returns what to send now.
     pub fn tick(&mut self, dt: f32) -> Vec<Message> {
         let mut out = Vec::new();
         self.wait = (self.wait - dt).max(0.0);
+        self.again -= dt;
+        self.hold -= dt;
         if self.typing != self.told_typing {
             self.told_typing = self.typing;
             out.push(Message::Typing(self.typing));
@@ -90,11 +129,24 @@ impl Chatbox {
         if let Some(text) = self.finished.pop_front() {
             // Leave time to read it before the next line replaces it.
             self.wait = (GAP + text.chars().count() as f32 * 0.04).min(5.0);
+            self.sung = None;
+            self.hold = READ;
             out.push(Message::Input { text, sound: true });
         } else if let Some(text) = self.live.take().filter(|t| *t != self.shown) {
             self.wait = GAP;
             self.shown.clone_from(&text);
+            self.sung = None;
             out.push(Message::Input { text, sound: false });
+        } else if self.hold <= 0.0 {
+            let due = self.song.is_some() && self.again <= 0.0;
+            if due || self.song != self.sung {
+                self.wait = GAP;
+                self.again = AGAIN;
+                self.sung.clone_from(&self.song);
+                self.shown.clear();
+                // Without a song, this takes the last one away.
+                out.push(Message::Input { text: self.song.clone().unwrap_or_default(), sound: false });
+            }
         }
         out
     }
@@ -148,6 +200,61 @@ mod tests {
         assert_eq!(next, [Message::Typing(true), Message::Input { text: "hi all".into(), sound: true }]);
         assert!(run(&mut c, 1.6).is_empty());
         assert_eq!(run(&mut c, 0.5), [live("n")]);
+    }
+
+    #[test]
+    fn a_song_shows_only_while_nobody_types() {
+        let mut c = Chatbox::default();
+        c.song(Some("one".into()));
+        assert_eq!(run(&mut c, 19.0), [live("one")]);
+        assert_eq!(run(&mut c, 2.0), [live("one")], "shown again before it fades");
+        c.edit("hi".into());
+        c.song(Some("two".into()));
+        assert_eq!(run(&mut c, 25.0), [Message::Typing(true), live("hi")]);
+        c.finish("hi".into());
+        assert_eq!(run(&mut c, 3.0), [Message::Typing(false), Message::Input { text: "hi".into(), sound: true }]);
+        assert!(run(&mut c, 8.0).is_empty(), "time to read it");
+        assert_eq!(run(&mut c, 3.0), [live("two")]);
+        c.song(None);
+        assert_eq!(run(&mut c, 30.0), [live("")]);
+    }
+
+    #[test]
+    fn skipping_through_songs_does_not_flood_or_hold_up_typing() {
+        let mut c = Chatbox::default();
+        let mut sent = 0;
+        for i in 0..100 {
+            c.song(Some(format!("song {i}")));
+            sent += c.tick(DT).len();
+        }
+        assert!((6..=7).contains(&sent), "{sent}");
+        c.edit("wait".into());
+        assert_eq!(run(&mut c, 1.7), [Message::Typing(true), live("wait")]);
+        // Rubbing it out brings the song back.
+        c.edit(String::new());
+        assert_eq!(run(&mut c, 3.6), [Message::Typing(false), live(""), live("song 99")]);
+    }
+
+    #[test]
+    fn an_abandoned_line_lets_the_song_back_and_can_be_picked_up() {
+        let mut c = Chatbox::default();
+        c.song(Some("one".into()));
+        c.edit("so".into());
+        assert_eq!(run(&mut c, 29.0), [Message::Typing(true), live("so")]);
+        assert_eq!(run(&mut c, 2.0), [live("one")]);
+        c.edit("so".into());
+        assert_eq!(run(&mut c, 2.0), [live("so")]);
+    }
+
+    #[test]
+    fn stopping_a_song_leaves_a_typed_message_alone() {
+        let mut c = Chatbox::default();
+        c.song(Some("one".into()));
+        run(&mut c, 2.0);
+        c.finish("hello".into());
+        run(&mut c, 1.0);
+        c.song(None);
+        assert!(run(&mut c, 30.0).is_empty());
     }
 
     #[test]

@@ -57,6 +57,12 @@ and 24 hours. Grab the menu to move it on your arm, and push the stick sideways
 while holding it to resize it. The sliders button moves it to the other wrist or
 keeps it always visible, and the speaker button stops the buzz for new messages.
 
+While music or a video plays, a strip under the menu shows it, with buttons to
+pause and skip. It works with every program that Windows' own media keys
+control, such as Spotify and browsers. The speech bubble shows the song in
+VRChat's chatbox while it plays; anything you type there goes first. VRChat
+needs OSC switched on for that.
+
 Messages come from Windows' own notifications, so Discord's desktop
 notifications must be on. The app does not touch Discord or your account, and
 never saves messages. If Windows blocks access, the menu says so and takes you

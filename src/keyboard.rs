@@ -1,7 +1,7 @@
 //! The keyboard: types into Windows or into VRChat's chatbox, stands where it
 //! is put, and can hold on to a hand or tracker.
 
-use crate::chatbox::{Chatbox, LIMIT};
+use crate::chatbox::{Caption, Chatbox, LIMIT};
 use crate::keys::{self, KeyDef, Line, Stroke, Typing};
 use crate::osc::{Link, VRCHAT};
 use crate::place::{Anchor, Leash, Placement};
@@ -93,6 +93,7 @@ pub struct Keyboard {
     pressed: [Option<Spot>; 2],
     chat: bool,
     chatbox: Chatbox,
+    caption: Caption,
     link: Link,
     /// Seconds until VRChat is looked for again.
     knock: f32,
@@ -144,6 +145,7 @@ impl Keyboard {
             pressed: [None; 2],
             chat: false,
             chatbox: Chatbox::default(),
+            caption: Caption::default(),
             link: Link::new(&saved.osc),
             knock: 0.0,
             accent: [0xff, 0x6a, 0x45],
@@ -291,6 +293,12 @@ impl Keyboard {
         }
     }
 
+    /// Also shows this in VRChat's chatbox while nobody types, open or not.
+    pub fn captioned(mut self, caption: Caption) -> Keyboard {
+        self.caption = caption;
+        self
+    }
+
     fn set_chat(&mut self, on: bool) {
         self.chat = on;
         self.line.clear();
@@ -372,14 +380,22 @@ impl Keyboard {
     fn talk(&mut self, dt: f32) {
         let before = self.link.heard();
         self.link.tick(dt);
-        if self.chat && before == Some(false) && self.link.heard() == Some(true) {
-            self.chatbox.resend(self.line.text());
+        let song = self.caption.lock().ok().and_then(|c| c.text.clone());
+        if before == Some(false) && self.link.heard() == Some(true) {
+            if self.chat {
+                self.chatbox.resend(self.line.text());
+            }
+            self.chatbox.repeat_song();
         }
         self.knock -= dt;
-        if self.chat && self.link.heard() != Some(true) && self.knock <= 0.0 {
+        if (self.chat || song.is_some()) && self.link.heard() != Some(true) && self.knock <= 0.0 {
             // Harmless, and shows whether VRChat is there.
             self.knock = 2.0;
             self.link.send("/chatbox/typing", &[crate::osc::Arg::Flag(false)]);
+        }
+        self.chatbox.song(song);
+        if let Ok(mut c) = self.caption.lock() {
+            c.heard = self.link.heard();
         }
         for m in self.chatbox.tick(dt) {
             self.link.send(m.address(), &m.args());
@@ -741,6 +757,27 @@ mod tests {
             assert!((MIN_WIDTH..=MAX_WIDTH).contains(&k.width()));
             assert!(k.placement.leash.metres >= SLACK.0);
         }
+    }
+
+    #[test]
+    fn a_song_reaches_vrchat_while_the_keyboard_is_closed() {
+        let vrchat = UdpSocket::bind("127.0.0.1:0").unwrap();
+        vrchat.set_nonblocking(true).unwrap();
+        let mut r = Rig::new(serde_json::Value::Null);
+        let caption = Caption::default();
+        let saved = serde_json::json!({ "osc": vrchat.local_addr().unwrap().to_string() });
+        r.k = Keyboard::new(&saved).captioned(caption.clone());
+        let mut b = [0; 1024];
+        r.run(100);
+        assert!(vrchat.recv(&mut b).is_err(), "nothing goes out unasked");
+        caption.lock().unwrap().text = Some("one".into());
+        r.run(100);
+        let mut songs = 0;
+        while let Ok(n) = vrchat.recv(&mut b) {
+            songs += (&b[..n] == b"/chatbox/input\0\0,sTF\0\0\0\0one\0") as i32;
+        }
+        assert_eq!(songs, 1);
+        assert_eq!(caption.lock().unwrap().heard, Some(true));
     }
 
     #[test]

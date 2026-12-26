@@ -7,6 +7,7 @@ pub mod cursor;
 pub mod keyboard;
 pub mod keys;
 pub mod osc;
+pub mod media;
 pub mod messages;
 pub mod photo;
 pub mod place;

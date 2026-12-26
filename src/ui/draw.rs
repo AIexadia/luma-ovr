@@ -253,6 +253,18 @@ impl Canvas {
         self.knob(if on { x + 74.0 } else { x + 30.0 }, y + 30.0, 23.0);
     }
 
+    /// A square picture with round corners, scaled to `r`. Solid RGBA.
+    pub fn cover(&mut self, r: Rect, radius: f32, side: u32, px: &[u8]) {
+        let Some(size) = IntSize::from_wh(side, side) else { return };
+        let Some(map) = Pixmap::from_vec(px.to_vec(), size) else { return };
+        let Some(path) = round_rect(r, radius) else { return };
+        let fit = Transform::from_translate(r.x, r.y).pre_scale(r.w / side as f32, r.h / side as f32);
+        let shader = Pattern::new(map.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1.0, fit);
+        let paint = Paint { shader, anti_alias: true, ..Paint::default() };
+        self.map.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        self.edge(r, radius, 1.5, vertical(r, &[(0.0, [255, 255, 255, 90]), (1.0, [255, 255, 255, 30])]));
+    }
+
     pub fn flat(&mut self, r: Rect, radius: f32, c: Rgba) {
         self.fill(r, radius, Shader::SolidColor(color(c)));
     }

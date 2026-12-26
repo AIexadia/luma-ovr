@@ -1,6 +1,7 @@
 //! Draws the wrist menu. Sizes are those of the approved design, times `S`.
 
 use super::draw::*;
+use crate::media::{Press, Song, COVER};
 use crate::messages::Access;
 use crate::widget::Status;
 use tiny_skia::Pixmap;
@@ -11,6 +12,8 @@ const S: f32 = 1.5;
 const EDGE: f32 = 14.0;
 const PAD: f32 = 32.0;
 const SIZE: (f32, f32) = (880.0, 493.0);
+/// The strip that hangs under the menu while something plays.
+const STRIP: Rect = Rect::new(0.0, SIZE.1 + 14.0, SIZE.0, 84.0);
 const LEFT: f32 = 372.0;
 const RIGHT_X: f32 = PAD + LEFT + 32.0;
 const RIGHT_W: f32 = SIZE.0 - PAD - RIGHT_X;
@@ -29,9 +32,15 @@ const FACES: [Rgba; 5] =
 const SOUND: &str = "M6 9h3l5-4v14l-5-4H6zM18 9a4.5 4.5 0 0 1 0 6";
 const MUTED: &str = "M6 9h3l5-4v14l-5-4H6zM18 9l4 6M22 9l-4 6";
 const KEYBOARD: &str = "M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M8 14h8";
+const BACK: &str = "M18 6v12L9 12zM6 6v12";
+const SKIP: &str = "M6 6v12l9-6zM18 6v12";
+const PLAY: &str = "M8 5v14l11-7z";
+const PAUSE: &str = "M8.5 5v14M15.5 5v14";
+const NOTE: &str = "M9 18V5l10-2v13M9 18a2.7 2.7 0 1 1-5.4 0a2.7 2.7 0 1 1 5.4 0M19 16a2.7 2.7 0 1 1-5.4 0a2.7 2.7 0 1 1 5.4 0";
+const BUBBLE: &str = "M4 5h16v11h-9l-4 4v-4H4zM8 9h8M8 12h5";
 const BOLT: &str = "M13 3L6 13h5l-1 8l7-10h-5z";
 
-pub const PIXELS: (u32, u32) = (((SIZE.0 + 2.0 * EDGE) * S) as u32, ((SIZE.1 + 2.0 * EDGE) * S) as u32);
+pub const PIXELS: (u32, u32) = (((SIZE.0 + 2.0 * EDGE) * S) as u32, ((STRIP.y + STRIP.h + 2.0 * EDGE) * S) as u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
@@ -47,6 +56,9 @@ pub enum Act {
     Hand(usize),
     Always(bool),
     Reset,
+    Media(Press),
+    /// Shows the song in VRChat's chatbox.
+    Share,
     AddScreen,
     Keyboard,
     LockAll,
@@ -86,6 +98,11 @@ pub struct View {
     pub muted: bool,
     pub side: Side,
     pub status: Status,
+    pub song: Option<Song>,
+    /// The song goes to VRChat's chatbox.
+    pub share: bool,
+    /// VRChat was asked and is not listening.
+    pub unheard: bool,
     pub accent: [u8; 3],
     pub hover: [Option<Act>; 2],
     pub pressed: [Option<Act>; 2],
@@ -123,6 +140,18 @@ fn targets(v: &View) -> Vec<(Act, Rect)> {
             t.push((Act::Reset, row(2)));
         }
     }
+    if let Some(s) = &v.song {
+        let y = STRIP.y + 14.0;
+        let button = |right: f32| Rect::new(STRIP.w - right, y, 56.0, 56.0);
+        if s.can_go_back {
+            t.push((Act::Media(Press::Previous), button(276.0)));
+        }
+        t.push((Act::Media(Press::Toggle), button(212.0)));
+        if s.can_skip {
+            t.push((Act::Media(Press::Next), button(148.0)));
+        }
+        t.push((Act::Share, button(76.0)));
+    }
     let w = (SIZE.0 - 2.0 * PAD - 3.0 * 14.0) / 4.0;
     let keys = [Act::AddScreen, Act::Keyboard, Act::LockAll, Act::HideAll];
     t.extend(keys.iter().enumerate().map(|(i, a)| (*a, Rect::new(PAD + i as f32 * (w + 14.0), SIZE.1 - PAD - 84.0, w, 84.0))));
@@ -136,7 +165,8 @@ pub fn hit(v: &View, x: f32, y: f32) -> Option<Act> {
 
 /// The panel's own frame, which carries it when dragged.
 pub fn is_frame(v: &View, x: f32, y: f32) -> bool {
-    px(Rect::new(0.0, 0.0, SIZE.0, SIZE.1)).contains(x, y) && hit(v, x, y).is_none()
+    let on = px(Rect::new(0.0, 0.0, SIZE.0, SIZE.1)).contains(x, y) || v.song.is_some() && px(STRIP).contains(x, y);
+    on && hit(v, x, y).is_none()
 }
 
 /// Breaks text into lines, between words where it can.
@@ -361,6 +391,61 @@ impl Pen<'_> {
         }
     }
 
+    fn playing(&mut self) {
+        let v = self.v;
+        let Some(s) = &v.song else { return };
+        let r = px(STRIP);
+        self.c.shadow(r, 30.0 * S, 26.0, 6.0, 120);
+        self.c.glass(r, 30.0 * S);
+        let tile = Rect::new(STRIP.x + 14.0, STRIP.y + 14.0, 56.0, 56.0);
+        match &s.cover {
+            Some(c) => self.c.cover(px(tile), 16.0 * S, COVER, c),
+            None => {
+                self.c.well(px(tile), 16.0 * S);
+                let (x, y) = tile.center();
+                self.icon(NOTE, x, y, 26.0, SOFT);
+            }
+        }
+        let x = tile.x + tile.w + 18.0;
+        let room = STRIP.w - 292.0 - x;
+        let title = Canvas::fit(Face::Body(600.0), 20.0 * S, room * S, &s.title);
+        self.text(Face::Body(600.0), 20.0, x, STRIP.y + 30.0, INK, &title);
+        // Pointing at the bubble explains it, where the artist was.
+        let (line, ink) = match (self.hover(Act::Share), v.share) {
+            (true, true) if v.unheard => ("VRChat isn't listening. Turn on OSC in its menu.", LOW),
+            (true, true) => ("Showing the song in VRChat's chatbox", SOFT),
+            (true, false) => ("Show the song in VRChat's chatbox", SOFT),
+            _ => (s.artist.as_str(), SOFT),
+        };
+        let line = Canvas::fit(Face::Body(400.0), 17.0 * S, room * S, line);
+        self.text(Face::Body(400.0), 17.0, x, STRIP.y + 57.0, ink, &line);
+        for (a, r) in targets(v) {
+            let (icon, size) = match a {
+                Act::Media(Press::Previous) => (BACK, 24.0),
+                Act::Media(Press::Next) => (SKIP, 24.0),
+                Act::Media(Press::Toggle) => (if s.playing { PAUSE } else { PLAY }, 28.0),
+                Act::Share => (BUBBLE, 25.0),
+                _ => continue,
+            };
+            let key = self.key_look(a, a == Act::Share && v.share);
+            let ink = if let Key::On(c) = key { ink_on(c) } else { INK };
+            let at = self.c.key(px(r), 18.0 * S, key).center();
+            self.c.icon(icon, at, size * S, ink);
+        }
+    }
+
+    fn key_look(&self, a: Act, on: bool) -> Key {
+        if self.v.pressed.contains(&Some(a)) {
+            Key::Down
+        } else if on {
+            Key::On(self.v.accent)
+        } else if self.v.hover.contains(&Some(a)) {
+            Key::Hover
+        } else {
+            Key::Idle
+        }
+    }
+
     fn keys(&mut self) {
         let s = self.v.status;
         for (a, r) in targets(self.v) {
@@ -373,15 +458,7 @@ impl Pen<'_> {
                 Act::HideAll => (icon::HIDE, "Hide all", false),
                 _ => continue,
             };
-            let key = if self.v.pressed.contains(&Some(a)) {
-                Key::Down
-            } else if on {
-                Key::On(self.v.accent)
-            } else if self.v.hover.contains(&Some(a)) {
-                Key::Hover
-            } else {
-                Key::Idle
-            };
+            let key = self.key_look(a, on);
             let ink = if let Key::On(c) = key { ink_on(c) } else { INK };
             let (x, y) = self.c.key(px(r), 22.0 * S, key).center();
             self.c.icon(icon, (x, y - 14.0 * S), 26.0 * S, ink);
@@ -399,6 +476,7 @@ pub fn draw(v: &View) -> Pixmap {
     p.batteries();
     p.side();
     p.keys();
+    p.playing();
     p.c.finish()
 }
 
