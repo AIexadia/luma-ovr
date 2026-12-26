@@ -247,6 +247,8 @@ pub struct Stage {
     notice: Option<(String, f32)>,
     autostart: bool,
     head: Pose,
+    /// SteamVR's dashboard or the camera has the hands.
+    hands_taken: bool,
     dt: f32,
     devices: Vec<Device>,
     started: bool,
@@ -282,6 +284,7 @@ impl Stage {
             notice: None,
             autostart,
             head: Pose::IDENTITY,
+            hands_taken: false,
             dt: 0.0,
             devices: Vec::new(),
             started: false,
@@ -398,10 +401,11 @@ impl Stage {
         if !std::mem::replace(&mut self.started, true) {
             self.settle_in();
         }
+        self.hands_taken = frame.dashboard_open || frame.framing;
         self.tick_widgets(pc);
         self.handle_tab(&frame.tab, pc);
         // SteamVR's own pointer is in charge while its dashboard is open.
-        if frame.dashboard_open || frame.framing {
+        if self.hands_taken {
             self.stand_down(pc);
         } else {
             for (i, now) in frame.hands.into_iter().enumerate() {
@@ -488,6 +492,7 @@ impl Stage {
             devices: &self.devices,
             accent: self.config.accent,
             glide: self.config.glide,
+            hands_busy: self.hands_taken || !self.hands_free(),
             status: Status { paste: pc.paste_news(), ..status(&self.screens, self.hidden, &self.widgets) },
             out: &mut out,
         };
@@ -1035,6 +1040,13 @@ impl Stage {
                 self.put_away.clear();
             }
             Action::TakePicture => return pc.take_picture(),
+            Action::OpenGesture => {
+                let head = self.head;
+                if let Some(g) = self.widgets.iter_mut().find(|w| w.name() == "gesture") {
+                    if g.is_open() { g.close() } else { g.open(head) }
+                }
+                return;
+            }
             Action::SaveLayout => {
                 self.saving = !self.saving;
                 return;
@@ -1079,6 +1091,10 @@ impl Stage {
                 self.widgets[i].open(self.head);
             }
         }
+    }
+
+    fn gesture_open(&self) -> bool {
+        self.widgets.iter().any(|w| w.name() == "gesture" && w.is_open())
     }
 
     fn open_picker(&mut self, replacing: Option<u64>, at: Option<Pose>, pc: &mut dyn Desktop) {
@@ -1208,6 +1224,7 @@ impl Stage {
             Some((n, _)) => Some(n.clone()),
             None if self.saving => None,
             None if self.picker.open => Some("Close this menu to choose what to show".into()),
+            None if self.gesture_open() => Some("Close this menu to set up your wrist tap".into()),
             None if missing > 0 && !self.hidden => {
                 Some(format!("{missing} of {} screens will show once the window is open again", self.screens.len()))
             }
@@ -1232,6 +1249,7 @@ impl Stage {
             page: self.page,
             replacing: self.replacing.is_some(),
             status: status(&self.screens, self.hidden, &self.widgets),
+            gesture_open: self.gesture_open(),
             layouts: std::array::from_fn(|i| self.config.layouts[i].is_some()),
             saving: self.saving,
             autostart: self.autostart,

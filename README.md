@@ -51,6 +51,19 @@ Two more settings live in `settings.json`: `grip_force` (how hard to squeeze, 0
 to 1) and `glide` (how softly a carried screen follows, in seconds). Edit that
 file while the app is closed.
 
+### Wrist tap
+
+Tap twice behind your wrist with the other controller to hide your screens and
+keyboard, and again to bring them back. The wrist menu stays. It only knows your
+own tap: press **Wrist tap** in the dashboard tab, close the dashboard, press
+**Record your tap** and do it five times, with a short pause after each. From
+then on a tap has to land in the same place, turned the same way, at about the
+same speed and rhythm, and stop as suddenly. Controllers cannot feel how hard
+you tap, so speed stands in for that.
+
+While that menu is open nothing hides, and it says what was different when a try
+does not match. **Loose**, **Close** and **Exact** set how strict it is.
+
 ### Wrist menu
 
 Turn your left wrist towards your face, as if to check a watch. The menu shows

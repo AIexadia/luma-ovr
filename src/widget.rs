@@ -42,6 +42,9 @@ pub struct World<'a> {
     pub accent: [u8; 3],
     /// How far carried panels trail behind the hand; pass to `Placement::update`.
     pub glide: f32,
+    /// A hand holds or presses something, or both hands belong to SteamVR's
+    /// dashboard or the camera.
+    pub hands_busy: bool,
     pub status: Status,
     /// Push here to have the app do something.
     pub out: &'a mut Vec<Command>,

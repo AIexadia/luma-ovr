@@ -2,6 +2,7 @@
 
 mod dashboard;
 mod draw;
+pub mod gesture;
 pub mod keyboard;
 mod picker;
 pub mod photo;
@@ -50,6 +51,7 @@ pub enum Action {
     AddScreen,
     ToggleKeyboard,
     TakePicture,
+    OpenGesture,
     Layout(usize),
     SaveLayout,
     ToggleAutostart,
@@ -107,6 +109,7 @@ pub struct View {
     /// The picker changes a screen instead of adding one.
     pub replacing: bool,
     pub status: Status,
+    pub gesture_open: bool,
     /// Which layouts have something saved.
     pub layouts: [bool; LAYOUTS],
     /// The next layout pressed is saved over.

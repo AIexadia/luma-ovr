@@ -8,6 +8,7 @@ use vr_overlay::place::{Anchor, Placement};
 use vr_overlay::space::Pose;
 use vr_overlay::stage::*;
 use vr_overlay::ui::{Action, Dashboard, Panel, Picker, Settings, Stays, Toolbar, View};
+use vr_overlay::gesture::Gesture;
 use vr_overlay::keyboard::Keyboard as RealKeyboard;
 use vr_overlay::space::{hit_curved, Ray};
 use vr_overlay::widget::*;
@@ -147,11 +148,11 @@ impl Sim {
         Sim { events, ..Sim::wearing(config, vec![Box::new(keyboard)]) }
     }
 
-    /// With the real keyboard and wrist menu.
+    /// With the real keyboard, wrist menu and wrist tap.
     fn complete(config: Config) -> Sim {
         let clock = || Clock { hour: 21, minute: 41, hours24: true, month: 12, day: 26, weekday: 6 };
         let wrist = Wrist::new(&Default::default(), Default::default(), clock);
-        Sim::wearing(config, vec![Box::new(RealKeyboard::new(&Default::default())), Box::new(wrist)])
+        Sim::wearing(config, vec![Box::new(RealKeyboard::new(&Default::default())), Box::new(wrist), Box::new(Gesture::new(&Default::default()))])
     }
 
     fn wearing(config: Config, widgets: Vec<Box<dyn Widget>>) -> Sim {
@@ -735,6 +736,55 @@ fn a_screen_in_use_never_hides() {
     assert!(s.layer(SCREEN).is_none());
     s.dashboard(Action::BringHere);
     assert!(s.layer(SCREEN).is_some());
+}
+
+impl Sim {
+    /// The right controller taps twice behind the left wrist, and leaves.
+    fn tap_wrist(&mut self) {
+        let left = Vec3::new(-0.1, 1.2, -0.35);
+        let ease = |x: f32| x * x * (3.0 - 2.0 * x);
+        // Frames, and the height over the wrist at the end of them.
+        for (frames, from, to) in [(40, 0.3, 0.07), (9, 0.07, 0.0), (3, 0.0, 0.0), (12, 0.0, 0.07), (9, 0.07, 0.0), (3, 0.0, 0.0), (30, 0.0, 0.3), (60, 0.3, 0.3)] {
+            for f in 1..=frames {
+                let x = f as f32 / frames as f32;
+                let part = if to == 0.0 { x.powf(1.7) } else { ease(x) };
+                self.devices = vec![device("left", left), device("right", left + Vec3::new(0.01, 0.07 + from + (to - from) * part, 0.14))];
+                self.run(1);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_recorded_wrist_tap_hides_everything_and_brings_it_back() {
+    const TAP: Layer = Layer::Widget(2);
+    let mut s = Sim::complete(Config::default());
+    s.dashboard(Action::ToggleKeyboard);
+    s.tap_wrist();
+    assert!(s.layer(SCREEN).is_some(), "not before it is recorded");
+    s.dashboard(Action::OpenGesture);
+    s.aim_at(1, TAP, Vec2::new(0.5, 0.58), s.aspect(TAP));
+    s.click(1);
+    s.put_down();
+    (0..5).for_each(|_| s.tap_wrist());
+    let saved = &s.stage.config().widgets["gesture"];
+    assert_eq!(saved["takes"].as_array().map(Vec::len), Some(5));
+    s.tap_wrist();
+    assert!(s.layer(SCREEN).is_some(), "only a try while the menu is open");
+    // The cross at the top.
+    s.aim_at(1, TAP, Vec2::new(0.87, 0.077), s.aspect(TAP));
+    s.click(1);
+    s.put_down();
+    assert!(s.layer(TAP).is_none());
+    let was = (s.pose(SCREEN), s.pose(KEYS));
+    s.tap_wrist();
+    assert!(s.layer(SCREEN).is_none() && s.layer(KEYS).is_none());
+    s.framing = true;
+    s.tap_wrist();
+    assert!(s.layer(SCREEN).is_none(), "not while framing a picture");
+    s.framing = false;
+    s.tap_wrist();
+    assert_eq!((s.pose(SCREEN), s.pose(KEYS)), was);
 }
 
 /// Not a check: `cargo test --test headset -- --ignored` saves these to ./preview.

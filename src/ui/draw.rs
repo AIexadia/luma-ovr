@@ -63,6 +63,7 @@ pub mod icon {
     pub const SHOW: &str = "M2 12s4-6.5 10-6.5S22 12 22 12s-4 6.5-10 6.5S2 12 2 12zM12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5";
     pub const HERE: &str = "M3 5h18v11H3zM12 23v-5M9 20.5l3-3l3 3";
     pub const CAMERA: &str = "M3 8h4l2-3h6l2 3h4v11H3zM12 10a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7";
+    pub const TAP: &str = "M12 11.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5M7.5 18.5a6.4 6.4 0 1 1 9 0M4.6 21.4a10.5 10.5 0 1 1 14.8 0";
     pub const CHECK: &str = "M5 13l4.5 4.5L19 7";
     pub const QUIT: &str = "M12 3v8M7 6a8 8 0 1 0 10 0";
 }
@@ -283,6 +284,30 @@ impl Canvas {
         self.map.fill_path(&p, &paint(Shader::SolidColor(color(fill))), FillRule::Winding, Transform::identity(), None);
         let stroke = Stroke { width: 4.0, line_join: LineJoin::Round, ..Stroke::default() };
         self.map.stroke_path(&p, &paint(Shader::SolidColor(color(INK))), &stroke, Transform::identity(), None);
+    }
+
+    /// A line through the points with a glow below it, down to `floor`.
+    pub fn graph(&mut self, points: &[(f32, f32)], floor: f32, width: f32, accent: [u8; 3]) {
+        let (Some(first), Some(last)) = (points.first(), points.last()) else { return };
+        let [r, g, b] = accent;
+        let trail = |p: &mut PathBuilder| points.iter().for_each(|&(x, y)| p.line_to(x, y));
+        let mut under = PathBuilder::new();
+        under.move_to(first.0, floor);
+        trail(&mut under);
+        under.line_to(last.0, floor);
+        under.close();
+        if let Some(p) = under.finish() {
+            let top = points.iter().map(|p| p.1).fold(floor, f32::min);
+            let glow = vertical(Rect::new(0.0, top, 1.0, (floor - top).max(1.0)), &[(0.0, [r, g, b, 110]), (1.0, [r, g, b, 0])]);
+            self.map.fill_path(&p, &paint(glow), FillRule::Winding, Transform::identity(), None);
+        }
+        let mut line = PathBuilder::new();
+        line.move_to(first.0, first.1);
+        trail(&mut line);
+        if let Some(p) = line.finish() {
+            let stroke = Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
+            self.map.stroke_path(&p, &paint(Shader::SolidColor(color([r, g, b, 255]))), &stroke, Transform::identity(), None);
+        }
     }
 
     /// Draws a 24 by 24 line icon centred on a point.

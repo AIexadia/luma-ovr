@@ -72,6 +72,7 @@ fn main() {
     }
     ui::beam().save_png("preview/beam.png").unwrap();
     keyboard();
+    gesture();
 }
 
 fn keyboard() {
@@ -107,4 +108,21 @@ fn keyboard() {
     typing.clear();
     typing.press(0, &keys[key(11.5, 4)]);
     scene("keyboard-fn", Mode::Locked, Some(144), "VRChat isn't listening. In its action menu, open Options, then OSC, and turn it on.", true, &typing);
+}
+
+fn gesture() {
+    use ui::gesture::{draw, trace, Act, Tone, View};
+    let bump = |i: usize, at: f32| (-((i as f32 - at) / 2.2).powi(2)).exp();
+    let speeds = (0..90).map(|i| 0.05 + 0.8 * bump(i, 22.0) + 1.1 * bump(i, 40.0) + 0.7 * bump(i, 44.5) + 1.05 * bump(i, 49.0) + 0.6 * bump(i, 56.0));
+    let speeds: Vec<f32> = speeds.collect();
+    let save = |name: &str, v: &View| trace(draw(v), v, speeds.iter().copied()).save_png(format!("preview/{name}.png")).unwrap();
+    let mut v = View { accent: ui::ACCENTS[0], note: ("You'll do it 5 times, so it knows your tap".into(), Tone::Plain), ..View::default() };
+    save("gesture", &v);
+    v.recording = Some(2);
+    v.note = ("Got it. 3 more, just the same.".into(), Tone::Good);
+    save("gesture-recording", &v);
+    v = View { accent: ui::ACCENTS[1], recorded: true, on: true, speeds: Some((0.8, 1.5)), hover: [Some(Act::Record), None], ..v };
+    v.recording = None;
+    v.note = ("The controllers were turned differently".into(), Tone::Bad);
+    save("gesture-tuning", &v);
 }

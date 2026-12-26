@@ -19,6 +19,7 @@ use vr_overlay::paste::News;
 use vr_overlay::pointer::to_absolute;
 use vr_overlay::stage::{Button, Desktop, Frame, Layer, Shown, Stage};
 use vr_overlay::ui::{self, Dashboard, Panel};
+use vr_overlay::gesture::Gesture;
 use vr_overlay::keyboard::Keyboard;
 use vr_overlay::messages::SharedInbox;
 use vr_overlay::wrist::Wrist;
@@ -321,6 +322,7 @@ impl App {
         let widgets: Vec<Box<dyn Widget>> = vec![
             Box::new(Keyboard::new(&saved(&config, "keyboard")).captioned(caption.clone())),
             Box::new(Wrist::new(&saved(&config, "wrist"), inbox, crate::notify::clock).playing(deck, caption)),
+            Box::new(Gesture::new(&saved(&config, "gesture"))),
         ];
         Ok(App {
             camera: Camera::new(&vr)?,

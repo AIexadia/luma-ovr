@@ -498,6 +498,7 @@ mod tests {
                 devices: &self.devices,
                 accent: [255, 106, 69],
                 glide: 0.16,
+                hands_busy: false,
                 status: Status::default(),
                 out: &mut self.out,
             };

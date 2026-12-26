@@ -4,6 +4,7 @@
 pub mod chatbox;
 pub mod config;
 pub mod cursor;
+pub mod gesture;
 pub mod keyboard;
 pub mod keys;
 pub mod osc;
@@ -16,6 +17,7 @@ pub mod pointer;
 pub mod snap;
 pub mod space;
 pub mod stage;
+pub mod tap;
 pub mod ui;
 pub mod widget;
 pub mod wrist;
