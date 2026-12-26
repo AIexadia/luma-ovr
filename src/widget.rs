@@ -1,0 +1,163 @@
+//! What a panel of the app's own (keyboard, wrist menu, toolbar) must provide.
+//! The app looks after overlays, textures, pointers and grabbing. Widgets know
+//! nothing about Windows or SteamVR, so they can be tested anywhere.
+
+use crate::place::Placement;
+use crate::space::Pose;
+use tiny_skia::Pixmap;
+
+/// A controller or tracker, on or recently on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Device {
+    /// "left", "right" or a tracker's serial number. Stable between runs.
+    pub id: String,
+    /// "Left hand", "Hip" and so on.
+    pub label: String,
+    /// Same coordinates as everything else. None while it is not tracked. For
+    /// a hand this is the controller itself, not the pointing ray.
+    pub pose: Option<Pose>,
+    /// 0 to 1, if the device tells.
+    pub battery: Option<f32>,
+    pub charging: bool,
+}
+
+/// What a widget sees each frame.
+pub struct World<'a> {
+    pub head: Pose,
+    /// Seconds since the last frame.
+    pub dt: f32,
+    pub devices: &'a [Device],
+    pub accent: [u8; 3],
+    /// How far carried panels trail behind the hand; pass to `Placement::update`.
+    pub glide: f32,
+    pub status: Status,
+    /// Push here to have the app do something.
+    pub out: &'a mut Vec<Command>,
+}
+
+impl World<'_> {
+    pub fn device(&self, id: &str) -> Option<&Device> {
+        self.devices.iter().find(|d| d.id == id)
+    }
+
+    pub fn find(&self) -> impl Fn(&str) -> Option<Pose> + '_ {
+        |id| self.device(id).and_then(|d| d.pose)
+    }
+}
+
+/// The state of the rest of the app, for buttons that show it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Status {
+    pub screens: usize,
+    pub all_locked: bool,
+    pub all_hidden: bool,
+    pub keyboard_open: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    /// Hand 0 is left, 1 is right. Strength 0 to 1.
+    Buzz { hand: usize, strength: f32 },
+    /// Opens the list of monitors and windows.
+    AddScreen,
+    ToggleKeyboard,
+    ToggleLockAll,
+    ToggleHideAll,
+    /// Types one character on the PC, with any modifiers held.
+    Char { c: char, mods: Mods },
+    /// Presses a key that is not a character.
+    Key { key: Key, mods: Mods },
+    /// The widget's settings changed; the app saves soon.
+    Save,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Enter,
+    Backspace,
+    Tab,
+    Escape,
+    Delete,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Left,
+    Right,
+    Up,
+    Down,
+    /// The Windows key on its own.
+    Win,
+    /// F1 to F12.
+    F(u8),
+}
+
+/// What a hand's pointer does on a widget. Positions are in pixels from the
+/// top left, and may lie outside the panel while the trigger is held.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pointer {
+    /// Over the panel, trigger up. Sent every frame.
+    Hover(f32, f32),
+    Down(f32, f32),
+    /// Trigger still down since `Down`. Sent every frame.
+    Held(f32, f32),
+    /// Trigger released. Not sent if the press was cancelled.
+    Up(f32, f32),
+    /// No longer pointing here, or the press was cancelled.
+    Leave,
+}
+
+pub trait Widget {
+    /// The picture's size in pixels. Must not change.
+    fn pixels(&self) -> (u32, u32);
+
+    /// Width in metres. The height follows from the picture.
+    fn width(&self) -> f32;
+
+    /// Where to draw it, or None to hide it.
+    fn pose(&self) -> Option<Pose>;
+
+    /// 0 to 1, for fading.
+    fn opacity(&self) -> f32 {
+        1.0
+    }
+
+    /// The hand it is attached to, which cannot sensibly point at it.
+    fn worn_on(&self) -> Option<usize> {
+        None
+    }
+
+    /// Return it to let people grab the panel with the grip and carry it.
+    fn placement(&mut self) -> Option<&mut Placement> {
+        None
+    }
+
+    /// While carried, sideways on the stick. Factor to multiply the width by.
+    fn resize(&mut self, _factor: f32) {}
+
+    /// True if a press here should carry the panel, as if by the grip.
+    fn is_handle(&self, _x: f32, _y: f32) -> bool {
+        false
+    }
+
+    /// Called once a frame, before the pointer events, shown or not.
+    fn tick(&mut self, world: &mut World);
+
+    fn pointer(&mut self, hand: usize, event: Pointer, world: &mut World);
+
+    /// A new picture, if it would differ from the last one returned.
+    fn redraw(&mut self) -> Option<Pixmap>;
+
+    /// The widget's own settings, kept in settings.json under its name.
+    fn save(&self) -> serde_json::Value {
+        serde_json::Value::Null
+    }
+}

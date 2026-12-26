@@ -1,4 +1,4 @@
-use ab_glyph::{Font, FontRef, PxScale, ScaleFont, VariableFont};
+use ab_glyph::{Font, FontRef, FontVec, PxScale, ScaleFont, VariableFont};
 use std::sync::OnceLock;
 use tiny_skia::*;
 
@@ -118,6 +118,24 @@ fn font(face: Face) -> FontRef<'static> {
 impl Canvas {
     pub fn new(w: u32, h: u32) -> Canvas {
         Canvas { map: Pixmap::new(w, h).expect("panel sizes are fixed and non-zero") }
+    }
+
+    /// Goes on drawing over a finished picture. Keep a copy of the parts that
+    /// rarely change and start from that: drawing keys and shadows is slow.
+    pub fn over(map: Pixmap) -> Canvas {
+        Canvas { map }
+    }
+
+    /// Copies an area back from an earlier picture of the same size.
+    pub fn restore(&mut self, r: Rect, from: &Pixmap) {
+        assert_eq!((self.map.width(), self.map.height()), (from.width(), from.height()));
+        let (w, h) = (from.width() as usize, from.height() as usize);
+        let (x0, x1) = ((r.x.max(0.0) as usize).min(w), ((r.x + r.w).ceil().max(0.0) as usize).min(w));
+        let (y0, y1) = ((r.y.max(0.0) as usize).min(h), ((r.y + r.h).ceil().max(0.0) as usize).min(h));
+        for y in y0..y1 {
+            let row = (y * w + x0) * 4..(y * w + x1.max(x0)) * 4;
+            self.map.data_mut()[row.clone()].copy_from_slice(&from.data()[row]);
+        }
     }
 
     pub fn finish(self) -> Pixmap {
@@ -252,9 +270,13 @@ impl Canvas {
         let cap = f.as_scaled(PxScale::from(size)).ascent() * 0.72;
         let base = cy + cap / 2.0;
         let (w, h) = (self.map.width() as i32, self.map.height() as i32);
-        for (id, gx) in glyphs {
+        for (other, id, gx) in glyphs {
             let g = id.with_scale_and_position(size, ab_glyph::point(x + gx, base));
-            let Some(o) = f.outline_glyph(g) else { continue };
+            let outline = match other {
+                Some(o) => o.outline_glyph(g),
+                None => f.outline_glyph(g),
+            };
+            let Some(o) = outline else { continue };
             let b = o.px_bounds();
             let px = self.map.pixels_mut();
             o.draw(|dx, dy, cover| {
@@ -274,21 +296,62 @@ impl Canvas {
         x + width
     }
 
+    /// `text`, or as much of it as fits in `width` with an ellipsis.
+    pub fn fit(face: Face, size: f32, width: f32, text: &str) -> String {
+        let line = text.split(['\r', '\n']).find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+        let (glyphs, full) = layout(&font(face), size, line);
+        if full <= width {
+            return line.to_string();
+        }
+        let room = width - Self::text_width(face, size, "\u{2026}");
+        let keep = glyphs.iter().filter(|(_, _, x)| *x <= room).count().saturating_sub(1);
+        line.chars().take(keep).collect::<String>().trim_end().to_string() + "\u{2026}"
+    }
+
     pub fn text_centered(&mut self, face: Face, size: f32, (cx, cy): (f32, f32), c: Rgba, text: &str) {
         let w = Self::text_width(face, size, text);
         self.text(face, size, (cx - w / 2.0, cy), c, text);
     }
 }
 
-fn layout(f: &FontRef<'_>, size: f32, text: &str) -> (Vec<(ab_glyph::GlyphId, f32)>, f32) {
+/// Windows' own fonts, for letters the bundled ones lack: other alphabets in
+/// window titles and messages. Loaded the first time such a letter turns up.
+fn fallbacks() -> &'static [FontVec] {
+    static FONTS: OnceLock<Vec<FontVec>> = OnceLock::new();
+    FONTS.get_or_init(|| {
+        let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()) + "\\Fonts\\";
+        ["segoeui.ttf", "seguisym.ttf", "seguiemj.ttf", "YuGothM.ttc", "msyh.ttc", "malgun.ttf", "LeelawUI.ttf"]
+            .iter()
+            .filter_map(|f| FontVec::try_from_vec_and_index(std::fs::read(format!("{dir}{f}")).ok()?, 0).ok())
+            .collect()
+    })
+}
+
+/// A letter to draw: which font (None is the asked-for face), glyph, x.
+type Placed = (Option<&'static FontVec>, ab_glyph::GlyphId, f32);
+
+fn layout(f: &FontRef<'_>, size: f32, text: &str) -> (Vec<Placed>, f32) {
     let s = f.as_scaled(PxScale::from(size));
     let (mut x, mut prev, mut out) = (0.0, None, Vec::new());
     for ch in text.chars() {
+        // Joiners and emoji style marks have no picture of their own.
+        if ch.is_control() || matches!(ch, '\u{200b}'..='\u{200f}' | '\u{fe00}'..='\u{fe0f}') {
+            continue;
+        }
         let id = f.glyph_id(ch);
+        if id.0 == 0 {
+            if let Some(other) = fallbacks().iter().find(|o| o.glyph_id(ch).0 != 0) {
+                let id = other.glyph_id(ch);
+                out.push((Some(other), id, x));
+                x += other.as_scaled(PxScale::from(size)).h_advance(id);
+                prev = None;
+                continue;
+            }
+        }
         if let Some(p) = prev {
             x += s.kern(p, id);
         }
-        out.push((id, x));
+        out.push((None, id, x));
         x += s.h_advance(id);
         prev = Some(id);
     }
@@ -310,5 +373,32 @@ pub fn key_state(touch: super::Touch, action: super::Action, on: Option<[u8; 3]>
         Key::Hover
     } else {
         Key::Idle
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_text_is_cut_to_fit_and_short_text_is_not() {
+        let face = Face::Body(500.0);
+        assert_eq!(Canvas::fit(face, 30.0, 500.0, "  short\nsecond line"), "short");
+        let cut = Canvas::fit(face, 30.0, 200.0, "a rather long window title that goes on");
+        assert!(cut.ends_with('\u{2026}') && Canvas::text_width(face, 30.0, &cut) <= 200.0, "{cut}");
+        assert_eq!(Canvas::fit(face, 30.0, 200.0, ""), "");
+    }
+
+    #[test]
+    fn restore_puts_back_only_the_area() {
+        let blank = Canvas::new(20, 20).finish();
+        let mut c = Canvas::new(20, 20);
+        c.flat(Rect::new(0.0, 0.0, 20.0, 20.0), 0.0, INK);
+        c.restore(Rect::new(5.0, 5.0, 100.0, 5.0), &blank);
+        let p = c.finish();
+        assert_eq!(p.pixel(6, 6).unwrap().alpha(), 0);
+        assert_eq!(p.pixel(19, 9).unwrap().alpha(), 0);
+        assert_eq!(p.pixel(4, 6).unwrap().alpha(), 255);
+        assert_eq!(p.pixel(6, 10).unwrap().alpha(), 255);
     }
 }
