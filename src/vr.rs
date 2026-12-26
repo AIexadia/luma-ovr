@@ -220,6 +220,10 @@ impl Vr {
         Autostart { apps: self.apps }
     }
 
+    pub fn scene(&self) -> Scene {
+        Scene { apps: self.apps }
+    }
+
     /// True once SteamVR asks the app to close.
     pub fn should_quit(&self) -> bool {
         unsafe {
@@ -448,6 +452,18 @@ impl Overlay {
             }
         }
         out
+    }
+}
+
+/// The VR game that is running.
+#[derive(Clone, Copy)]
+pub struct Scene {
+    apps: &'static sys::VR_IVRApplications_FnTable,
+}
+
+impl Scene {
+    pub fn process_id(&self) -> Option<u32> {
+        Some(unsafe { call!(self.apps, GetCurrentSceneProcessId) }).filter(|id| *id != 0)
     }
 }
 

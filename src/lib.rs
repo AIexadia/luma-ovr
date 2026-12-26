@@ -9,6 +9,7 @@ pub mod keys;
 pub mod osc;
 pub mod media;
 pub mod messages;
+pub mod paste;
 pub mod photo;
 pub mod place;
 pub mod pointer;

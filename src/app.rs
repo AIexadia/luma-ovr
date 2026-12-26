@@ -2,6 +2,7 @@
 
 use crate::camera::Camera;
 use crate::capture::{monitors, Capture};
+use crate::game::PasteToGame;
 use crate::gfx::{Gfx, Target};
 use crate::vr::{Autostart, Input, Overlay, Vr};
 use crate::window::{self, WindowCapture};
@@ -12,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
 use vr_overlay::config::{Config, ScreenConfig, Source};
+use vr_overlay::paste::News;
 use vr_overlay::pointer::to_absolute;
 use vr_overlay::stage::{Button, Desktop, Frame, Layer, Shown, Stage};
 use vr_overlay::ui::{self, Dashboard, Panel};
@@ -82,6 +84,7 @@ struct Pc {
     manifest: PathBuf,
     autostart: Autostart,
     picture_wanted: bool,
+    paste: PasteToGame,
     pointed: Option<(u64, Vec2)>,
     sent: Option<(i32, i32)>,
     /// The first few clicks are noted, to check that aim and mouse agree.
@@ -250,6 +253,14 @@ impl Desktop for Pc {
         self.picture_wanted = true;
     }
 
+    fn paste_to_game(&mut self) {
+        self.paste.start();
+    }
+
+    fn paste_news(&self) -> News {
+        self.paste.news()
+    }
+
     fn start_with_steamvr(&mut self, on: bool) -> Result<(), String> {
         self.autostart.set(&self.manifest, on)
     }
@@ -318,6 +329,7 @@ impl App {
                 manifest,
                 autostart,
                 picture_wanted: false,
+                paste: PasteToGame::new(vr.scene()),
                 pointed: None,
                 sent: None,
                 clicks_logged: 0,
@@ -359,6 +371,7 @@ impl App {
         let dt = self.last_tick.elapsed().as_secs_f32().min(0.1);
         self.last_tick = Instant::now();
         self.pc.update(self.stage.screens());
+        self.pc.paste.tick(dt);
         if !self.pc.gfx.alive() {
             return Err("the graphics driver was reset".into());
         }
@@ -507,12 +520,11 @@ mod tests {
     use crate::vr::fake::{self, seen};
     use glam::{Quat, Vec3};
     use vr_overlay::space::Pose;
-    use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
     /// The whole app with real graphics and windows, and a pretend SteamVR.
     #[test]
     fn runs_from_start_to_finish() {
-        let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        crate::window::stay_ready();
         let folder = std::env::temp_dir().join(format!("vr-overlay-run-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let mut config = Config::default();

@@ -51,6 +51,11 @@ pub fn button(b: Button, down: bool) {
     send(0, 0, 0, flags);
 }
 
+/// Counts as input without doing anything.
+pub fn nudge() {
+    send(0, 0, 0, MOUSE_EVENT_FLAGS(0));
+}
+
 pub fn wheel(amount: i32) {
     send(0, 0, amount, MOUSEEVENTF_WHEEL);
 }

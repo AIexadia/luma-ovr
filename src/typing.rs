@@ -20,21 +20,18 @@ fn extended(vk: VIRTUAL_KEY) -> bool {
     matches!(vk, VK_DELETE | VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_LWIN)
 }
 
+/// One key going down, and coming up again.
+fn stroke(vk: VIRTUAL_KEY, hkl: HKL) -> [INPUT; 2] {
+    // Games read the scan code, other programs the virtual key.
+    let scan = unsafe { MapVirtualKeyExW(vk.0 as u32, MAPVK_VK_TO_VSC, Some(hkl)) } as u16;
+    let flags = if extended(vk) { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+    [input(vk, scan, flags), input(vk, scan, flags | KEYEVENTF_KEYUP)]
+}
+
 /// A key press with its modifiers, as one burst nothing can get in between.
 fn press(vk: VIRTUAL_KEY, mods: Mods) -> Vec<INPUT> {
     let hkl = layout();
-    let one = |vk: VIRTUAL_KEY, up: bool| {
-        // Games read the scan code, other programs the virtual key.
-        let scan = unsafe { MapVirtualKeyExW(vk.0 as u32, MAPVK_VK_TO_VSC, Some(hkl)) } as u16;
-        let mut flags = KEYBD_EVENT_FLAGS(0);
-        if up {
-            flags |= KEYEVENTF_KEYUP;
-        }
-        if extended(vk) {
-            flags |= KEYEVENTF_EXTENDEDKEY;
-        }
-        input(vk, scan, flags)
-    };
+    let one = |vk: VIRTUAL_KEY, up: bool| stroke(vk, hkl)[up as usize];
     let held = [(mods.ctrl, VK_CONTROL), (mods.alt, VK_MENU), (mods.shift, VK_SHIFT), (mods.win, VK_LWIN)];
     let held: Vec<_> = held.into_iter().filter(|(on, _)| *on).map(|(_, k)| k).collect();
     let down = held.iter().map(|k| one(*k, false));
@@ -67,6 +64,12 @@ fn for_char(c: char, mods: Mods) -> Vec<INPUT> {
 
 fn send(keys: &[INPUT]) {
     unsafe { SendInput(keys, size_of::<INPUT>() as i32) };
+}
+
+/// Holds a key down, or lets it go, for programs that need a moment to see it.
+pub fn hold(vk: VIRTUAL_KEY, down: bool) {
+    let [press, release] = stroke(vk, layout());
+    send(&[if down { press } else { release }]);
 }
 
 pub fn char(c: char, mods: Mods) {

@@ -213,13 +213,47 @@ pub fn raise(w: HWND) {
     }
 }
 
+/// The main window of a running program: the one used last, if it has several.
+pub fn of_process(id: u32) -> Option<HWND> {
+    all().into_iter().map(|(w, _)| w).find(|w| process(*w) == id)
+}
+
+/// Makes a window the one that gets the keyboard. Windows may refuse, and it
+/// takes a moment, so look at the foreground window afterwards.
+pub fn activate(w: HWND) {
+    unsafe {
+        if IsHungAppWindow(w).as_bool() {
+            return;
+        }
+        if IsIconic(w).as_bool() {
+            let _ = ShowWindowAsync(w, SW_RESTORE);
+        }
+        // Only the program that made the last input may do this. An empty
+        // mouse movement makes that us.
+        crate::mouse::nudge();
+        let _ = SetForegroundWindow(w);
+    }
+}
+
+/// Tests that move windows about take turns.
+#[cfg(test)]
+pub static DESK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// What `main` does with `RoInitialize`, but for the whole test program:
+/// Windows would otherwise clean up when the thread of one test ends, while
+/// the next still uses what was found.
+#[cfg(test)]
+pub fn stay_ready() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| drop(unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() }));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
     use windows::core::w;
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
-    use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
     fn pump() {
         let mut m = MSG::default();
@@ -239,7 +273,8 @@ mod tests {
 
     #[test]
     fn a_real_window_is_captured_and_brought_to_the_front() {
-        let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        let _alone = DESK.lock();
+        stay_ready();
         let (below, above) = (open(100), open(150));
         (0..20).for_each(|_| pump());
         raise(above);

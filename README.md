@@ -109,6 +109,10 @@ Opening it again always brings it back in front of you.
 Shift, Ctrl, Alt, Win and Fn apply to the next key; tap twice to keep them on
 (Win twice opens the Start menu). Fn turns the numbers into F1 to F12.
 
+**Paste to game** brings the running VR game to the front and presses Ctrl+V in
+it, for example to paste a video link copied on the desktop. Select the game's
+text box first.
+
 **VRChat** types into the VRChat chatbox instead of Windows and shows the text
 as you write. Turn on OSC in VRChat's action menu first (Options, OSC).
 

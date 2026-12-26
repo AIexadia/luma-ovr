@@ -51,6 +51,12 @@ impl Desktop for Pc {
     fn take_picture(&mut self) {
         self.did.push("picture".into());
     }
+    fn paste_to_game(&mut self) {
+        self.did.push("paste".into());
+    }
+    fn paste_news(&self) -> vr_overlay::paste::News {
+        Default::default()
+    }
     fn start_with_steamvr(&mut self, on: bool) -> Result<(), String> {
         self.did.push(format!("autostart {on}"));
         Ok(())
