@@ -119,6 +119,9 @@ pub enum Pointer {
 }
 
 pub trait Widget {
+    /// Short and unique; its settings are saved under this name.
+    fn name(&self) -> &'static str;
+
     /// The picture's size in pixels. Must not change.
     fn pixels(&self) -> (u32, u32);
 
@@ -149,6 +152,14 @@ pub trait Widget {
     /// True if a press here should carry the panel, as if by the grip.
     fn is_handle(&self, _x: f32, _y: f32) -> bool {
         false
+    }
+
+    /// For panels that are opened and closed. Opening an open one brings it
+    /// in front of the head, so it can never be lost.
+    fn open(&mut self, _head: Pose) {}
+    fn close(&mut self) {}
+    fn is_open(&self) -> bool {
+        true
     }
 
     /// Called once a frame, before the pointer events, shown or not.
