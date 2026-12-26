@@ -89,6 +89,8 @@ impl App {
         let mut vr = vr;
         let config_path = folder.join("settings.json");
         let mut config = Config::load(&config_path);
+        // Starting the app is asking to see it.
+        config.visible = true;
         let input = vr.load_input(&folder.join("input").join("actions.json"))?;
         vr.take_input_priority();
 
