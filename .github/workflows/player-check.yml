@@ -10,4 +10,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          Get-Service 'NPSM*', 'Audio*' | Format-Table Name, Status, StartType | Out-String
+          Get-Service 'NPSM*', Audiosrv | Where-Object Status -ne Running | ForEach-Object { Set-Service $_.Name -StartupType Manual -ErrorAction Continue; Start-Service $_.Name -ErrorAction Continue }
+          Get-Service 'NPSM*', 'Audio*' | Format-Table Name, Status, StartType | Out-String
+          exit 0
       - run: cargo test --bin vr-overlay -- --ignored --nocapture a_real_player

@@ -88,7 +88,9 @@ impl Look {
             self.since = Some(Instant::now());
             self.cover = None;
         }
-        if self.since.is_some_and(|t| t.elapsed() < COVER_WAIT) {
+        // The first cover may still be the last song's, so look a while longer.
+        let wait = if self.cover.is_some() { COVER_WAIT } else { 5 * COVER_WAIT };
+        if self.since.is_some_and(|t| t.elapsed() < wait) {
             if let Some(c) = p.Thumbnail().ok().and_then(|t| cover(&t).ok()) {
                 self.cover = Some(Arc::new(c));
             }
