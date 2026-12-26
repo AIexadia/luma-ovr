@@ -10,4 +10,19 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          $k = 'Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\userNotificationListener'
+          foreach ($h in 'HKLM:', 'HKCU:') {
+            Get-ItemProperty "$h\$k" -ErrorAction Continue | Out-String
+            Get-ItemProperty "$h\$k\NonPackaged" -ErrorAction Continue | Out-String
+            foreach ($p in "$h\$k", "$h\$k\NonPackaged") {
+              New-Item $p -Force | Out-Null
+              Set-ItemProperty $p Value Allow
+            }
+          }
+          Get-Service WpnService, 'WpnUserService*', camsvc | Out-String
+          Get-Process explorer, ShellExperienceHost -ErrorAction Continue | Out-String
+          whoami; (Get-Process -Id $PID).SessionId
+          exit 0
       - run: cargo test --bin vr-overlay -- --ignored --nocapture a_real_notification
