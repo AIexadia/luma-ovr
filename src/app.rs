@@ -12,7 +12,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
+use vr_overlay::chatbox::Caption;
 use vr_overlay::config::{Config, ScreenConfig, Source};
+use vr_overlay::media::SharedDeck;
 use vr_overlay::paste::News;
 use vr_overlay::pointer::to_absolute;
 use vr_overlay::stage::{Button, Desktop, Frame, Layer, Shown, Stage};
@@ -292,7 +294,7 @@ pub struct App {
 const RENEW: Duration = Duration::from_secs(5);
 
 impl App {
-    pub fn new(mut vr: Vr, folder: &Path, inbox: SharedInbox) -> Res<App> {
+    pub fn new(mut vr: Vr, folder: &Path, inbox: SharedInbox, deck: SharedDeck) -> Res<App> {
         let config_path = folder.join("settings.json");
         let config = Config::load(&config_path);
         let input = vr.load_input(&folder.join("input").join("actions.json"))?;
@@ -314,9 +316,11 @@ impl App {
         let (dashboard, thumb) = vr.create_dashboard("vr-overlay.dashboard", "VR Overlay", Dashboard::SIZE)?;
         thumb.picture(&ui::app_icon(config.accent))?;
         let quads = HashMap::from([(Layer::Dashboard, Quad { overlay: dashboard, target: None, shown: None, ready: false })]);
+        // The wrist menu writes the song here, and the keyboard tells VRChat.
+        let caption = Caption::default();
         let widgets: Vec<Box<dyn Widget>> = vec![
-            Box::new(Keyboard::new(&saved(&config, "keyboard"))),
-            Box::new(Wrist::new(&saved(&config, "wrist"), inbox, crate::notify::clock)),
+            Box::new(Keyboard::new(&saved(&config, "keyboard")).captioned(caption.clone())),
+            Box::new(Wrist::new(&saved(&config, "wrist"), inbox, crate::notify::clock).playing(deck, caption)),
         ];
         Ok(App {
             camera: Camera::new(&vr)?,
@@ -539,7 +543,7 @@ mod tests {
         config.widgets.insert("keyboard".into(), serde_json::json!({ "open": true }));
         config.save(&folder.join("settings.json")).unwrap();
 
-        let mut app = App::new(fake::vr(), &folder, Default::default()).unwrap();
+        let mut app = App::new(fake::vr(), &folder, Default::default(), Default::default()).unwrap();
         // Points at the keyboard, away from the screens: this must not move
         // the mouse of whoever runs the test.
         let down = Quat::from_rotation_x(-1.0);
