@@ -674,6 +674,63 @@ fn the_picture_frame_gets_both_hands_to_itself() {
     assert_eq!(s.pc.did, ["picture"]);
 }
 
+#[test]
+fn screens_out_of_view_rest_but_only_hide_when_told_to() {
+    for (save_power, auto_hide) in [(true, false), (false, false), (true, true), (false, true)] {
+        let mut c = Config::default();
+        c.screens[0].save_power = save_power;
+        c.screens[0].auto_hide = auto_hide;
+        let mut s = Sim::with(c);
+        let rate = |s: &Sim| s.stage.screens().next().unwrap().2;
+        let turn = |s: &mut Sim, degrees: f32, frames| {
+            s.head = Some(Pose { rot: Quat::from_rotation_y(degrees.to_radians()), ..head() });
+            s.run(frames);
+        };
+        // Beside the screen, where its edge can still be seen.
+        turn(&mut s, 70.0, 150);
+        assert_eq!(s.layer(SCREEN).is_none(), auto_hide);
+        assert_eq!(rate(&s) == Some(60), !auto_hide);
+        // Nothing hidden takes the trigger away from the game.
+        s.aim(1, Vec3::new(0.0, 1.75, -1.4));
+        s.run(5);
+        assert_eq!(s.stage.wants_buttons()[1], !auto_hide);
+        s.hands = Default::default();
+        turn(&mut s, 180.0, 150);
+        assert_eq!(rate(&s) == Some(60), !save_power && !auto_hide);
+        turn(&mut s, 0.0, 1);
+        assert_eq!(rate(&s), Some(60), "awake at once");
+        s.run(20);
+        assert_eq!(s.layer(SCREEN).unwrap().alpha, 1.0);
+    }
+}
+
+#[test]
+fn a_screen_in_use_never_hides() {
+    let mut s = Sim::new();
+    s.toolbar(Action::ToggleSettings);
+    s.run(20);
+    s.settings(Action::ToggleAutoHide);
+    assert!(s.stage.config().screens[0].auto_hide);
+    let away = Some(Pose { rot: Quat::from_rotation_y(3.0), ..head() });
+    s.head = away;
+    s.run(200);
+    assert!(s.layer(SCREEN).is_some(), "its settings are open");
+    s.head = Some(head());
+    s.settings(Action::ToggleSettings);
+    s.aim(1, s.pose(SCREEN).pos);
+    s.run(10);
+    s.hands[1].grab = true;
+    s.run(5);
+    s.head = away;
+    s.run(200);
+    assert!(s.layer(SCREEN).is_some(), "it is being carried");
+    s.hands = Default::default();
+    s.run(200);
+    assert!(s.layer(SCREEN).is_none());
+    s.dashboard(Action::BringHere);
+    assert!(s.layer(SCREEN).is_some());
+}
+
 /// Not a check: `cargo test --test headset -- --ignored` saves these to ./preview.
 #[test]
 #[ignore]
