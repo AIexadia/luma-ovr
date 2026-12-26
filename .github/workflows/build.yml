@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write # to publish the test build
 
 concurrency:
   group: build-${{ github.ref }}
@@ -36,8 +36,13 @@ jobs:
           cp third_party/openvr/LICENSE "$out/licenses/OpenVR.txt"
           cp assets/fonts/Figtree-OFL.txt "$out/licenses/Figtree.txt"
           cp assets/fonts/Sora-OFL.txt "$out/licenses/Sora.txt"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: VR-Overlay
-          path: dist
-          retention-days: 14
+      # One rolling test build, replaced on every push, so old ones never pile up.
+      - name: Publish the test build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && 7z a -tzip ../VR-Overlay.zip "VR Overlay")
+          gh release delete test-build --cleanup-tag --yes || true
+          gh release create test-build VR-Overlay.zip --prerelease --target "$GITHUB_SHA" \
+            --title "Test build" --notes "Unzip, start SteamVR, then run VR Overlay.exe."
