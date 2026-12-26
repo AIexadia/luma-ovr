@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use vr_overlay::config::{Config, CURVES, MAX_WIDTH, MIN_WIDTH};
 use vr_overlay::pointer::{to_absolute, ClickSteady, Fresh, Squeeze, Wheel};
-use vr_overlay::space::{hit_panel, hit_plane, Hit, Pose, Ray};
+use vr_overlay::space::{hit_curved, hit_panel, hit_plane, Hit, Pose, Ray};
 use vr_overlay::ui::{self, Action, Dashboard, Panel, Toolbar, Touch, View};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1};
 
@@ -72,6 +72,8 @@ pub struct App {
     dashboard_touch: Touch,
     dashboard_at: Option<Action>,
     submitted: bool,
+    /// The first few clicks are noted, to check that aim and mouse agree.
+    clicks_logged: u32,
     last_tick: Instant,
     quit: bool,
     input: Input,
@@ -153,6 +155,7 @@ impl App {
             dashboard_touch: Touch::default(),
             dashboard_at: None,
             submitted: false,
+            clicks_logged: 0,
             last_tick: Instant::now(),
             quit: false,
             input,
@@ -256,11 +259,7 @@ impl App {
     }
 
     fn hit_screen(&self, ray: Ray, screen: Pose) -> Option<Hit> {
-        if self.config.curve > 0.0 {
-            self.screen.hit(ray, screen, self.size().y)
-        } else {
-            hit_panel(ray, screen, self.size())
-        }
+        hit_curved(ray, screen, self.size(), self.config.curve)
     }
 
     /// Eases the screen towards where the hand is taking it, and lets it come
@@ -374,6 +373,12 @@ impl App {
                 if let Some((_, b)) = pressed.into_iter().find(|(p, _)| *p) {
                     // Land exactly where the pointer is before pressing.
                     self.send_position(i, hit.uv);
+                    if self.clicks_logged < 8 {
+                        self.clicks_logged += 1;
+                        let [l, t, w, h] = self.capture.area;
+                        let aimed = (l + (hit.uv.x * w as f32) as i32, t + (hit.uv.y * h as f32) as i32);
+                        crate::log(&format!("click aimed at {aimed:?}, Windows put the mouse at {:?}, monitor {:?}, desktop {:?}", mouse::position(), self.capture.area, mouse::desktop()));
+                    }
                     mouse::button(b, true);
                     self.hands[i].steady.press(hit.uv);
                     self.hands[i].held = Held::Mouse(b);

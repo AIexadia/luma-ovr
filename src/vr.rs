@@ -4,7 +4,7 @@ use crate::openvr_sys::{self as sys, EVRInputError, EVROverlayError, VROverlayFl
 use glam::{Vec2, Vec3};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::Path;
-use vr_overlay::space::{Hit, Pose, Ray};
+use vr_overlay::space::Pose;
 
 /// Positions are kept in the tracking system's own room coordinates. Those do
 /// not change when the play space is recentred or dragged, so screens stay put.
@@ -277,25 +277,6 @@ impl Overlay {
 
     pub fn curve(&self, amount: f32) {
         unsafe { call!(self.api, SetOverlayCurvature, self.handle, amount) };
-    }
-
-    /// Asks SteamVR where a ray meets the panel as drawn, curve included.
-    pub fn hit(&self, ray: Ray, panel: Pose, height: f32) -> Option<Hit> {
-        if ray.dir.dot(panel.rot * Vec3::Z) >= 0.0 {
-            return None;
-        }
-        let v = |v: Vec3| sys::HmdVector3_t { v: v.to_array() };
-        let mut ask = sys::VROverlayIntersectionParams_t { vSource: v(ray.origin), vDirection: v(ray.dir), eOrigin: ROOM };
-        unsafe {
-            let mut r: sys::VROverlayIntersectionResults_t = std::mem::zeroed();
-            if !call!(self.api, ComputeOverlayIntersection, self.handle, &mut ask, &mut r) {
-                return None;
-            }
-            // The curve only bends sideways, so height is read off the point.
-            let point = Vec3::from_array(r.vPoint.v);
-            let y = (panel.rot.inverse() * (point - panel.pos)).y;
-            Some(Hit { uv: Vec2::new(r.vUVs.v[0], 0.5 - y / height), distance: r.fDistance, point })
-        }
     }
 
     /// `texture` is an ID3D11Texture2D pointer.

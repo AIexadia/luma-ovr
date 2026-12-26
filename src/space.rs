@@ -118,6 +118,36 @@ pub fn hit_plane(ray: Ray, panel: Pose, size: Vec2) -> Option<Hit> {
     Some(Hit { uv, distance, point })
 }
 
+/// Like `hit_panel` for a screen bent sideways around the viewer. `curve` is
+/// the share of a full circle it wraps, `size.x` its width along the bend, and
+/// the pose is the middle of its surface, all as SteamVR draws it.
+pub fn hit_curved(ray: Ray, panel: Pose, size: Vec2, curve: f32) -> Option<Hit> {
+    if curve < 1e-3 {
+        return hit_panel(ray, panel, size);
+    }
+    let radius = size.x / (std::f32::consts::TAU * curve);
+    let back = panel.rot.inverse();
+    // Measured from the middle of the circle, which is in front of the screen.
+    let from = back * (ray.origin - panel.pos) - Vec3::Z * radius;
+    let dir = back * ray.dir;
+    let (a, b) = (dir.x * dir.x + dir.z * dir.z, from.x * dir.x + from.z * dir.z);
+    let c = from.x * from.x + from.z * from.z - radius * radius;
+    let root = (b * b - a * c).max(0.0).sqrt();
+    if a < 1e-9 || b * b < a * c {
+        return None;
+    }
+    // The front of the screen is the inside of the circle, met on the way out.
+    let distance = (root - b) / a;
+    if distance <= 0.0 {
+        return None;
+    }
+    let local = from + dir * distance;
+    let angle = f32::atan2(local.x, -local.z);
+    let uv = Vec2::new(angle * radius / size.x + 0.5, 0.5 - local.y / size.y);
+    let on_it = uv.cmpge(Vec2::ZERO).all() && uv.cmple(Vec2::ONE).all();
+    on_it.then(|| Hit { uv, distance, point: ray.origin + ray.dir * distance })
+}
+
 /// Pose for a thin strip running from `from` to `to`, turned towards `eye`.
 pub fn beam_pose(from: Vec3, to: Vec3, eye: Vec3) -> Pose {
     let x = (to - from).normalize_or(Vec3::X);
@@ -155,6 +185,30 @@ mod tests {
         assert!((hit.uv.x - (0.5 + 0.75 / 1.6)).abs() < 1e-4);
         assert!((hit.uv.y - (0.5 - 0.40 / 0.9)).abs() < 1e-4);
         assert!(hit.point.distance(top_right) < 1e-4);
+    }
+
+    #[test]
+    fn curved_screen_is_hit_where_it_is_drawn() {
+        let (panel, size, curve) = (tilted(), Vec2::new(1.6, 0.9), 0.2);
+        let radius = size.x / (std::f32::consts::TAU * curve);
+        for eye in [Vec3::new(0.3, 0.2, 0.6), Vec3::new(-0.4, -0.3, 2.5)] {
+            for uv in [Vec2::new(0.02, 0.03), Vec2::new(0.5, 0.5), Vec2::new(0.8, 0.9), Vec2::new(0.98, 0.1)] {
+                let angle = (uv.x - 0.5) * size.x / radius;
+                let spot = Vec3::new(radius * angle.sin(), (0.5 - uv.y) * size.y, radius * (1.0 - angle.cos()));
+                let spot = panel.offset(spot).pos;
+                let origin = panel.offset(eye).pos;
+                let ray = Ray { origin, dir: (spot - origin).normalize() };
+                let hit = hit_curved(ray, panel, size, curve).unwrap();
+                assert!(hit.uv.distance(uv) < 1e-3, "{uv} came out as {}", hit.uv);
+                assert!(hit.point.distance(spot) < 1e-3);
+            }
+        }
+        let away = Ray { origin: panel.offset(Vec3::Z).pos, dir: panel.rot * Vec3::Z };
+        assert!(hit_curved(away, panel, size, curve).is_none());
+        // A barely curved screen agrees with a flat one.
+        let ray = Ray { origin: panel.offset(Vec3::new(0.1, 0.1, 1.5)).pos, dir: panel.rot * Vec3::new(0.2, -0.1, -1.0).normalize() };
+        let (bent, flat) = (hit_curved(ray, panel, size, 0.002).unwrap(), hit_panel(ray, panel, size).unwrap());
+        assert!(bent.uv.distance(flat.uv) < 0.01);
     }
 
     #[test]

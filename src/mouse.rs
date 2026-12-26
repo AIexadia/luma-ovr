@@ -27,6 +27,13 @@ pub fn desktop() -> [i32; 4] {
     }
 }
 
+/// Where Windows says the mouse is.
+pub fn position() -> (i32, i32) {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    let _ = unsafe { GetCursorPos(&mut p) };
+    (p.x, p.y)
+}
+
 pub fn move_to((x, y): (i32, i32)) {
     send(x, y, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
 }
