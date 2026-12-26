@@ -35,6 +35,20 @@ While it runs, the app turns on SteamVR's `globalActionSetPriority` setting so
 that clicking the screen does not also fire in your game. It turns it back off
 when it closes, if it was off before.
 
+## Keyboard
+
+Grab it with the grip or by the orange bar. **Free** leaves it where you put it,
+**Locked to hand** fixes it to a controller or tracker, and **Follows hand** lets
+it drift after the hand but hold still for small movements. The button next to
+the hint picks the hand or tracker, and - and + set how far it may lag behind.
+Opening it again always brings it back in front of you.
+
+Shift, Ctrl, Alt, Win and Fn apply to the next key; tap twice to keep them on
+(Win twice opens the Start menu). Fn turns the numbers into F1 to F12.
+
+**VRChat** types into the VRChat chatbox instead of Windows and shows the text
+as you write. Turn on OSC in VRChat's action menu first (Options, OSC).
+
 ## Build it
 
 `cargo build --release` on Windows. `cargo run --example preview` draws the

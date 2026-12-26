@@ -142,6 +142,26 @@ impl Canvas {
         }
     }
 
+    /// A copy of an area, to put back with `stamp`. It must lie on the canvas.
+    pub fn lift(&self, r: Rect) -> Pixmap {
+        let mut out = Pixmap::new(r.w.ceil() as u32, r.h.ceil() as u32).expect("the area is not empty");
+        let (from, to) = (self.map.width() as usize * 4, out.width() as usize * 4);
+        let start = r.y as usize * from + r.x as usize * 4;
+        for (y, row) in out.data_mut().chunks_exact_mut(to).enumerate() {
+            row.copy_from_slice(&self.map.data()[start + y * from..][..to]);
+        }
+        out
+    }
+
+    /// Replaces an area with one from `lift`.
+    pub fn stamp(&mut self, r: Rect, tile: &Pixmap) {
+        let (to, from) = (self.map.width() as usize * 4, tile.width() as usize * 4);
+        let start = r.y as usize * to + r.x as usize * 4;
+        for (y, row) in tile.data().chunks_exact(from).enumerate() {
+            self.map.data_mut()[start + y * to..][..from].copy_from_slice(row);
+        }
+    }
+
     pub fn finish(self) -> Pixmap {
         self.map
     }
@@ -189,18 +209,19 @@ impl Canvas {
 
     /// A raised key. Returns where its face ended up, for the label.
     pub fn key(&mut self, r: Rect, radius: f32, key: Key) -> Rect {
-        let face = if key == Key::Down { r.shift(0.0, 3.0) } else { r };
+        self.key_shadow(r, radius);
+        self.key_face(r, radius, key_colors(key), key == Key::Down)
+    }
+
+    pub fn key_shadow(&mut self, r: Rect, radius: f32) {
         self.shadow(r, radius, 14.0, 6.0, 90);
+    }
+
+    /// The key itself, from top to bottom color. Its edge reaches 4 pixels
+    /// below `r`; the shadow is separate so that it can be drawn just once.
+    pub fn key_face(&mut self, r: Rect, radius: f32, (top, bottom): (Rgba, Rgba), down: bool) -> Rect {
+        let face = if down { r.shift(0.0, 3.0) } else { r };
         self.fill(r.shift(0.0, 4.0), radius, Shader::SolidColor(color([0x0b, 0x0c, 0x0e, 255])));
-        let (top, bottom): (Rgba, Rgba) = match key {
-            Key::Idle => ([0x3c, 0x3f, 0x46, 255], [0x2b, 0x2d, 0x32, 255]),
-            Key::Hover => ([0x55, 0x59, 0x62, 255], [0x41, 0x44, 0x4b, 255]),
-            Key::Down => ([0x2a, 0x2c, 0x31, 255], [0x33, 0x36, 0x3c, 255]),
-            Key::On([r, g, b]) => {
-                let dim = |c: u8| (c as f32 * 0.88) as u8;
-                ([r, g, b, 255], [dim(r), dim(g), dim(b), 255])
-            }
-        };
         self.fill(face, radius, vertical(face, &[(0.0, top), (1.0, bottom)]));
         self.edge(face, radius, 1.5, vertical(face, &[(0.0, [255, 255, 255, 96]), (0.4, [255, 255, 255, 14]), (1.0, [255, 255, 255, 6])]));
         face
@@ -373,6 +394,18 @@ fn layout(f: &FontRef<'_>, size: f32, text: &str) -> (Vec<Placed>, f32) {
     (out, x)
 }
 
+pub fn key_colors(key: Key) -> (Rgba, Rgba) {
+    match key {
+        Key::Idle => ([0x3c, 0x3f, 0x46, 255], [0x2b, 0x2d, 0x32, 255]),
+        Key::Hover => ([0x55, 0x59, 0x62, 255], [0x41, 0x44, 0x4b, 255]),
+        Key::Down => ([0x2a, 0x2c, 0x31, 255], [0x33, 0x36, 0x3c, 255]),
+        Key::On([r, g, b]) => {
+            let dim = |c: u8| (c as f32 * 0.88) as u8;
+            ([r, g, b, 255], [dim(r), dim(g), dim(b), 255])
+        }
+    }
+}
+
 /// Dark text on bright accents, light on dark ones.
 pub fn ink_on(accent: [u8; 3]) -> Rgba {
     let [r, g, b] = accent.map(|c| c as f32);
@@ -415,5 +448,18 @@ mod tests {
         assert_eq!(p.pixel(19, 9).unwrap().alpha(), 0);
         assert_eq!(p.pixel(4, 6).unwrap().alpha(), 255);
         assert_eq!(p.pixel(6, 10).unwrap().alpha(), 255);
+    }
+
+    #[test]
+    fn a_lifted_area_goes_back_where_it_was() {
+        let mut c = Canvas::new(20, 12);
+        c.circle(9.0, 6.0, 5.0, INK);
+        let area = Rect::new(3.4, 2.0, 9.2, 7.0);
+        let tile = c.lift(area);
+        let before = c.finish();
+        let mut c = Canvas::over(before.clone());
+        c.flat(Rect::new(4.0, 3.0, 5.0, 4.0), 0.0, SOFT);
+        c.stamp(area, &tile);
+        assert!(c.finish() == before);
     }
 }
