@@ -633,24 +633,18 @@ pub mod fake {
         t
     }
 
-    unsafe extern "C" fn create(_: *mut c_char, name: *mut c_char, out: *mut Handle) -> i32 {
-        let _ = name;
+    unsafe extern "C" fn create(key: *mut c_char, _: *mut c_char, out: *mut Handle) -> i32 {
+        let key = CStr::from_ptr(key).to_string_lossy().into_owned();
         *out = seen(|s| {
             let h = s.names.len() as u64 + 1;
-            s.names.insert(h, String::new());
+            s.names.insert(h, key);
             h
         });
         0
     }
-    unsafe extern "C" fn create_named(key: *mut c_char, name: *mut c_char, out: *mut Handle) -> i32 {
-        create(key, name, out);
-        let key = CStr::from_ptr(key).to_string_lossy().into_owned();
-        seen(|s| s.names.insert(*out, key));
-        0
-    }
     unsafe extern "C" fn dashboard(key: *mut c_char, name: *mut c_char, main: *mut Handle, thumb: *mut Handle) -> i32 {
-        create_named(key, name, main);
-        create(key, name, thumb)
+        create(key, name, main);
+        create(c"thumb".as_ptr() as _, name, thumb)
     }
     unsafe extern "C" fn show(h: Handle) -> i32 {
         seen(|s| s.visible.insert(h));
@@ -692,7 +686,7 @@ pub mod fake {
         system.GetEyeToHeadTransform = Some(eye);
         system.GetProjectionMatrix = Some(projection);
         let mut overlay = table::<sys::VR_IVROverlay_FnTable>();
-        overlay.CreateOverlay = Some(create_named);
+        overlay.CreateOverlay = Some(create);
         overlay.CreateDashboardOverlay = Some(dashboard);
         overlay.ShowOverlay = Some(show);
         overlay.HideOverlay = Some(hide);

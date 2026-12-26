@@ -52,6 +52,10 @@ fn describe(w: HWND) -> Option<Source> {
 /// of the desktop or of another window.
 fn is_real(w: HWND) -> bool {
     unsafe {
+        // First, as asking one's own windows for anything can stall.
+        if process(w) == GetCurrentProcessId() {
+            return false;
+        }
         let mut cloaked = 0u32;
         // Store apps keep invisible windows around that claim to be visible.
         let _ = DwmGetWindowAttribute(w, DWMWA_CLOAKED, &mut cloaked as *mut _ as _, 4);
@@ -60,7 +64,6 @@ fn is_real(w: HWND) -> bool {
             && GetWindowTextLengthW(w) > 0
             && GetWindow(w, GW_OWNER).map_or(true, |o| o.is_invalid())
             && GetWindowLongPtrW(w, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 == 0
-            && process(w) != GetCurrentProcessId()
     }
 }
 
