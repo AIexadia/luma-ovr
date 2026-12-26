@@ -229,8 +229,9 @@ mod tests {
     }
 
     fn open(x: i32) -> HWND {
+        // Any ready-made kind that the mouse can hit.
         let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
-        unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Test"), style, x, 100, 400, 300, None, None, None, None) }.unwrap()
+        unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), w!("Test"), style, x, 100, 400, 300, None, None, None, None) }.unwrap()
     }
 
     #[test]
@@ -242,7 +243,7 @@ mod tests {
         let [x, y, w, h] = area(below).unwrap();
         assert!(w > 300 && h > 200, "{w} {h}");
         let top = || unsafe { GetAncestor(WindowFromPoint(POINT { x: x + w / 2, y: y + h / 2 }), GA_ROOT) };
-        assert_eq!(top(), above);
+        assert_eq!(top(), above, "{:?}", describe(top()));
         raise(below);
         assert_eq!(top(), below);
         assert!(uncovered(below, x + w / 2, y + h / 2));

@@ -61,7 +61,8 @@ Messages come from Windows' own notifications, so Discord's desktop
 notifications must be on. The app does not touch Discord or your account, and
 never saves messages. If Windows blocks access, the menu says so and takes you
 to the right settings page.
-## Take pictures
+
+### Take pictures
 
 Frame the view with your hands: thumbs and index fingers out, other fingers
 curled, one hand at each opposite corner. A frame opens between them. Move your
@@ -70,7 +71,7 @@ trigger. The picture is what the headset shows inside the frame, with your
 screens and other overlays in it. Relax your hands, or press A or B, to cancel.
 
 The gesture needs controllers that sense fingers, such as Index. With any
-controller, **Take a picture** in the dashboard tab opens the frame too; close
+controller, **Take picture** in the dashboard tab opens the frame too; close
 the dashboard and hold up both hands.
 
 Pictures are saved as PNG in `Pictures\VR Overlay`. In `settings.json`,
