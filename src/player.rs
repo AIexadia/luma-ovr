@@ -218,7 +218,19 @@ mod tests {
             c.SetPlaybackStatus(MediaPlaybackStatus::Playing).unwrap();
 
             let deck = watch();
-            pump(4.0);
+            for _ in 0..40 {
+                pump(0.25);
+                if deck.song().is_some_and(|s| s.cover.is_some()) {
+                    break;
+                }
+            }
+            let m = Manager::RequestAsync().unwrap().join().unwrap();
+            println!("sessions {:?}, current {:?}", m.GetSessions().and_then(|s| s.Size()), m.GetCurrentSession().map(|_| ()));
+            for s in m.GetSessions().unwrap() {
+                let p = s.TryGetMediaPropertiesAsync().unwrap().join();
+                println!("title {:?}, {:?}", p.as_ref().map(|p| p.Title()), s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()));
+                println!("cover {:?}", p.and_then(|p| p.Thumbnail()).and_then(|t| cover(&t)).map(|c| c.len()));
+            }
             let song = deck.song().expect("the song is seen");
             assert_eq!((song.title.as_str(), song.artist.as_str()), ("Night Drive", "The Testers"));
             assert_eq!((song.playing, song.can_skip, song.can_go_back), (true, true, false));
