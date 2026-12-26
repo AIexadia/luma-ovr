@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod camera;
+#[cfg(windows)]
 mod capture;
 #[cfg(windows)]
 mod gfx;

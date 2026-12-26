@@ -1,0 +1,351 @@
+//! Takes pictures of what the headset shows: draws the frame between the
+//! hands, reads SteamVR's finished image and saves the part inside.
+
+use crate::gfx::{Gfx, Target};
+use crate::vr::{lay_beam, HandInput, Input, Overlay, Vr};
+use glam::{Quat, Vec2, Vec3};
+use std::ffi::{c_void, CStr};
+use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
+use vr_overlay::config::Config;
+use vr_overlay::photo::{pixels, window, Event, Frame, Framer, Hand};
+use vr_overlay::space::Pose;
+use vr_overlay::ui::photo::{self as art, Hint};
+use windows::core::Interface;
+use windows::Win32::Graphics::Direct3D11::{ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_TEXTURE2D_DESC};
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::UI::Shell::{FOLDERID_Pictures, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+
+/// Frames to wait after hiding the frame, so that it is not in the picture.
+const CLEAR: u32 = 4;
+const HINT_WIDTH: f32 = 0.2;
+/// The finished picture shrinks to this and stays for a moment.
+const PRINT_WIDTH: f32 = 0.26;
+const PRINT_SECONDS: f32 = 2.6;
+const FADE: f32 = 0.4;
+
+/// The start of SteamVR's compositor table, up to the calls used here. The
+/// order comes from `VR_IVRCompositor_FnTable` in openvr_capi.h.
+#[repr(C)]
+struct CompositorTable {
+    unused: [usize; 35],
+    get_mirror: Option<unsafe extern "C" fn(i32, *mut c_void, *mut *mut c_void) -> i32>,
+    release_mirror: Option<unsafe extern "C" fn(*mut c_void)>,
+}
+const COMPOSITOR: &CStr = c"IVRCompositor_029";
+
+/// SteamVR's own picture of one eye: the game with every overlay on top.
+/// Must be dropped before the connection to SteamVR.
+struct Mirror {
+    api: &'static CompositorTable,
+    view: *mut c_void,
+}
+
+impl Mirror {
+    fn open(vr: &Vr, gfx: &Gfx, left: bool) -> Result<Mirror, String> {
+        let table = vr.interface(COMPOSITOR).ok_or("this version of SteamVR is too old to take pictures")?;
+        let api = unsafe { &*(table as *const CompositorTable) };
+        let mut view = std::ptr::null_mut();
+        let get = api.get_mirror.ok_or("SteamVR has no mirror picture")?;
+        let e = unsafe { get(if left { 0 } else { 1 }, gfx.device.as_raw(), &mut view) };
+        if e != 0 || view.is_null() {
+            return Err(format!("GetMirrorTextureD3D11 failed with SteamVR compositor error {e}"));
+        }
+        Ok(Mirror { api, view })
+    }
+
+    /// The view, its size, and whether reading it gives light.
+    fn look(&self) -> Result<(ID3D11ShaderResourceView, (u32, u32), bool), String> {
+        let text = |e: windows::core::Error| e.to_string();
+        unsafe {
+            let view = ID3D11ShaderResourceView::from_raw_borrowed(&self.view).ok_or("no mirror picture")?;
+            let (mut v, mut t) = (D3D11_SHADER_RESOURCE_VIEW_DESC::default(), D3D11_TEXTURE2D_DESC::default());
+            view.GetDesc(&mut v);
+            view.GetResource().and_then(|r| r.cast::<ID3D11Texture2D>()).map_err(text)?.GetDesc(&mut t);
+            let light = [DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT];
+            Ok((view.clone(), (t.Width, t.Height), light.contains(&v.Format)))
+        }
+    }
+}
+
+impl Drop for Mirror {
+    fn drop(&mut self) {
+        if let Some(release) = self.api.release_mirror {
+            unsafe { release(self.view) };
+        }
+    }
+}
+
+struct Print {
+    /// Kept for as long as SteamVR shows it. None if the picture failed.
+    picture: Option<Target>,
+    from: Frame,
+    age: f32,
+}
+
+pub struct Camera {
+    framer: Framer,
+    mirror: Option<Mirror>,
+    corners: [Overlay; 4],
+    sides: [Overlay; 4],
+    hint: Overlay,
+    print: Overlay,
+    printed: Option<Print>,
+    /// A picture about to be taken, and frames left until then.
+    shot: Option<(Frame, u32)>,
+    saving: Vec<JoinHandle<Result<(), String>>>,
+    accent: Option<[u8; 3]>,
+    hinted: Option<(Hint, [u8; 3])>,
+}
+
+impl Camera {
+    pub fn new(vr: &Vr) -> Result<Camera, String> {
+        let make = |name: &str, sort| vr.create_overlay(&format!("vr-overlay.photo.{name}"), "VR Overlay camera", sort);
+        let corners = [make("corner0", 31)?, make("corner1", 31)?, make("corner2", 31)?, make("corner3", 31)?];
+        let sides = [make("side0", 30)?, make("side1", 30)?, make("side2", 30)?, make("side3", 30)?];
+        for s in &sides {
+            s.picture(&art::side())?;
+        }
+        Ok(Camera {
+            framer: Framer::default(),
+            mirror: None,
+            corners,
+            sides,
+            hint: make("hint", 32)?,
+            print: make("print", 29)?,
+            printed: None,
+            shot: None,
+            saving: Vec::new(),
+            accent: None,
+            hinted: None,
+        })
+    }
+
+    /// While this is true the camera needs both hands and their buttons.
+    pub fn busy(&self) -> bool {
+        self.framer.busy() || self.shot.is_some()
+    }
+
+    /// Opens a frame as soon as both hands are up.
+    pub fn arm(&mut self) {
+        self.shot = None;
+        self.framer.arm();
+    }
+
+    /// Puts everything away, for when SteamVR's dashboard is open.
+    pub fn pause(&mut self) {
+        // A picture asked for from the dashboard waits until that closes.
+        if self.framer.frame().is_some() || !self.framer.armed() {
+            self.framer.close();
+        }
+        self.shot = None;
+        self.mirror = None;
+        self.printed = None;
+        self.show_frame(false);
+        self.hint.show(false);
+        self.print.show(false);
+    }
+
+    /// One frame. `free` is false while a hand is holding something else.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick(&mut self, vr: &Vr, gfx: &Gfx, input: &Input, hands: &[HandInput; 2], head: Pose, free: bool, config: &Config, dt: f32) {
+        if let Some((frame, left)) = self.shot {
+            if left > 0 {
+                self.shot = Some((frame, left - 1));
+                return;
+            }
+            self.shot = None;
+            if let Err(e) = self.take(vr, gfx, frame, head, config) {
+                crate::log(&format!("picture: {e}"));
+                self.printed = Some(Print { picture: None, from: frame, age: 0.0 });
+                self.say(Hint::Failed, config.accent);
+            }
+            self.mirror = None;
+            return;
+        }
+
+        let eye = vr.eye(head, config.photo_left_eye);
+        let seen = hands.map(|h| Hand { pose: h.aim, fingers: h.fingers, shutter: h.click, cancel: h.right || h.middle });
+        match self.framer.update(head, eye.pose, &seen, config.photo_gesture && free, dt) {
+            Some(Event::Opened) => {
+                self.printed = None;
+                // Opened now so that SteamVR has filled it by the time it is needed.
+                match Mirror::open(vr, gfx, config.photo_left_eye) {
+                    Ok(m) => self.mirror = Some(m),
+                    Err(e) => crate::log(&format!("picture: {e}")),
+                }
+                (0..2).for_each(|i| input.buzz(i, 0.4));
+            }
+            Some(Event::Closed) => self.mirror = None,
+            Some(Event::Snap(frame)) => {
+                (0..2).for_each(|i| input.buzz(i, 1.0));
+                self.show_frame(false);
+                self.hint.show(false);
+                self.print.show(false);
+                self.shot = Some((frame, CLEAR));
+                return;
+            }
+            None => {}
+        }
+        if self.accent != Some(config.accent) {
+            let picture = art::corner(config.accent);
+            self.accent = self.corners.iter().all(|c| c.picture(&picture).is_ok()).then_some(config.accent);
+        }
+        match self.framer.frame() {
+            Some(f) => {
+                self.draw_frame(f, eye.pose.pos);
+                self.say(Hint::PullTrigger, config.accent);
+                self.hang_hint(f.pose, f.size.y, 1.0);
+            }
+            None if self.framer.armed() => {
+                self.show_frame(false);
+                self.say(Hint::RaiseHands, config.accent);
+                self.hang_hint(Pose::in_front_of(head, 0.7), 0.2, 1.0);
+            }
+            None => {
+                self.show_frame(false);
+                self.draw_print(config.accent, dt);
+            }
+        }
+        self.print.show(self.printed.as_ref().is_some_and(|p| p.picture.is_some()) && !self.busy());
+        self.hint.show(self.busy() || self.printed.is_some());
+    }
+
+    /// Cuts the frame out of SteamVR's picture, shows it and saves it.
+    fn take(&mut self, vr: &Vr, gfx: &Gfx, frame: Frame, head: Pose, config: &Config) -> Result<(), String> {
+        let text = |e: windows::core::Error| e.to_string();
+        let mirror = self.mirror.as_ref().ok_or("SteamVR gave no picture")?;
+        let (view, size, light) = mirror.look()?;
+        let part = window(frame, vr.eye(head, config.photo_left_eye)).ok_or("the frame was out of view")?;
+        let photo = gfx.target(pixels(&part, size, frame.size)).map_err(text)?;
+        gfx.develop(&photo, &view, &part, light);
+        let data = gfx.read(&photo).map_err(text)?;
+        crate::log(&format!("picture of {:?} from a view of {size:?}, light {light}", photo.size));
+
+        let picture = gfx.print(&photo, 1024).map_err(text)?;
+        self.print.texture(picture.raw())?;
+        self.printed = Some(Print { picture: Some(picture), from: frame, age: 0.0 });
+        let (folder, size) = (config.photo_folder.clone(), photo.size);
+        // Packing a large picture takes too long for one frame.
+        self.saving.push(std::thread::spawn(move || save(&folder, size, data)));
+        self.say(Hint::Saved, config.accent);
+        Ok(())
+    }
+
+    /// The finished picture shrinks out of the way, then fades.
+    fn draw_print(&mut self, accent: [u8; 3], dt: f32) {
+        while let Some(i) = self.saving.iter().position(|s| s.is_finished()) {
+            if let Err(e) = self.saving.swap_remove(i).join().unwrap_or_else(|_| Err("saving crashed".into())) {
+                crate::log(&format!("picture was not saved: {e}"));
+                self.say(Hint::Failed, accent);
+            }
+        }
+        let Some(p) = &mut self.printed else { return };
+        p.age += dt;
+        if p.age > PRINT_SECONDS {
+            self.printed = None;
+            return;
+        }
+        let t = 1.0 - (-p.age / 0.12).exp();
+        let end = p.from.size * (PRINT_WIDTH / p.from.size.max_element()).min(1.0);
+        let size = p.from.size.lerp(end, t);
+        let (pose, fade) = (p.from.pose, ((PRINT_SECONDS - p.age) / FADE).min(1.0));
+        self.print.width(size.x);
+        self.print.place(pose);
+        self.print.opacity(fade);
+        self.hang_hint(pose, size.y, fade);
+    }
+
+    fn say(&mut self, hint: Hint, accent: [u8; 3]) {
+        if self.hinted != Some((hint, accent)) && self.hint.picture(&art::hint(hint, accent)).is_ok() {
+            self.hinted = Some((hint, accent));
+        }
+    }
+
+    /// Puts the hint under something `height` metres tall.
+    fn hang_hint(&self, over: Pose, height: f32, opacity: f32) {
+        self.hint.width(HINT_WIDTH);
+        self.hint.opacity(opacity);
+        self.hint.place(over.offset(Vec3::new(0.0, -height / 2.0 - 0.03, 0.0)));
+    }
+
+    fn draw_frame(&self, f: Frame, eye: Vec3) {
+        let side = (f.size.min_element() * 0.45).clamp(0.02, 0.05);
+        let inset = side * (0.5 - art::CORNER_INSET / art::CORNER as f32);
+        let spots = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
+        for (i, uv) in spots.into_iter().enumerate() {
+            let turned = Pose { pos: f.at(uv), rot: f.pose.rot * Quat::from_rotation_z(-(i as f32) * std::f32::consts::FRAC_PI_2) };
+            self.corners[i].width(side);
+            self.corners[i].place(turned.offset(Vec3::new(inset, -inset, 0.001)));
+            // The sides run between the corner pieces, not under them.
+            let (a, b) = (f.at(uv), f.at(spots[(i + 1) % 4]));
+            let along = (b - a).normalize_or_zero() * side * 0.9;
+            lay_beam(&self.sides[i], a + along, b - along, eye, 0.002);
+        }
+        self.show_frame(true);
+    }
+
+    fn show_frame(&self, on: bool) {
+        self.corners.iter().chain(&self.sides).for_each(|o| o.show(on));
+    }
+}
+
+impl Drop for Camera {
+    fn drop(&mut self) {
+        // Let a picture that is still being written finish.
+        for s in self.saving.drain(..) {
+            let _ = s.join();
+        }
+    }
+}
+
+fn save(folder: &str, size: (u32, u32), data: Vec<u8>) -> Result<(), String> {
+    let folder = if folder.is_empty() { pictures()?.join("VR Overlay") } else { PathBuf::from(folder) };
+    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let size = tiny_skia::IntSize::from_wh(size.0, size.1).ok_or("empty picture")?;
+    let png = tiny_skia::Pixmap::from_vec(data, size).ok_or("wrong picture size")?.encode_png().map_err(|e| e.to_string())?;
+    let file = free_name(&folder);
+    std::fs::write(&file, png).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+fn free_name(folder: &Path) -> PathBuf {
+    let t = unsafe { GetLocalTime() };
+    let name = format!("VR {:04}-{:02}-{:02} {:02}.{:02}.{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    let mut file = folder.join(format!("{name}.png"));
+    let mut n = 2;
+    while file.exists() {
+        file = folder.join(format!("{name} ({n}).png"));
+        n += 1;
+    }
+    file
+}
+
+fn pictures() -> Result<PathBuf, String> {
+    unsafe {
+        let p = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None).map_err(|e| e.to_string())?;
+        let path = p.to_string().map_err(|e| e.to_string());
+        CoTaskMemFree(Some(p.0 as _));
+        path.map(PathBuf::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_are_saved_without_overwriting_each_other() {
+        assert!(pictures().is_ok());
+        let dir = std::env::temp_dir().join(format!("vr-overlay-photos-{}", std::process::id()));
+        for _ in 0..3 {
+            save(&dir.to_string_lossy(), (2, 1), vec![200, 100, 50, 255, 0, 0, 0, 255]).unwrap();
+        }
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()).collect();
+        assert_eq!(files.len(), 3);
+        let p = tiny_skia::Pixmap::load_png(&files[0]).unwrap();
+        assert_eq!(p.data(), [200, 100, 50, 255, 0, 0, 0, 255]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

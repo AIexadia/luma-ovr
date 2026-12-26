@@ -27,6 +27,24 @@ frame rate and lock. Two more live in `settings.json`: `grip_force` (how hard to
 squeeze, 0 to 1) and `glide` (how softly a carried screen follows, in seconds).
 Edit that file while the app is closed.
 
+## Take pictures
+
+Frame the view with your hands: thumbs and index fingers out, other fingers
+curled, one hand at each opposite corner. A frame opens between them. Move your
+hands apart to make it bigger and together to make it smaller, then pull a
+trigger. The picture is what the headset shows inside the frame, with your
+screens and other overlays in it. Relax your hands, or press A or B, to cancel.
+
+The gesture needs controllers that sense fingers, such as Index. With any
+controller, **Take a picture** in the dashboard tab opens the frame too; close
+the dashboard and hold up both hands.
+
+Pictures are saved as PNG in `Pictures\VR Overlay`. In `settings.json`,
+`photo_folder` changes that, `photo_gesture` turns the gesture off, and
+`photo_left_eye` takes pictures from the left eye instead of the right.
+
+## Good to know
+
 Buttons can be changed in SteamVR's controller settings. Settings are kept in
 `settings.json` next to the app, and problems are noted in `log.txt`. To remove
 the app, quit it and delete the folder.

@@ -2,6 +2,7 @@
 
 mod dashboard;
 mod draw;
+pub mod photo;
 mod settings;
 mod toolbar;
 
@@ -26,6 +27,7 @@ pub enum Action {
     Rate(u32),
     ToggleLock,
     ToggleVisible,
+    TakePicture,
     BringHere,
     Accent(usize),
     Quit,

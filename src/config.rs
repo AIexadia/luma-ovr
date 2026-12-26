@@ -34,6 +34,12 @@ pub struct Config {
     pub grip_force: f32,
     /// Seconds a carried screen trails behind the hand. 0 follows exactly.
     pub glide: f32,
+    /// Open a picture frame when both hands make the framing gesture.
+    pub photo_gesture: bool,
+    /// Take pictures from the left eye instead of the right.
+    pub photo_left_eye: bool,
+    /// Where pictures go. Empty means "VR Overlay" in the Pictures folder.
+    pub photo_folder: String,
     pub locked: bool,
     pub visible: bool,
     /// Where the screen was left, in room coordinates.
@@ -42,7 +48,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { accent: [0xff, 0x6a, 0x45], monitor: 0, width: 1.6, curve: 0.11, opacity: 1.0, fps: 60, grip_force: 0.7, glide: 0.16, locked: false, visible: true, place: None }
+        Config { accent: [0xff, 0x6a, 0x45], monitor: 0, width: 1.6, curve: 0.11, opacity: 1.0, fps: 60, grip_force: 0.7, glide: 0.16, photo_gesture: true, photo_left_eye: false, photo_folder: String::new(), locked: false, visible: true, place: None }
     }
 }
 

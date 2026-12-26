@@ -58,6 +58,8 @@ pub mod icon {
     pub const SHOW: &str = "M2 12s4-6.5 10-6.5S22 12 22 12s-4 6.5-10 6.5S2 12 2 12zM12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5";
     pub const HERE: &str = "M3 5h18v11H3zM12 23v-5M9 20.5l3-3l3 3";
     pub const SWITCH: &str = "M4 8h15M15 4l4 4l-4 4M20 16H5M9 12l-4 4l4 4";
+    pub const CAMERA: &str = "M3 8h4l2-3h6l2 3h4v11H3zM12 10a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7";
+    pub const CHECK: &str = "M5 13l4.5 4.5L19 7";
     pub const QUIT: &str = "M12 3v8M7 6a8 8 0 1 0 10 0";
 }
 
@@ -236,7 +238,12 @@ impl Canvas {
     }
 
     /// Draws a 24 by 24 line icon centred on a point.
-    pub fn icon(&mut self, path: &str, (cx, cy): (f32, f32), size: f32, c: Rgba) {
+    pub fn icon(&mut self, path: &str, at: (f32, f32), size: f32, c: Rgba) {
+        self.line(path, at, size, 1.9, c);
+    }
+
+    /// An icon with lines of another weight, in its own 24 by 24 units.
+    pub fn line(&mut self, path: &str, (cx, cy): (f32, f32), size: f32, width: f32, c: Rgba) {
         let Ok(bez) = kurbo::BezPath::from_svg(path) else {
             debug_assert!(false, "bad icon {path}");
             return;
@@ -255,7 +262,7 @@ impl Canvas {
         let Some(p) = p.finish() else { return };
         let s = size / 24.0;
         let at = Transform::from_translate(cx - size / 2.0, cy - size / 2.0).pre_scale(s, s);
-        let stroke = Stroke { width: 1.9, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
+        let stroke = Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
         self.map.stroke_path(&p, &paint(Shader::SolidColor(color(c))), &stroke, at, None);
     }
 

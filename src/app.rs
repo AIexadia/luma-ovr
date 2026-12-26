@@ -1,5 +1,6 @@
 //! The running app: one screen, its toolbar, two pointers and a dashboard tab.
 
+use crate::camera::Camera;
 use crate::capture::{monitors, Capture};
 use crate::gfx::{Gfx, Target};
 use crate::mouse::{self, Button};
@@ -52,6 +53,7 @@ struct Hand {
 
 pub struct App {
     // Dropped in this order: textures before the connection to SteamVR.
+    camera: Camera,
     capture: Capture,
     toolbar_target: Target,
     dashboard_target: Target,
@@ -146,6 +148,7 @@ impl App {
             toolbar_target: gfx.target(Toolbar::SIZE).map_err(text)?,
             dashboard_target: gfx.target(Dashboard::SIZE).map_err(text)?,
             settings_target: gfx.target(Settings::SIZE).map_err(text)?,
+            camera: Camera::new(&vr)?,
             settings,
             settings_open: false,
             capture,
@@ -225,6 +228,7 @@ impl App {
         let Some(head) = self.vr.head() else {
             // The headset is not tracked: let go of everything until it is.
             self.stand_down();
+            self.camera.pause();
             return Ok(());
         };
         if self.place.is_none() {
@@ -234,13 +238,23 @@ impl App {
         }
         self.handle_dashboard(head);
         // SteamVR's own pointer is in charge while its dashboard is open.
-        if self.config.visible && !self.vr.dashboard_open() {
-            let inputs = self.input.read([0, 1].map(|i| self.hands[i].pointing));
-            for (i, now) in inputs.into_iter().enumerate() {
-                self.handle_hand(i, now, head, dt);
-            }
-        } else {
+        if self.vr.dashboard_open() {
             self.stand_down();
+            self.camera.pause();
+        } else {
+            let framing = self.camera.busy();
+            let inputs = self.input.read([0, 1].map(|i| framing || self.hands[i].pointing));
+            let free = self.hands.iter().all(|h| h.held == Held::Nothing);
+            self.camera.tick(&self.vr, &self.gfx, &self.input, &inputs, head, free, &self.config, dt);
+            if self.config.visible && !self.camera.busy() {
+                for (i, now) in inputs.into_iter().enumerate() {
+                    self.handle_hand(i, now, head, dt);
+                }
+            } else {
+                // Both hands are holding the picture frame, or nothing is shown.
+                self.release_all();
+                self.show_pointers(false);
+            }
         }
         self.glide(dt);
         self.draw()?;
@@ -575,6 +589,7 @@ impl App {
                 self.config.visible = true;
             }
             Action::NextMonitor => self.next_monitor(),
+            Action::TakePicture => self.camera.arm(),
             Action::Accent(n) => {
                 self.config.accent = ui::ACCENTS[n];
                 let dot = ui::dot(self.config.accent);

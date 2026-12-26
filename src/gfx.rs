@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Dxgi::IDXGIAdapter1;
 use vr_overlay::cursor::CursorImage;
 
 const SHADER: &str = r#"
-cbuffer C : register(b0) { float2 size; float radius; uint turn; };
+cbuffer C : register(b0) { float2 size; float radius; uint turn; float4 photo[3]; };
 Texture2D tex : register(t0);
 SamplerState smp : register(s0);
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD; };
@@ -41,14 +41,27 @@ float4 screen(V v) : SV_Target {
     return float4(lerp(c, 1, edge) * inside, inside);
 }
 
+// The part of an eye's view inside the picture frame, straightened out.
+// photo[0].w is 1 if the view holds light rather than ready-made colours.
+float4 photograph(V v) : SV_Target {
+    float3 p = photo[0].xyz * v.uv.x + photo[1].xyz * v.uv.y + photo[2].xyz;
+    float2 at = p.xy / p.z;
+    if (any(at < 0) || any(at > 1)) return float4(0, 0, 0, 1);
+    float3 c = saturate(tex.Sample(smp, at).rgb);
+    if (photo[0].w > 0) c = c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055;
+    return float4(c, 1);
+}
+
 float4 picture(V v) : SV_Target { return tex.Sample(smp, v.uv); }
 "#;
 
 #[repr(C)]
+#[derive(Default)]
 struct Constants {
     size: [f32; 2],
     radius: f32,
     turn: u32,
+    photo: [[f32; 4]; 3],
 }
 
 pub struct Gfx {
@@ -57,6 +70,7 @@ pub struct Gfx {
     vs: ID3D11VertexShader,
     screen: ID3D11PixelShader,
     picture: ID3D11PixelShader,
+    photograph: ID3D11PixelShader,
     sampler: ID3D11SamplerState,
     blend: ID3D11BlendState,
     constants: ID3D11Buffer,
@@ -130,10 +144,11 @@ impl Gfx {
                 Some(&mut ctx),
             )?;
             let (device, ctx) = (device.expect("a device"), ctx.expect("a context"));
-            let (mut vs, mut screen, mut picture) = (None, None, None);
+            let (mut vs, mut screen, mut picture, mut photograph) = (None, None, None, None);
             device.CreateVertexShader(bytes(&compile(s!("vs"), s!("vs_4_0"))?), None, Some(&mut vs))?;
             device.CreatePixelShader(bytes(&compile(s!("screen"), s!("ps_4_0"))?), None, Some(&mut screen))?;
             device.CreatePixelShader(bytes(&compile(s!("picture"), s!("ps_4_0"))?), None, Some(&mut picture))?;
+            device.CreatePixelShader(bytes(&compile(s!("photograph"), s!("ps_4_0"))?), None, Some(&mut photograph))?;
             let mut sampler = None;
             device.CreateSamplerState(
                 &D3D11_SAMPLER_DESC {
@@ -175,6 +190,7 @@ impl Gfx {
                 vs: vs.expect("a shader"),
                 screen: screen.expect("a shader"),
                 picture: picture.expect("a shader"),
+                photograph: photograph.expect("a shader"),
                 sampler: sampler.expect("a sampler"),
                 blend: blend.expect("a blend state"),
                 constants: constants.expect("a buffer"),
@@ -217,7 +233,7 @@ impl Gfx {
         }
     }
 
-    fn draw(&self, to: &Target, ps: &ID3D11PixelShader, from: &Source, view: D3D11_VIEWPORT, k: Constants, blend: bool) {
+    fn draw(&self, to: &Target, ps: &ID3D11PixelShader, from: &ID3D11ShaderResourceView, view: D3D11_VIEWPORT, k: Constants, blend: bool) {
         unsafe {
             let c = &self.ctx;
             c.UpdateSubresource(&self.constants, 0, None, &k as *const _ as _, 0, 0);
@@ -229,7 +245,7 @@ impl Gfx {
             c.PSSetShader(ps, None);
             c.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
             c.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
-            c.PSSetShaderResources(0, Some(&[Some(from.view.clone())]));
+            c.PSSetShaderResources(0, Some(&[Some(from.clone())]));
             c.Draw(4, 0);
             c.PSSetShaderResources(0, Some(&[None]));
             c.OMSetRenderTargets(None, None);
@@ -240,8 +256,8 @@ impl Gfx {
     pub fn compose(&self, to: &Target, screen: &Source, turn: u32, cursor: Option<(&Source, (i32, i32))>) {
         let (w, h) = (to.size.0 as f32, to.size.1 as f32);
         let view = D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: w, Height: h, MinDepth: 0.0, MaxDepth: 1.0 };
-        let k = |turn| Constants { size: [w, h], radius: h.min(w) * 0.022, turn };
-        self.draw(to, &self.screen, screen, view, k(turn), false);
+        let k = |turn| Constants { size: [w, h], radius: h.min(w) * 0.022, turn, ..Default::default() };
+        self.draw(to, &self.screen, &screen.view, view, k(turn), false);
         if let Some((image, (x, y))) = cursor {
             let view = D3D11_VIEWPORT {
                 TopLeftX: x as f32,
@@ -250,7 +266,7 @@ impl Gfx {
                 Height: image.size.1 as f32,
                 ..view
             };
-            self.draw(to, &self.picture, image, view, k(0), true);
+            self.draw(to, &self.picture, &image.view, view, k(0), true);
         }
         unsafe { self.ctx.Flush() };
     }
@@ -263,11 +279,65 @@ impl Gfx {
     pub fn show(&self, to: &Target, p: &Pixmap) -> Result<()> {
         let from = self.source((p.width(), p.height()), DXGI_FORMAT_R8G8B8A8_UNORM, Some(p.data()))?;
         let view = D3D11_VIEWPORT { Width: to.size.0 as f32, Height: to.size.1 as f32, MaxDepth: 1.0, ..Default::default() };
-        let k = Constants { size: [0.0; 2], radius: 0.0, turn: 0 };
-        self.draw(to, &self.picture, &from, view, k, false);
+        let k = Constants::default();
+        self.draw(to, &self.picture, &from.view, view, k, false);
         unsafe { self.ctx.Flush() };
         Ok(())
     }
+}
+
+/// Taking pictures of the headset's view.
+impl Gfx {
+    /// Cuts `window` out of an eye's view. `light` says the view's values are
+    /// light, as the graphics card returns for sRGB and HDR textures.
+    pub fn develop(&self, to: &Target, eye: &ID3D11ShaderResourceView, window: &glam::Mat3, light: bool) {
+        let row = |v: glam::Vec3, w: f32| [v.x, v.y, v.z, w];
+        let photo = [row(window.x_axis, light as u32 as f32), row(window.y_axis, 0.0), row(window.z_axis, 0.0)];
+        self.draw(to, &self.photograph, eye, full(to.size), Constants { photo, ..Default::default() }, false);
+    }
+
+    /// A smaller copy with the same rounded, lit edges as the screens.
+    pub fn print(&self, photo: &Target, most: u32) -> Result<Target> {
+        let (w, h) = photo.size;
+        let scale = (most as f32 / w.max(h) as f32).min(1.0);
+        let small = |v: u32| ((v as f32 * scale) as u32).max(8);
+        let to = self.target((small(w), small(h)))?;
+        let mut view = None;
+        unsafe { self.device.CreateShaderResourceView(&photo.texture, None, Some(&mut view))? };
+        let size = [to.size.0 as f32, to.size.1 as f32];
+        let k = Constants { size, radius: size[0].min(size[1]) * 0.05, ..Default::default() };
+        self.draw(&to, &self.screen, &view.expect("a view"), full(to.size), k, false);
+        unsafe { self.ctx.Flush() };
+        Ok(to)
+    }
+
+    /// Fetches a target's pixels, as solid RGBA. Waits for the graphics card.
+    pub fn read(&self, t: &Target) -> Result<Vec<u8>> {
+        let d = D3D11_TEXTURE2D_DESC {
+            Usage: D3D11_USAGE_STAGING,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            ..desc(t.size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_FLAG(0), false)
+        };
+        unsafe {
+            let mut copy = None;
+            self.device.CreateTexture2D(&d, None, Some(&mut copy))?;
+            let copy = copy.expect("a texture");
+            self.ctx.CopyResource(&copy, &t.texture);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            let mut out = Vec::with_capacity(t.size.0 as usize * t.size.1 as usize * 4);
+            for y in 0..t.size.1 as usize {
+                let row = std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), t.size.0 as usize * 4);
+                out.extend(row.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]));
+            }
+            self.ctx.Unmap(&copy, 0);
+            Ok(out)
+        }
+    }
+}
+
+fn full(size: (u32, u32)) -> D3D11_VIEWPORT {
+    D3D11_VIEWPORT { Width: size.0 as f32, Height: size.1 as f32, MaxDepth: 1.0, ..Default::default() }
 }
 
 #[cfg(test)]
@@ -319,6 +389,30 @@ mod tests {
         assert_eq!(at(105, 55), [255; 4], "cursor");
         assert_eq!(at(50, 100), [200, 0, 0, 255], "top is the left of the source");
         assert_eq!(at(50, 300), [0, 0, 200, 255]);
+    }
+
+    /// Takes the middle of a view that is red, green and blue from left to right.
+    #[test]
+    fn a_picture_is_cut_out_of_the_view_with_true_colours() {
+        let g = unsafe {
+            let f: IDXGIFactory1 = CreateDXGIFactory1().unwrap();
+            Gfx::new(&f.EnumAdapters1(0).unwrap()).unwrap()
+        };
+        let stripe = |i: usize| [[128u8, 0, 0, 0], [0, 128, 0, 0], [0, 0, 128, 0]][(i % 300) / 100];
+        let data: Vec<u8> = (0..300 * 100).flat_map(stripe).collect();
+        let window = glam::Mat3::from_cols(glam::Vec3::new(0.5, 0.0, 0.0), glam::Vec3::new(0.0, 0.5, 0.0), glam::Vec3::new(0.25, 0.25, 1.0));
+        for (format, light) in [(DXGI_FORMAT_R8G8B8A8_UNORM, false), (DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, true)] {
+            let s = g.source((300, 100), format, Some(&data)).unwrap();
+            let t = g.target((150, 50)).unwrap();
+            g.develop(&t, &s.view, &window, light);
+            let px = g.read(&t).unwrap();
+            let at = |x: usize| <[u8; 4]>::try_from(&px[(25 * 150 + x) * 4..][..4]).unwrap();
+            let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1);
+            assert!(near(at(5), [128, 0, 0, 255]), "{:?}", at(5));
+            assert!(near(at(75), [0, 128, 0, 255]), "{:?}", at(75));
+            assert!(near(at(145), [0, 0, 128, 255]), "{:?}", at(145));
+            assert_eq!(g.print(&t, 60).unwrap().size, (60, 20));
+        }
     }
 
     #[test]

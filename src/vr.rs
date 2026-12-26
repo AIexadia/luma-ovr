@@ -109,6 +109,27 @@ impl Vr {
         index.max(0) as u32
     }
 
+    /// The eye pictures are taken from, for a head at `head`.
+    pub fn eye(&self, head: Pose, left: bool) -> vr_overlay::photo::Eye {
+        let eye = if left { sys::EVREye::EVREye_Eye_Left } else { sys::EVREye::EVREye_Eye_Right };
+        unsafe {
+            let at = call!(self.system, GetEyeToHeadTransform, eye);
+            let p = call!(self.system, GetProjectionMatrix, eye, 0.05, 100.0);
+            vr_overlay::photo::Eye { pose: head.then(Pose::from_rows(&at.m)), projection: glam::Mat4::from_cols_array_2d(&p.m).transpose() }
+        }
+    }
+
+    /// Looks up a SteamVR interface that the app can do without.
+    pub fn interface(&self, version: &CStr) -> Option<*const c_void> {
+        type Get = unsafe extern "C" fn(*const c_char, *mut i32) -> isize;
+        let mut err = 0;
+        let p = unsafe {
+            let get: Get = *self.lib.get(b"VR_GetGenericInterface\0").ok()?;
+            get(c(&format!("FnTable:{}", version.to_string_lossy())).as_ptr(), &mut err)
+        };
+        (p != 0 && err == 0).then_some(p as *const c_void)
+    }
+
     pub fn head(&self) -> Option<Pose> {
         unsafe {
             let mut p: sys::TrackedDevicePose_t = std::mem::zeroed();
@@ -196,6 +217,7 @@ impl Vr {
             pointer: set("/actions/pointer")?,
             hands: [source("/user/hand/left")?, source("/user/hand/right")?],
             aim: action("/actions/base/in/aim")?,
+            fingers: [action("/actions/base/in/fingers_left")?, action("/actions/base/in/fingers_right")?],
             haptic: action("/actions/base/out/haptic")?,
             click: action("/actions/pointer/in/click")?,
             right_click: action("/actions/pointer/in/right_click")?,
@@ -331,6 +353,7 @@ pub struct Input {
     pointer: u64,
     hands: [u64; 2],
     aim: u64,
+    fingers: [u64; 2],
     haptic: u64,
     click: u64,
     right_click: u64,
@@ -350,6 +373,8 @@ pub struct HandInput {
     /// Grip force on Index controllers, 0 to 1.
     pub squeeze: f32,
     pub stick: Vec2,
+    /// How curled each finger is, thumb first, 0 to 1. None if not sensed.
+    pub fingers: Option<[f32; 5]>,
 }
 
 impl Input {
@@ -371,9 +396,21 @@ impl Input {
         unsafe {
             call!(self.api, UpdateActionState, sets.as_mut_ptr(), size_of::<sys::VRActiveActionSet_t>() as u32, sets.len() as u32);
         }
-        [0, 1].map(|i| self.hand(self.hands[i]))
+        [0, 1].map(|i| HandInput { fingers: self.fingers(self.fingers[i]), ..self.hand(self.hands[i]) })
     }
 
+    fn fingers(&self, action: u64) -> Option<[f32; 5]> {
+        unsafe {
+            let mut a: sys::InputSkeletalActionData_t = std::mem::zeroed();
+            let e = call!(self.api, GetSkeletalActionData, action, &mut a, size_of_val(&a) as u32);
+            if e != 0 || !a.bActive {
+                return None;
+            }
+            let mut s: sys::VRSkeletalSummaryData_t = std::mem::zeroed();
+            let e = call!(self.api, GetSkeletalSummaryData, action, sys::EVRSummaryType::EVRSummaryType_VRSummaryType_FromDevice, &mut s);
+            (e == 0).then_some(s.flFingerCurl)
+        }
+    }
 
     fn hand(&self, hand: u64) -> HandInput {
         unsafe {
@@ -399,6 +436,7 @@ impl Input {
                 grab: digital(self.grab),
                 squeeze: analog(self.squeeze).x,
                 stick: analog(self.stick),
+                fingers: None,
             }
         }
     }

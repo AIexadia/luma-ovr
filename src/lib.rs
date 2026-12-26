@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod cursor;
+pub mod photo;
 pub mod place;
 pub mod pointer;
 pub mod space;
