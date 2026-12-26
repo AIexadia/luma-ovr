@@ -1,0 +1,13 @@
+name: Notification check
+on: push
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --bin vr-overlay -- --ignored --nocapture a_real_notification

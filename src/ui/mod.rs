@@ -4,6 +4,7 @@ mod dashboard;
 mod draw;
 mod settings;
 mod toolbar;
+pub mod wrist;
 
 pub use dashboard::Dashboard;
 pub use draw::{Canvas, Rect};
