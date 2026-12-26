@@ -9,7 +9,7 @@ const KEY: f32 = 84.0;
 const TOP: f32 = 36.0;
 
 impl Panel for Toolbar {
-    const SIZE: (u32, u32) = (888, 168);
+    const SIZE: (u32, u32) = (986, 168);
 
     fn targets(&self, _: &View) -> Vec<(Action, Rect)> {
         let key = |i: usize, w: f32| Rect::new(24.0 + 432.0 + i as f32 * (KEY + 14.0), TOP, w, KEY);
@@ -18,14 +18,15 @@ impl Panel for Toolbar {
             (Action::NextMonitor, Rect::new(272.0, TOP, 170.0, KEY)),
             (Action::Smaller, key(0, KEY)),
             (Action::Bigger, key(1, KEY)),
-            (Action::ToggleLock, key(2, KEY)),
-            (Action::ToggleVisible, key(3, KEY)),
+            (Action::Curve, key(2, KEY)),
+            (Action::ToggleLock, key(3, KEY)),
+            (Action::ToggleVisible, key(4, KEY)),
         ]
     }
 
     fn draw(&self, view: &View, touch: Touch) -> Pixmap {
         let mut c = Canvas::new(Self::SIZE.0, Self::SIZE.1);
-        let body = Rect::new(20.0, 14.0, 848.0, 128.0);
+        let body = Rect::new(20.0, 14.0, 946.0, 128.0);
         c.shadow(body, 42.0, 26.0, 6.0, 120);
         c.glass(body, 42.0);
         for (action, r) in self.targets(view) {
@@ -53,6 +54,7 @@ impl Panel for Toolbar {
                     let path = match action {
                         Action::Smaller => icon::MINUS,
                         Action::Bigger => icon::PLUS,
+                        Action::Curve => icon::CURVES[view.curve.min(2)],
                         Action::ToggleLock if view.locked => icon::LOCK,
                         Action::ToggleLock => icon::UNLOCK,
                         _ => icon::HIDE,

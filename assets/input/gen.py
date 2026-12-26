@@ -5,7 +5,7 @@ P, B = "/actions/pointer/in/", "/actions/base/in/"
 buttons = ["click", "right_click", "middle_click", "grab"]
 controllers = {
     # button: (path without hand, or a (left, right) pair, mode, input name)
-    "knuckles": {"click": ("trigger", "button", "click"), "grab": ("grip", "grab", "grab"),
+    "knuckles": {"click": ("trigger", "button", "click"), "force": "grip",
                  "right_click": ("a", "button", "click"), "middle_click": ("b", "button", "click"),
                  "stick": ("thumbstick", "joystick")},
     "oculus_touch": {"click": ("trigger", "button", "click"), "grab": ("grip", "button", "click"),
@@ -19,12 +19,13 @@ manifest = {
     "default_bindings": [{"controller_type": c, "binding_url": f"{c}.json"} for c in controllers],
     "actions": [{"name": P + b, "type": "boolean", "requirement": "suggested"} for b in buttons]
     + [{"name": P + "stick", "type": "vector2", "requirement": "suggested"},
+       {"name": P + "squeeze", "type": "vector1", "requirement": "optional"},
        {"name": B + "aim", "type": "pose", "requirement": "mandatory"},
        {"name": "/actions/base/out/haptic", "type": "vibration", "requirement": "optional"}],
     "action_sets": [{"name": "/actions/base", "usage": "leftright"}, {"name": "/actions/pointer", "usage": "leftright"}],
     "localization": [{"language_tag": "en_US", "/actions/base": "Always on", "/actions/pointer": "While pointing at a screen",
         P + "click": "Left click", P + "right_click": "Right click", P + "middle_click": "Middle click",
-        P + "grab": "Grab and move", P + "stick": "Scroll, or push and resize while grabbing",
+        P + "grab": "Grab and move", P + "squeeze": "Grab by squeezing hard", P + "stick": "Scroll, or push and resize while grabbing",
         B + "aim": "Pointer", "/actions/base/out/haptic": "Feedback"}],
 }
 (here / "actions.json").write_text(json.dumps(manifest, indent=2) + "\n")
@@ -32,7 +33,9 @@ for name, c in controllers.items():
     pointer, poses, haptics = [], [], []
     for i, hand in enumerate(["left", "right"]):
         root = f"/user/hand/{hand}"
-        for b in buttons:
+        if "force" in c:
+            pointer.append({"path": f"{root}/input/{c['force']}", "mode": "force_sensor", "inputs": {"force": {"output": P + "squeeze"}}})
+        for b in (b for b in buttons if b in c):
             path, mode, inp = c[b]
             path = path if isinstance(path, str) else path[i]
             pointer.append({"path": f"{root}/input/{path}", "mode": mode, "inputs": {inp: {"output": P + b}}})

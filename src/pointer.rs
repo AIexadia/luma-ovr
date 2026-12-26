@@ -66,6 +66,19 @@ impl Fresh {
     }
 }
 
+/// Turns grip force into a firm grab that is not dropped by easing off a bit.
+#[derive(Default)]
+pub struct Squeeze {
+    held: bool,
+}
+
+impl Squeeze {
+    pub fn update(&mut self, force: f32, needed: f32) -> bool {
+        self.held = force >= if self.held { needed * 0.45 } else { needed };
+        self.held
+    }
+}
+
 /// Accumulates thumbstick deflection into whole wheel steps.
 #[derive(Default)]
 pub struct Wheel {
@@ -126,6 +139,16 @@ mod tests {
         }
         assert_eq!(f.filter([false; 4]), [false; 4]);
         assert_eq!(f.filter(trigger), trigger);
+    }
+
+    #[test]
+    fn grabbing_needs_a_firm_squeeze_but_holding_does_not() {
+        let mut s = Squeeze::default();
+        assert!(!s.update(0.5, 0.7));
+        assert!(s.update(0.75, 0.7));
+        assert!(s.update(0.4, 0.7));
+        assert!(!s.update(0.2, 0.7));
+        assert!(!s.update(0.5, 0.7));
     }
 
     #[test]

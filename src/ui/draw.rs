@@ -50,6 +50,12 @@ pub enum Key {
 pub mod icon {
     pub const MINUS: &str = "M5 12h14";
     pub const PLUS: &str = "M12 5v14M5 12h14";
+    /// Flat, gentle, strong.
+    pub const CURVES: [&str; 3] = [
+        "M3 7h18v10H3z",
+        "M3 6q9 3 18 0v12q-9-3-18 0z",
+        "M3 4q9 7 18 0v16q-9-7-18 0z",
+    ];
     pub const LOCK: &str = "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3";
     pub const UNLOCK: &str = "M6 11h12v9H6zM8.5 11V7a3.5 3.5 0 0 1 6.8-1.2";
     pub const HIDE: &str = "M2 12s4-6.5 10-6.5S22 12 22 12s-4 6.5-10 6.5S2 12 2 12zM12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5M4 20L20 4";

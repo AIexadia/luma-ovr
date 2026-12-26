@@ -17,6 +17,7 @@ pub enum Action {
     NextMonitor,
     Smaller,
     Bigger,
+    Curve,
     ToggleLock,
     ToggleVisible,
     BringHere,
@@ -34,6 +35,8 @@ pub struct View {
     pub monitor: usize,
     pub monitors: usize,
     pub width: f32,
+    /// 0 is flat; higher is more curved.
+    pub curve: usize,
     pub locked: bool,
     pub visible: bool,
     /// Something that went wrong, in words the person can act on.

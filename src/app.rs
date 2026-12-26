@@ -7,8 +7,8 @@ use crate::vr::{lay_beam, HandInput, Input, Mouse, Overlay, Vr};
 use glam::{Vec2, Vec3};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use vr_overlay::config::{Config, MAX_WIDTH, MIN_WIDTH};
-use vr_overlay::pointer::{to_absolute, ClickSteady, Fresh, Wheel};
+use vr_overlay::config::{Config, CURVES, MAX_WIDTH, MIN_WIDTH};
+use vr_overlay::pointer::{to_absolute, ClickSteady, Fresh, Squeeze, Wheel};
 use vr_overlay::space::{hit_panel, hit_plane, Hit, Pose, Ray};
 use vr_overlay::ui::{self, Action, Dashboard, Panel, Toolbar, Touch, View};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1};
@@ -40,6 +40,7 @@ struct Hand {
     /// Buttons already down when the hand arrived are ignored until released:
     /// a shot fired in a game must not click the desktop.
     fresh: Fresh,
+    squeeze: Squeeze,
     steady: ClickSteady,
     wheel: (Wheel, Wheel),
     repeat_at: Instant,
@@ -64,6 +65,8 @@ pub struct App {
     config_path: PathBuf,
     save_at: Option<Instant>,
     place: Option<Pose>,
+    /// Where a carried screen is gliding to.
+    target: Option<Pose>,
     drawn_toolbar: Option<(View, Touch)>,
     drawn_dashboard: Option<(View, Touch)>,
     dashboard_touch: Touch,
@@ -116,6 +119,7 @@ impl App {
                 last: HandInput::default(),
                 pointing: false,
                 fresh: Fresh::default(),
+                squeeze: Squeeze::default(),
                 steady: ClickSteady::default(),
                 wheel: Default::default(),
                 repeat_at: Instant::now(),
@@ -141,6 +145,7 @@ impl App {
             config_path,
             save_at: None,
             place: None,
+            target: None,
             drawn_toolbar: None,
             drawn_dashboard: None,
             dashboard_touch: Touch::default(),
@@ -206,6 +211,7 @@ impl App {
         } else {
             self.stand_down();
         }
+        self.glide(dt);
         self.draw()?;
         if self.save_at.is_some_and(|t| Instant::now() >= t) {
             self.save();
@@ -227,7 +233,10 @@ impl App {
         let bar = self.toolbar_pose(screen);
         match held {
             // A drag may run past the edge of the screen without dropping.
-            Held::Mouse(_) => return hit_plane(ray, screen, self.size()).map(|h| (Spot::Screen, h)),
+            Held::Mouse(_) => {
+                let hit = self.hit_screen(ray, screen).or_else(|| hit_plane(ray, screen, self.size()));
+                return hit.map(|h| (Spot::Screen, h));
+            }
             Held::Panel { .. } => {
                 // Held from any side: it may be turned edge-on or away.
                 let distance = ray.origin.distance(screen.pos);
@@ -241,7 +250,30 @@ impl App {
             let (x, y) = (h.uv.x * Toolbar::SIZE.0 as f32, h.uv.y * Toolbar::SIZE.1 as f32);
             return Some((Spot::Toolbar(Toolbar.hit(&self.view(), x, y)), h));
         }
-        hit_panel(ray, screen, self.size()).map(|h| (Spot::Screen, h))
+        self.hit_screen(ray, screen).map(|h| (Spot::Screen, h))
+    }
+
+    fn hit_screen(&self, ray: Ray, screen: Pose) -> Option<Hit> {
+        if self.config.curve > 0.0 {
+            self.screen.hit(ray, screen, self.size().y)
+        } else {
+            hit_panel(ray, screen, self.size())
+        }
+    }
+
+    /// Eases the screen towards where the hand is taking it, and lets it come
+    /// to rest after the hand lets go.
+    fn glide(&mut self, dt: f32) {
+        let (Some(place), Some(target)) = (self.place, self.target) else { return };
+        let next = place.glide(target, dt, self.config.glide);
+        let held = self.hands.iter().any(|h| matches!(h.held, Held::Panel { .. }));
+        if next.near(target) && !held {
+            self.place = Some(target);
+            self.target = None;
+        } else {
+            self.place = Some(next);
+        }
+        self.changed();
     }
 
     fn handle_hand(&mut self, i: usize, mut now: HandInput, head: Pose, dt: f32) {
@@ -262,6 +294,7 @@ impl App {
             self.hands[i].fresh.arrive();
             self.input.buzz(i, 0.15);
         }
+        now.grab |= self.hands[i].squeeze.update(now.squeeze, self.config.grip_force);
         [now.click, now.right, now.middle, now.grab] =
             self.hands[i].fresh.filter([now.click, now.right, now.middle, now.grab]);
         let last = std::mem::replace(&mut self.hands[i].last, now);
@@ -382,8 +415,7 @@ impl App {
             self.resize(stick.x, dt);
         }
         self.hands[i].held = Held::Panel { offset, trigger };
-        self.place = Some(aim.then(offset));
-        self.changed();
+        self.target = Some(aim.then(offset));
     }
 
     fn resize(&mut self, direction: f32, dt: f32) {
@@ -460,10 +492,12 @@ impl App {
     fn act(&mut self, a: Action, head: Pose) {
         match a {
             Action::Grab | Action::Smaller | Action::Bigger => return,
+            Action::Curve => self.config.curve = CURVES[(self.config.curve_step() + 1) % CURVES.len()],
             Action::ToggleLock => self.config.locked = !self.config.locked,
             Action::ToggleVisible => self.config.visible = !self.config.visible,
             Action::BringHere => {
                 self.place = Some(Pose::in_front_of(head, 1.4));
+                self.target = None;
                 self.config.visible = true;
             }
             Action::NextMonitor => self.next_monitor(),
@@ -517,6 +551,7 @@ impl App {
             monitors: self.monitor_count,
             // Rounded so the panels are not redrawn for changes nobody can read.
             width: (self.config.width * 10.0).round() / 10.0,
+            curve: self.config.curve_step(),
             locked: self.config.locked,
             visible: self.config.visible,
             notice: (self.config.visible && self.capture.blocked()).then(|| "Waiting for Windows to share this monitor".to_string()),
@@ -554,6 +589,7 @@ impl App {
         }
         if let Some(place) = self.place {
             self.screen.width(self.config.width);
+            self.screen.curve(self.config.curve);
             self.screen.place(place);
             self.toolbar.place(self.toolbar_pose(place));
         }

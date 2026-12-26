@@ -28,6 +28,15 @@
     "/actions/pointer": {
       "sources": [
         {
+          "path": "/user/hand/left/input/grip",
+          "mode": "force_sensor",
+          "inputs": {
+            "force": {
+              "output": "/actions/pointer/in/squeeze"
+            }
+          }
+        },
+        {
           "path": "/user/hand/left/input/trigger",
           "mode": "button",
           "inputs": {
@@ -55,20 +64,20 @@
           }
         },
         {
-          "path": "/user/hand/left/input/grip",
-          "mode": "grab",
-          "inputs": {
-            "grab": {
-              "output": "/actions/pointer/in/grab"
-            }
-          }
-        },
-        {
           "path": "/user/hand/left/input/thumbstick",
           "mode": "joystick",
           "inputs": {
             "position": {
               "output": "/actions/pointer/in/stick"
+            }
+          }
+        },
+        {
+          "path": "/user/hand/right/input/grip",
+          "mode": "force_sensor",
+          "inputs": {
+            "force": {
+              "output": "/actions/pointer/in/squeeze"
             }
           }
         },
@@ -96,15 +105,6 @@
           "inputs": {
             "click": {
               "output": "/actions/pointer/in/middle_click"
-            }
-          }
-        },
-        {
-          "path": "/user/hand/right/input/grip",
-          "mode": "grab",
-          "inputs": {
-            "grab": {
-              "output": "/actions/pointer/in/grab"
             }
           }
         },

@@ -40,6 +40,11 @@
       "requirement": "suggested"
     },
     {
+      "name": "/actions/pointer/in/squeeze",
+      "type": "vector1",
+      "requirement": "optional"
+    },
+    {
       "name": "/actions/base/in/aim",
       "type": "pose",
       "requirement": "mandatory"
@@ -69,6 +74,7 @@
       "/actions/pointer/in/right_click": "Right click",
       "/actions/pointer/in/middle_click": "Middle click",
       "/actions/pointer/in/grab": "Grab and move",
+      "/actions/pointer/in/squeeze": "Grab by squeezing hard",
       "/actions/pointer/in/stick": "Scroll, or push and resize while grabbing",
       "/actions/base/in/aim": "Pointer",
       "/actions/base/out/haptic": "Feedback"

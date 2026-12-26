@@ -14,13 +14,17 @@ works, with more on the way.
 | Left click | trigger | trigger | trigger |
 | Right click | A | X / A | menu |
 | Middle click | B | Y / B | press trackpad |
-| Grab and move | grip | grip | grip |
+| Grab and move | squeeze the grip hard | grip | grip |
 | Scroll | thumbstick | thumbstick | trackpad |
 
 While grabbing, push the stick up or down to move the screen away or closer,
 and left or right to resize it. The orange bar under the screen also grabs it.
 If you lose the screen, open the SteamVR dashboard, choose the VR Overlay tab
 and press **Bring it here**.
+
+The app has no page for these yet, but `settings.json` holds `grip_force` (how
+hard to squeeze, 0 to 1) and `glide` (how softly a carried screen follows, in
+seconds). Edit them while the app is closed.
 
 Buttons can be changed in SteamVR's controller settings. Settings are kept in
 `settings.json` next to the app, and problems are noted in `log.txt`. To remove

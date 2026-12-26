@@ -42,6 +42,21 @@ impl Pose {
         Pose { pos: self.pos + self.rot * local, rot: self.rot }
     }
 
+    /// One step of a smooth approach to `target`. `lag` is roughly how many
+    /// seconds behind it stays, whatever the frame rate.
+    pub fn glide(self, target: Pose, dt: f32, lag: f32) -> Pose {
+        if lag <= 0.0 {
+            return target;
+        }
+        let t = 1.0 - (-dt / lag).exp();
+        Pose { pos: self.pos.lerp(target.pos, t), rot: self.rot.slerp(target.rot, t).normalize() }
+    }
+
+    /// Too close to tell apart by eye.
+    pub fn near(self, other: Pose) -> bool {
+        self.pos.distance(other.pos) < 2e-4 && self.rot.dot(other.rot).abs() > 0.999_999
+    }
+
     pub fn is_sane(self) -> bool {
         self.pos.is_finite() && self.rot.is_finite() && (self.rot.length() - 1.0).abs() < 0.01
     }
@@ -159,6 +174,18 @@ mod tests {
         let back = hand.then(held);
         assert!(back.pos.distance(tilted().pos) < 1e-5);
         assert!(back.rot.dot(tilted().rot).abs() > 0.99999);
+    }
+
+    #[test]
+    fn gliding_arrives_at_the_same_pace_at_any_frame_rate() {
+        let run = |fps: i32| {
+            (0..fps / 5).fold(Pose::IDENTITY, |p, _| p.glide(tilted(), 1.0 / fps as f32, 0.16))
+        };
+        let (slow, fast) = (run(60), run(120));
+        assert!(slow.pos.distance(fast.pos) < 0.01);
+        assert!(!slow.near(tilted()));
+        let done = (0..300).fold(Pose::IDENTITY, |p, _| p.glide(tilted(), 1.0 / 90.0, 0.16));
+        assert!(done.near(tilted()));
     }
 
     #[test]

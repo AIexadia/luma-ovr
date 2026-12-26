@@ -4,7 +4,7 @@ use crate::openvr_sys::{self as sys, EVRInputError, EVROverlayError, VROverlayFl
 use glam::{Vec2, Vec3};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::Path;
-use vr_overlay::space::Pose;
+use vr_overlay::space::{Hit, Pose, Ray};
 
 /// Positions are kept in the tracking system's own room coordinates. Those do
 /// not change when the play space is recentred or dragged, so screens stay put.
@@ -201,6 +201,7 @@ impl Vr {
             right_click: action("/actions/pointer/in/right_click")?,
             middle_click: action("/actions/pointer/in/middle_click")?,
             grab: action("/actions/pointer/in/grab")?,
+            squeeze: action("/actions/pointer/in/squeeze")?,
             stick: action("/actions/pointer/in/stick")?,
         })
     }
@@ -274,6 +275,29 @@ impl Overlay {
         unsafe { call!(self.api, SetOverlayTransformAbsolute, self.handle, ROOM, &mut rows(p)) };
     }
 
+    pub fn curve(&self, amount: f32) {
+        unsafe { call!(self.api, SetOverlayCurvature, self.handle, amount) };
+    }
+
+    /// Asks SteamVR where a ray meets the panel as drawn, curve included.
+    pub fn hit(&self, ray: Ray, panel: Pose, height: f32) -> Option<Hit> {
+        if ray.dir.dot(panel.rot * Vec3::Z) >= 0.0 {
+            return None;
+        }
+        let v = |v: Vec3| sys::HmdVector3_t { v: v.to_array() };
+        let mut ask = sys::VROverlayIntersectionParams_t { vSource: v(ray.origin), vDirection: v(ray.dir), eOrigin: ROOM };
+        unsafe {
+            let mut r: sys::VROverlayIntersectionResults_t = std::mem::zeroed();
+            if !call!(self.api, ComputeOverlayIntersection, self.handle, &mut ask, &mut r) {
+                return None;
+            }
+            // The curve only bends sideways, so height is read off the point.
+            let point = Vec3::from_array(r.vPoint.v);
+            let y = (panel.rot.inverse() * (point - panel.pos)).y;
+            Some(Hit { uv: Vec2::new(r.vUVs.v[0], 0.5 - y / height), distance: r.fDistance, point })
+        }
+    }
+
     /// `texture` is an ID3D11Texture2D pointer.
     pub fn texture(&self, texture: *mut c_void) -> Result<(), String> {
         let mut t = sys::Texture_t {
@@ -327,6 +351,7 @@ pub struct Input {
     right_click: u64,
     middle_click: u64,
     grab: u64,
+    squeeze: u64,
     stick: u64,
 }
 
@@ -337,6 +362,8 @@ pub struct HandInput {
     pub right: bool,
     pub middle: bool,
     pub grab: bool,
+    /// Grip force on Index controllers, 0 to 1.
+    pub squeeze: f32,
     pub stick: Vec2,
 }
 
@@ -374,15 +401,19 @@ impl Input {
             let e = call!(self.api, GetPoseActionDataForNextFrame, self.aim, ROOM, &mut pose, size_of_val(&pose) as u32, hand);
             let aim = (e == 0 && pose.bActive && pose.pose.bPoseIsValid)
                 .then(|| Pose::from_rows(&pose.pose.mDeviceToAbsoluteTracking.m));
-            let mut s: sys::InputAnalogActionData_t = std::mem::zeroed();
-            let e = call!(self.api, GetAnalogActionData, self.stick, &mut s, size_of_val(&s) as u32, hand);
+            let analog = |action| {
+                let mut s: sys::InputAnalogActionData_t = std::mem::zeroed();
+                let e = call!(self.api, GetAnalogActionData, action, &mut s, size_of_val(&s) as u32, hand);
+                if e == 0 && s.bActive { Vec2::new(s.x, s.y) } else { Vec2::ZERO }
+            };
             HandInput {
                 aim,
                 click: digital(self.click),
                 right: digital(self.right_click),
                 middle: digital(self.middle_click),
                 grab: digital(self.grab),
-                stick: if e == 0 && s.bActive { Vec2::new(s.x, s.y) } else { Vec2::ZERO },
+                squeeze: analog(self.squeeze).x,
+                stick: analog(self.stick),
             }
         }
     }
