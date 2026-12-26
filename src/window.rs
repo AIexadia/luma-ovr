@@ -244,10 +244,6 @@ pub static DESK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// the next still uses what was found.
 #[cfg(test)]
 pub fn stay_ready() {
-    if std::env::var_os("OLD_COM").is_some() {
-        let _ = unsafe { windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED) };
-        return;
-    }
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| drop(unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() }));
 }

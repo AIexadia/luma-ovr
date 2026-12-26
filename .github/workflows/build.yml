@@ -23,16 +23,6 @@ jobs:
             target
           key: windows-${{ hashFiles('Cargo.lock') }}
       - run: cargo test --release --locked -- --show-output
-      - name: TEMPORARY repeat
-        shell: bash
-        run: |
-          set +e
-          t() { OLD_COM=$1 cargo test --release --locked --bin vr-overlay -- $2 >o 2>&1; r=$?; echo "RESULT com='$1' $2 -> $r"; [ $r = 0 ] || grep -E "panicked|FAILED|exit code|STATUS" o; }
-          for i in 1 2 3 4; do t 1 --test-threads=1; done
-          for i in 1 2 3 4 5 6; do for a in --test-threads=1 --test-threads=4; do
-            env -u OLD_COM cargo test --release --locked --bin vr-overlay -- $a >o 2>&1; r=$?; echo "RESULT new $a -> $r"; [ $r = 0 ] || grep -E "panicked|FAILED|exit code|STATUS" o
-          done; done
-          exit 0
       - run: cargo build --release --locked
       - name: Lay out the folder people unzip
         shell: bash
