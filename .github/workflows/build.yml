@@ -38,6 +38,7 @@ jobs:
           cp assets/fonts/Sora-OFL.txt "$out/licenses/Sora.txt"
       # One rolling test build, replaced on every push, so old ones never pile up.
       - name: Publish the test build
+        if: github.ref == 'refs/heads/first-screen'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

@@ -111,6 +111,9 @@ pub enum Pointer {
     Held(f32, f32),
     /// Trigger released. Not sent if the press was cancelled.
     Up(f32, f32),
+    /// The thumbstick while pointing here, in rows to move; up is positive.
+    /// Comes in addition to `Hover`.
+    Scroll(f32),
     /// No longer pointing here, or the press was cancelled.
     Leave,
 }
