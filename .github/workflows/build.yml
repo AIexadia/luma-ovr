@@ -26,11 +26,13 @@ jobs:
       - name: TEMPORARY repeat
         shell: bash
         run: |
-          exe=$(ls -t target/release/build/vr-overlay/*/out/vr_overlay-*.exe target/release/deps/vr_overlay-*.exe 2>/dev/null)
-          for e in $exe; do "$e" --list | grep -q game::tests && bin="$e"; done
-          for i in 1 2 3 4; do OLD_COM=1 "$bin" --test-threads=1 >/dev/null 2>&1 && echo "OLD ok" || echo "OLD crashed $?"; done
-          for i in 1 2 3 4 5 6; do "$bin" --test-threads=1 >o 2>&1 && echo "NEW ok" || { echo "NEW failed $?"; tail -30 o; }; done
-          for i in 1 2 3 4 5 6; do "$bin" >o 2>&1 && echo "NEW parallel ok" || { echo "NEW parallel failed $?"; tail -30 o; }; done
+          set +e
+          t() { OLD_COM=$1 cargo test --release --locked --bin vr-overlay -- $2 >o 2>&1; r=$?; echo "RESULT com='$1' $2 -> $r"; [ $r = 0 ] || grep -E "panicked|FAILED|exit code|STATUS" o; }
+          for i in 1 2 3 4; do t 1 --test-threads=1; done
+          for i in 1 2 3 4 5 6; do for a in --test-threads=1 --test-threads=4; do
+            env -u OLD_COM cargo test --release --locked --bin vr-overlay -- $a >o 2>&1; r=$?; echo "RESULT new $a -> $r"; [ $r = 0 ] || grep -E "panicked|FAILED|exit code|STATUS" o
+          done; done
+          exit 0
       - run: cargo build --release --locked
       - name: Lay out the folder people unzip
         shell: bash
