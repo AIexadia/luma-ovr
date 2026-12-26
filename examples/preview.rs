@@ -17,4 +17,40 @@ fn main() {
     ui::dot(v.config.accent).save_png("preview/dot.png").unwrap();
     Settings.draw(&v, Touch::default()).save_png("preview/settings-2.png").unwrap();
     ui::beam().save_png("preview/beam.png").unwrap();
+    keyboard();
+}
+
+fn keyboard() {
+    use vr_overlay::keys::{layout, Line, Typing};
+    use vr_overlay::ui::keyboard::{Board, Mode, Scene, Spot};
+    let (keys, mut typing, mut line) = (layout(), Typing::default(), Line::default());
+    let key = |x: f32, row: usize| keys.iter().position(|k| k.row == row && k.x <= x && x < k.x + k.w).unwrap();
+    "meet you on the rooftop".chars().for_each(|c| line.insert(c));
+    let scene = |name: &str, mode, limit, hint, warn, typing: &Typing| {
+        let mut board = Board::new(&keys);
+        let s = Scene {
+            accent: ui::ACCENTS[0],
+            keys: &keys,
+            typing,
+            line: &line,
+            limit,
+            mode,
+            device: "Left hand",
+            slack: 0.15,
+            hint,
+            warn,
+            hover: [None, Some(Spot::Key(key(6.0, 1)))],
+            pressed: [None; 2],
+        };
+        board.draw(&s).unwrap().save_png(format!("preview/{name}.png")).unwrap();
+    };
+    scene("keyboard", Mode::Free, None, "Stays where you put it. Grab the bar at the bottom to move it.", false, &typing);
+    let shift = key(0.0, 3);
+    for _ in 0..2 {
+        typing.press(0, &keys[shift]);
+    }
+    scene("keyboard-chat", Mode::Follow, Some(144), "Shows above your head in VRChat as you type. Enter finishes the message.", false, &typing);
+    typing.clear();
+    typing.press(0, &keys[key(11.5, 4)]);
+    scene("keyboard-fn", Mode::Locked, Some(144), "VRChat isn't listening. In its action menu, open Options, then OSC, and turn it on.", true, &typing);
 }

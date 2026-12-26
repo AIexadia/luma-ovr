@@ -2,6 +2,7 @@
 
 mod dashboard;
 mod draw;
+pub mod keyboard;
 mod settings;
 mod toolbar;
 
