@@ -106,13 +106,13 @@ impl Pc {
     }
 
     /// Keeps one feed per screen and fetches the pictures that are due.
-    fn update<'a>(&mut self, screens: impl Iterator<Item = (u64, &'a ScreenConfig, bool)>) {
+    fn update<'a>(&mut self, screens: impl Iterator<Item = (u64, &'a ScreenConfig, Option<u32>)>) {
         let screens: Vec<_> = screens.collect();
         self.feeds.retain(|id, f| screens.iter().any(|(i, c, _)| i == id && c.source == f.source));
-        for (id, c, wanted) in screens {
+        for (id, c, rate) in screens {
             let mut f = self.feeds.remove(&id).unwrap_or_else(|| Feed::new(c.source.clone()));
-            if wanted {
-                self.refresh(&mut f, c.fps);
+            if let Some(fps) = rate {
+                self.refresh(&mut f, fps);
             }
             self.feeds.insert(id, f);
         }

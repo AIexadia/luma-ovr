@@ -36,6 +36,8 @@ pub enum Action {
     Stay(Stays),
     NextDevice,
     ToggleSnap,
+    ToggleSavePower,
+    ToggleAutoHide,
     // The list of monitors and windows.
     Pick(usize),
     PreviousPage,

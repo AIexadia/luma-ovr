@@ -64,6 +64,10 @@ pub struct ScreenConfig {
     pub locked: bool,
     /// Line up with other screens and stand upright while being placed.
     pub snap: bool,
+    /// Take only a few pictures a second while the screen is out of view.
+    pub save_power: bool,
+    /// Fade away while the head is turned elsewhere.
+    pub auto_hide: bool,
     /// Where the screen was left, in room coordinates.
     pub place: Option<Pose>,
     pub anchor: Anchor,
@@ -79,6 +83,8 @@ impl Default for ScreenConfig {
             fps: 60,
             locked: false,
             snap: false,
+            save_power: true,
+            auto_hide: false,
             place: None,
             anchor: Anchor::Room,
         }

@@ -33,6 +33,10 @@ it. The settings hold size, curve, opacity, frame rate and:
   tracker.
 - **Snapping**: off unless you turn it on. Lines the screen up with its
   neighbours while you place it.
+- **Save power**: on unless you turn it off. A screen that is out of view is
+  only read twice a second, and is back at full speed before you see it again.
+- **Auto-hide**: off unless you turn it on. The screen fades away a second after
+  you look elsewhere and returns when you look back at its place.
 
 **Add screen** in the dashboard tab or on the wrist menu lists your monitors and
 open windows. If a window closes, its screen waits and returns with it. Menus

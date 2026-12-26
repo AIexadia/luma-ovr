@@ -10,6 +10,12 @@ const LEFT: f32 = 68.0;
 const WIDE: f32 = 704.0;
 const SLIDERS: [(Knob, &str, f32); 3] = [(Knob::Size, "Size", 380.0), (Knob::Curve, "Curve", 500.0), (Knob::Opacity, "Opacity", 620.0)];
 const STAYS: [(Stays, &str); 3] = [(Stays::InRoom, "In the room"), (Stays::Locked, "Attached"), (Stays::Follows, "Follows")];
+const SWITCHES: [(Action, &str); 4] = [
+    (Action::ToggleLock, "Lock"),
+    (Action::ToggleSnap, "Snapping"),
+    (Action::ToggleSavePower, "Save power"),
+    (Action::ToggleAutoHide, "Auto-hide"),
+];
 /// Knob radius; its centre stays this far inside the track.
 const R: f32 = 24.0;
 
@@ -27,7 +33,7 @@ fn segment(i: usize, n: usize, y: f32) -> Rect {
 }
 
 impl Panel for Settings {
-    const SIZE: (u32, u32) = (840, 1250);
+    const SIZE: (u32, u32) = (840, 1370);
 
     fn targets(&self, view: &View) -> Vec<(Action, Rect)> {
         let mut t = vec![(Action::ToggleSettings, Rect::new(696.0, 48.0, 76.0, 76.0))];
@@ -37,15 +43,16 @@ impl Panel for Settings {
             t.push((Action::NextDevice, Rect::new(LEFT + 304.0, 882.0, 400.0, 62.0)));
         }
         t.extend((0..3).map(|i| (Action::Stay(STAYS[i].0), segment(i, 3, 952.0))));
-        t.push((Action::ToggleLock, Rect::new(LEFT, 1070.0, 344.0, 108.0)));
-        t.push((Action::ToggleSnap, Rect::new(LEFT + 360.0, 1070.0, 344.0, 108.0)));
+        t.extend(SWITCHES.iter().enumerate().map(|(i, (a, _))| {
+            (*a, Rect::new(LEFT + (i % 2) as f32 * 360.0, 1070.0 + (i / 2) as f32 * 120.0, 344.0, 108.0))
+        }));
         t
     }
 
     fn draw(&self, view: &View, touch: Touch) -> Pixmap {
         let v = &view.screen;
         let mut c = Canvas::new(Self::SIZE.0, Self::SIZE.1);
-        let body = Rect::new(20.0, 14.0, 800.0, 1204.0);
+        let body = Rect::new(20.0, 14.0, 800.0, 1324.0);
         c.shadow(body, 64.0, 26.0, 6.0, 120);
         c.glass(body, 64.0);
         let title = Canvas::fit(Face::Title(400.0), 46.0, 600.0, &v.source.title());
@@ -98,8 +105,14 @@ impl Panel for Settings {
                 continue;
             }
             match action {
-                Action::ToggleLock | Action::ToggleSnap => {
-                    let (label, on) = if action == Action::ToggleLock { ("Lock", v.locked) } else { ("Snapping", v.snap) };
+                Action::ToggleLock | Action::ToggleSnap | Action::ToggleSavePower | Action::ToggleAutoHide => {
+                    let on = match action {
+                        Action::ToggleLock => v.locked,
+                        Action::ToggleSnap => v.snap,
+                        Action::ToggleSavePower => v.save_power,
+                        _ => v.auto_hide,
+                    };
+                    let label = SWITCHES.iter().find(|s| s.0 == action).map_or("", |s| s.1);
                     c.flat(r, 34.0, [255, 255, 255, if touch.hovers(action) { 30 } else { 15 }]);
                     c.text(Face::Body(600.0), 31.0, (r.x + 28.0, r.y + 54.0), INK, label);
                     c.switch(r.x + r.w - 128.0, r.y + 24.0, on, view.accent);
