@@ -37,6 +37,8 @@ it. The settings hold size, curve, opacity, frame rate and:
   only read twice a second, and is back at full speed before you see it again.
 - **Auto-hide**: off unless you turn it on. The screen fades away a second after
   you look elsewhere and returns when you look back at its place.
+- **Hide toolbar**: off unless you turn it on. Keeps the toolbar under this
+  screen out of sight. Point just below the screen for a moment to see it.
 
 **Add screen** in the dashboard tab or on the wrist menu lists your monitors and
 open windows. If a window closes, its screen waits and returns with it. Menus

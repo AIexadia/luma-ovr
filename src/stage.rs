@@ -8,7 +8,7 @@ use crate::paste::News;
 use crate::place::{Anchor, Placement};
 use crate::pointer::{ClickSteady, Fresh, Squeeze, Wheel};
 use crate::snap::snap;
-use crate::space::{beam_pose, hit_curved, hit_plane, Hit, Pose, Ray};
+use crate::space::{beam_pose, hit_curved, hit_panel, hit_plane, Hit, Pose, Ray};
 use crate::ui::{self, Action, Choice, Dashboard, Panel, Picker, Settings, Stays, Toolbar, Touch, View};
 use crate::widget::{Command, Device, Key, Mods, Pointer, Status, Widget, World};
 use glam::{Quat, Vec2, Vec3};
@@ -17,6 +17,8 @@ use tiny_skia::Pixmap;
 
 const TOOLBAR_WIDTH: f32 = 0.74;
 const SETTINGS_WIDTH: f32 = 0.46;
+/// How far to the right of the screen's middle the settings open.
+const SETTINGS_ASIDE: f32 = TOOLBAR_WIDTH * 0.24;
 const PICKER_WIDTH: f32 = 0.56;
 const REACH: f32 = 12.0;
 /// How far in front of the head new things appear.
@@ -36,6 +38,8 @@ const LOOKED_AT: (f32, f32) = (12.0, 25.0);
 const LOOK_AWAY: f32 = 1.0;
 /// Seconds over another screen before the toolbar moves there.
 const BAR_MOVES: f32 = 0.25;
+/// Seconds of pointing below a screen before its hidden toolbar comes out.
+const BAR_PEEKS: f32 = 0.3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -228,7 +232,11 @@ pub struct Stage {
     focus_wait: f32,
     bar: Fade,
     bar_idle: f32,
+    /// The screen whose hidden toolbar is pointed at, and for how long.
+    peek: Option<(u64, f32)>,
     settings: Fade,
+    /// How far the settings stand before the toolbar.
+    settings_ahead: f32,
     picker: Fade,
     picker_at: Placement,
     choices: Vec<(Source, String)>,
@@ -267,7 +275,9 @@ impl Stage {
             focus_wait: 0.0,
             bar: Fade::default(),
             bar_idle: 0.0,
+            peek: None,
             settings: Fade::default(),
+            settings_ahead: 0.0,
             picker: Fade::default(),
             picker_at: Placement::new(None, Anchor::Room),
             choices: Vec::new(),
@@ -408,6 +418,9 @@ impl Stage {
         if self.hands_taken {
             self.stand_down(pc);
         } else {
+            let below = (0..2).find_map(|i| self.below(i, frame.hands[i].aim?));
+            let waited = self.peek.filter(|p| Some(p.0) == below).map_or(0.0, |p| p.1);
+            self.peek = below.map(|id| (id, waited + self.dt));
             for (i, now) in frame.hands.into_iter().enumerate() {
                 self.handle_hand(i, now, pc);
             }
@@ -547,11 +560,16 @@ impl Stage {
         Some(s.at.pose()?.offset(Vec3::new(0.0, -(s.size().y + bar.y) / 2.0 - 0.01, 0.02)))
     }
 
-    /// The settings stand on the toolbar, in front of the screen, above the
-    /// button that opens them.
-    fn settings_pose(s: &Screen) -> Option<Pose> {
+    /// The settings stand over the toolbar, above the button that opens them.
+    fn settings_pose(&self, s: &Screen) -> Option<Pose> {
         let up = (panel_size::<Toolbar>(TOOLBAR_WIDTH).y + panel_size::<Settings>(SETTINGS_WIDTH).y) / 2.0;
-        Some(Self::toolbar_pose(s)?.offset(Vec3::new(TOOLBAR_WIDTH * 0.24, up, 0.05)))
+        Some(Self::toolbar_pose(s)?.offset(Vec3::new(SETTINGS_ASIDE, up, self.settings_ahead)))
+    }
+
+    /// How far before the toolbar the settings must stand to clear the sides of
+    /// a bent screen, which come forward past its middle.
+    fn clear_of(s: &Screen) -> f32 {
+        0.05 + bulge(s.c.width, s.c.curve, SETTINGS_ASIDE - SETTINGS_WIDTH / 2.0, SETTINGS_ASIDE + SETTINGS_WIDTH / 2.0)
     }
 
     /// Pose, size and curve of a thing that can be seen.
@@ -567,7 +585,7 @@ impl Stage {
             }
             Thing::Settings => {
                 let s = self.focused().filter(|_| self.settings.open)?;
-                Some((Self::settings_pose(s)?, panel_size::<Settings>(SETTINGS_WIDTH), 0.0))
+                Some((self.settings_pose(s)?, panel_size::<Settings>(SETTINGS_WIDTH), 0.0))
             }
             Thing::Picker => {
                 let p = self.picker_at.pose().filter(|_| self.picker.open)?;
@@ -587,16 +605,25 @@ impl Stage {
         screens.chain(panels).chain((0..self.widgets.len()).map(Thing::Widget))
     }
 
-    /// The nearest thing a hand points at.
+    /// The nearest thing a hand points at. Menus and widgets come before
+    /// screens, just as they are drawn.
     fn cast(&self, hand: usize, ray: Ray) -> Option<(Thing, Hit)> {
-        self.things()
+        let hits: Vec<(Thing, Hit)> = self
+            .things()
             .filter(|t| !matches!(t, Thing::Widget(i) if self.widgets[*i].worn_on() == Some(hand)))
             .filter_map(|t| {
                 let (pose, size, curve) = self.shape(t)?;
                 Some((t, hit_curved(ray, pose, size, curve)?))
             })
             .filter(|(_, h)| h.distance < REACH)
-            .min_by(|a, b| a.1.distance.total_cmp(&b.1.distance))
+            .collect();
+        let nearest = |of: &dyn Fn(Thing) -> bool| hits.iter().filter(|h| of(h.0)).min_by(|a, b| a.1.distance.total_cmp(&b.1.distance)).copied();
+        let above = nearest(&|t| !matches!(t, Thing::Screen(_) | Thing::Toolbar));
+        above.or_else(|| match nearest(&|_| true)? {
+            // A bent screen reaches past its own toolbar.
+            first if self.focus.is_some_and(|id| first.0 == Thing::Screen(id)) => nearest(&|t| t == Thing::Toolbar).or(Some(first)),
+            first => Some(first),
+        })
     }
 
     /// Like `cast`, but something held stays under the pointer wherever it goes.
@@ -620,6 +647,20 @@ impl Stage {
                 Some((thing, hit_curved(ray, pose, size, curve).or_else(|| hit_plane(ray, pose, size)).unwrap_or(loose)))
             }
         }
+    }
+
+    /// The screen whose hidden toolbar a free hand points at.
+    fn below(&self, hand: usize, aim: Pose) -> Option<u64> {
+        if self.hands[hand].held != Held::Nothing {
+            return None;
+        }
+        let ray = Ray::from_pose(aim);
+        let size = panel_size::<Toolbar>(TOOLBAR_WIDTH);
+        let hidden = self.screens.iter().filter(|s| s.c.hide_bar && s.live && !s.away && !self.hidden);
+        let hits = hidden.filter_map(|s| Some((s.id, hit_panel(ray, Self::toolbar_pose(s)?, size)?.distance)));
+        let (id, distance) = hits.filter(|h| h.1 < REACH).min_by(|a, b| a.1.total_cmp(&b.1))?;
+        // Not through something else.
+        self.cast(hand, ray).is_none_or(|(t, h)| t == Thing::Toolbar || h.distance > distance).then_some(id)
     }
 
     /// The button at a spot on one of the app's own panels.
@@ -929,22 +970,32 @@ impl Stage {
             Held::Carry { thing, .. } => Some(thing),
             _ => h.over.map(|o| o.0),
         };
-        let used = |t: Thing| t == Thing::Toolbar || t == Thing::Settings || self.focus.is_some_and(|id| t == Thing::Screen(id));
+        let quiet: Vec<u64> = self.screens.iter().filter(|s| s.c.hide_bar).map(|s| s.id).collect();
+        let hides = |id: u64| quiet.contains(&id);
+        // Using a screen brings out its toolbar, unless that is to stay hidden.
+        let mine = |t: Thing| self.focus.is_some_and(|id| t == Thing::Screen(id));
+        let used = |t: Thing| t == Thing::Toolbar || t == Thing::Settings || mine(t);
+        let calls = |t: Thing| used(t) && !(mine(t) && self.focus.is_some_and(hides));
+        let calling = self.hands.iter().filter_map(over).any(calls);
         let on_it = self.hands.iter().filter_map(over).any(used);
         let elsewhere = match over(&self.hands[self.active]) {
             Some(Thing::Screen(id)) if Some(id) != self.focus => Some(id),
             _ => None,
         };
-        self.bar_idle = if on_it { 0.0 } else { self.bar_idle + self.dt };
+        self.bar_idle = if calling { 0.0 } else { self.bar_idle + self.dt };
         match elsewhere {
             Some(id) if !on_it && !self.settings.open => {
                 self.focus_wait += self.dt;
                 if self.focus_wait > BAR_MOVES || !self.bar.open {
+                    self.bar_idle = if hides(id) { BAR_STAYS } else { 0.0 };
                     self.set_focus(id);
-                    self.bar_idle = 0.0;
                 }
             }
             _ => self.focus_wait = 0.0,
+        }
+        if let Some((id, _)) = self.peek.filter(|p| p.1 > BAR_PEEKS && (!self.settings.open || Some(p.0) == self.focus)) {
+            self.set_focus(id);
+            self.bar_idle = 0.0;
         }
         let there = self.focused().is_some();
         self.settings.open &= there;
@@ -966,6 +1017,11 @@ impl Stage {
                 });
             s.look(self.head, used, dt);
             ease(&mut s.fade, s.live && !s.away && !self.hidden, dt);
+        }
+        if let Some(clear) = self.focus.and_then(|id| self.screen(id)).map(Self::clear_of) {
+            // Softly while the curve is being changed from there.
+            let t = if self.settings.amount > 0.0 { 1.0 - (-dt / 0.1).exp() } else { 1.0 };
+            self.settings_ahead += (clear - self.settings_ahead) * t;
         }
         self.picker_at.update(dt, lag, &find);
         for f in [&mut self.bar, &mut self.settings, &mut self.picker] {
@@ -1005,7 +1061,7 @@ impl Stage {
                 return;
             }
             Action::Choose => {
-                let beside = self.focused().and_then(Self::settings_pose);
+                let beside = self.focused().and_then(|s| self.settings_pose(s));
                 self.settings.open = false;
                 return self.open_picker(self.focus, beside, pc);
             }
@@ -1013,6 +1069,7 @@ impl Stage {
             Action::ToggleSnap => self.adjust(|c| c.snap = !c.snap),
             Action::ToggleSavePower => self.adjust(|c| c.save_power = !c.save_power),
             Action::ToggleAutoHide => self.adjust(|c| c.auto_hide = !c.auto_hide),
+            Action::ToggleHideBar => self.adjust(|c| c.hide_bar = !c.hide_bar),
             Action::Rate(n) => self.adjust(|c| c.fps = n),
             Action::CloseScreen => {
                 self.settings.open = false;
@@ -1309,32 +1366,37 @@ impl Stage {
             return Vec::new();
         }
         let shown = |layer, pose, width, alpha| Shown { layer, pose, width, height: None, curve: 0.0, alpha, sort: 0 };
-        // A screen and its controls are kept together, controls on top.
+        // A screen and its toolbar are kept together. Menus and widgets are
+        // drawn over every screen, so that none can get lost behind one.
         let mut groups: Vec<Vec<Shown>> = Vec::new();
+        let mut over: Vec<Vec<Shown>> = Vec::new();
         for s in &self.screens {
             let Some(pose) = s.at.pose().filter(|_| s.fade > 0.0) else { continue };
             let mut g = vec![Shown { curve: s.c.curve, ..shown(Layer::Screen(s.id), pose, s.c.width, s.c.opacity * s.fade) }];
             if self.focus == Some(s.id) {
-                let controls = [
-                    (Layer::Toolbar, Self::toolbar_pose(s), TOOLBAR_WIDTH, self.bar.amount),
-                    (Layer::Settings, Self::settings_pose(s), SETTINGS_WIDTH, self.settings.amount),
-                ];
-                g.extend(controls.into_iter().filter(|c| c.3 > 0.0).filter_map(|(l, p, w, a)| Some(shown(l, p?, w, a * s.fade))));
+                if let Some(p) = Self::toolbar_pose(s).filter(|_| self.bar.amount > 0.0) {
+                    g.push(shown(Layer::Toolbar, p, TOOLBAR_WIDTH, self.bar.amount * s.fade));
+                }
+                if let Some(p) = self.settings_pose(s).filter(|_| self.settings.amount > 0.0) {
+                    over.push(vec![shown(Layer::Settings, p, SETTINGS_WIDTH, self.settings.amount * s.fade)]);
+                }
             }
             groups.push(g);
         }
         if let Some(p) = self.picker_at.pose().filter(|_| self.picker.amount > 0.0) {
-            groups.push(vec![shown(Layer::Picker, p, PICKER_WIDTH, self.picker.amount)]);
+            over.push(vec![shown(Layer::Picker, p, PICKER_WIDTH, self.picker.amount)]);
         }
         for (i, w) in self.widgets.iter().enumerate() {
             if let Some(p) = w.pose() {
-                groups.push(vec![shown(Layer::Widget(i), p, w.width(), w.opacity())]);
+                over.push(vec![shown(Layer::Widget(i), p, w.width(), w.opacity())]);
             }
         }
         // SteamVR draws by number, not by depth, so number them far to near.
         let depth = |g: &Vec<Shown>| g[0].pose.pos.distance(self.head.pos);
-        groups.sort_by(|a, b| depth(b).total_cmp(&depth(a)));
-        let mut out: Vec<Shown> = groups.into_iter().flatten().collect();
+        for layers in [&mut groups, &mut over] {
+            layers.sort_by(|a, b| depth(b).total_cmp(&depth(a)));
+        }
+        let mut out: Vec<Shown> = groups.into_iter().chain(over).flatten().collect();
         for (i, s) in out.iter_mut().enumerate() {
             s.sort = 10 + i as u32;
         }
@@ -1353,6 +1415,18 @@ impl Stage {
         }
         out
     }
+}
+
+/// How far a bent screen comes forward between two places across it, both
+/// measured from its middle.
+fn bulge(width: f32, curve: f32, from: f32, to: f32) -> f32 {
+    let half = std::f32::consts::PI * curve;
+    if half < 1e-3 {
+        return 0.0;
+    }
+    let radius = width / (2.0 * half);
+    let at = |i: i32| half * i as f32 / 40.0;
+    (-40..=40).map(at).filter(|a| (from..=to).contains(&(radius * a.sin()))).map(|a| radius * (1.0 - a.cos())).fold(0.0, f32::max)
 }
 
 /// Its window is not open now.
