@@ -336,6 +336,14 @@ impl Pen<'_> {
         }
     }
 
+    /// Nothing to list. No card and no name, so it cannot pass for a message.
+    fn empty(&mut self) {
+        let (x, y) = LIST.center();
+        self.icon(BUBBLE, x, y - 44.0, 40.0, [255, 255, 255, 90]);
+        self.c.text_centered(Face::Body(600.0), 19.0 * S, at(x, y + 8.0), SOFT, "No new messages");
+        self.c.text_centered(Face::Body(400.0), 16.0 * S, at(x, y + 38.0), FAINT, "They show here when Discord notifies you");
+    }
+
     fn side(&mut self) {
         let v = self.v;
         let open = matches!(v.side, Side::Settings { .. });
@@ -353,7 +361,7 @@ impl Pen<'_> {
                     Some(Act::Allow),
                 ),
                 Access::Unavailable => self.note("Notifications are not available", "Windows did not answer. The app keeps trying.", None),
-                _ => self.note("All quiet", "New messages show up here. Discord needs its desktop notifications switched on.", None),
+                _ => self.empty(),
             },
             Side::Messages { rows, above, below } => {
                 for (i, m) in rows.iter().enumerate() {
