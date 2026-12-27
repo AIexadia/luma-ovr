@@ -53,6 +53,7 @@ pub enum Action {
     ToggleKeyboard,
     TakePicture,
     OpenGesture,
+    OpenZoom,
     Layout(usize),
     SaveLayout,
     ToggleAutostart,
@@ -111,6 +112,7 @@ pub struct View {
     pub replacing: bool,
     pub status: Status,
     pub gesture_open: bool,
+    pub zoom_open: bool,
     /// Which layouts have something saved.
     pub layouts: [bool; LAYOUTS],
     /// The next layout pressed is saved over.

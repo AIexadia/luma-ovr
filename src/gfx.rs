@@ -11,9 +11,10 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::IDXGIAdapter1;
 use vr_overlay::cursor::CursorImage;
+use vr_overlay::scope::{Lens, Look};
 
 const SHADER: &str = r#"
-cbuffer C : register(b0) { float2 size; float radius; uint turn; float4 photo[3]; };
+cbuffer C : register(b0) { float2 size; float radius; uint turn; float4 photo[3]; float4 hole; float4 lens; };
 Texture2D tex : register(t0);
 SamplerState smp : register(s0);
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD; };
@@ -53,6 +54,44 @@ float4 photograph(V v) : SV_Target {
     return float4(c, 1);
 }
 
+// The zoom: a picture twice as wide as one eye's, half for each. lens.x is 1
+// if the right half looks through it, lens.y how dark the other half is, and
+// lens.zw the size of the view the enlarged part comes from.
+float4 scope(V v) : SV_Target {
+    float right = v.uv.x < 0.5 ? 0 : 1;
+    float2 uv = float2(v.uv.x * 2 - right, v.uv.y);
+    // A little smaller than its half, so that nothing runs over into the other.
+    float2 q = abs(uv - 0.5) * size - size * 0.5 + 2 + radius;
+    float d = length(max(q, 0)) + min(max(q.x, q.y), 0) - radius;
+    float inside = saturate(0.5 - d);
+    if (right != lens.x) {
+        // hole is the middle and half the size of what must stay clear.
+        float2 h = (abs(uv - hole.xy) - hole.zw) * size;
+        float beyond = length(max(h, 0)) + min(max(h.x, h.y), 0);
+        return float4(0, 0, 0, lens.y * inside * saturate(beyond / 24));
+    }
+    float3 p = photo[0].xyz * uv.x + photo[1].xyz * uv.y + photo[2].xyz;
+    float2 at = p.xy / p.z * lens.zw;
+    // Catmull-Rom: smoother than straight lines between pixels, and sharper.
+    float2 mid = floor(at - 0.5) + 0.5;
+    float2 f = at - mid;
+    float2 w0 = f * (-0.5 + f * (1 - 0.5 * f));
+    float2 w1 = 1 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2 - 1.5 * f));
+    float2 w3 = f * f * (-0.5 + 0.5 * f);
+    float2 w12 = w1 + w2;
+    float2 x[3] = { (mid - 1) / lens.zw, (mid + w2 / w12) / lens.zw, (mid + 2) / lens.zw };
+    float2 w[3] = { w0, w12, w3 };
+    float3 c = 0;
+    [unroll] for (int i = 0; i < 3; i++)
+        [unroll] for (int j = 0; j < 3; j++)
+            c += tex.SampleLevel(smp, float2(x[i].x, x[j].y), 0).rgb * w[i].x * w[j].y;
+    c = saturate(c);
+    if (photo[0].w > 0) c = c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055;
+    float edge = saturate(d + 4) * 0.4;
+    return float4(lerp(c, 1, edge) * inside, inside);
+}
+
 float4 picture(V v) : SV_Target { return tex.Sample(smp, v.uv); }
 "#;
 
@@ -63,6 +102,8 @@ struct Constants {
     radius: f32,
     turn: u32,
     photo: [[f32; 4]; 3],
+    hole: [f32; 4],
+    lens: [f32; 4],
 }
 
 pub struct Gfx {
@@ -72,6 +113,7 @@ pub struct Gfx {
     screen: ID3D11PixelShader,
     picture: ID3D11PixelShader,
     photograph: ID3D11PixelShader,
+    scope: ID3D11PixelShader,
     sampler: ID3D11SamplerState,
     blend: ID3D11BlendState,
     constants: ID3D11Buffer,
@@ -153,11 +195,12 @@ impl Gfx {
                 Some(&mut ctx),
             )?;
             let (device, ctx) = (device.expect("a device"), ctx.expect("a context"));
-            let (mut vs, mut screen, mut picture, mut photograph) = (None, None, None, None);
+            let (mut vs, mut screen, mut picture, mut photograph, mut scope) = (None, None, None, None, None);
             device.CreateVertexShader(bytes(&compile(s!("vs"), s!("vs_4_0"))?), None, Some(&mut vs))?;
             device.CreatePixelShader(bytes(&compile(s!("screen"), s!("ps_4_0"))?), None, Some(&mut screen))?;
             device.CreatePixelShader(bytes(&compile(s!("picture"), s!("ps_4_0"))?), None, Some(&mut picture))?;
             device.CreatePixelShader(bytes(&compile(s!("photograph"), s!("ps_4_0"))?), None, Some(&mut photograph))?;
+            device.CreatePixelShader(bytes(&compile(s!("scope"), s!("ps_4_0"))?), None, Some(&mut scope))?;
             let mut sampler = None;
             device.CreateSamplerState(
                 &D3D11_SAMPLER_DESC {
@@ -200,6 +243,7 @@ impl Gfx {
                 screen: screen.expect("a shader"),
                 picture: picture.expect("a shader"),
                 photograph: photograph.expect("a shader"),
+                scope: scope.expect("a shader"),
                 sampler: sampler.expect("a sampler"),
                 blend: blend.expect("a blend state"),
                 constants: constants.expect("a buffer"),
@@ -330,6 +374,21 @@ impl Gfx {
 
 /// Taking pictures of the headset's view.
 impl Gfx {
+    /// Draws the zoom for both eyes from one eye's view of `size` pixels.
+    pub fn magnify(&self, to: &Target, eye: &ID3D11ShaderResourceView, size: (u32, u32), light: bool, l: &Lens, look: &Look) {
+        let half = [to.size.0 as f32 / 2.0, to.size.1 as f32];
+        let row = |v: glam::Vec3, w: f32| [v.x, v.y, v.z, w];
+        let k = Constants {
+            size: half,
+            radius: half[1] * 0.06,
+            photo: [row(l.part.x_axis, light as u32 as f32), row(l.part.y_axis, 0.0), row(l.part.z_axis, 0.0)],
+            hole: [l.hole[0].x, l.hole[0].y, l.hole[1].x, l.hole[1].y],
+            lens: [!look.left_eye as u32 as f32, if look.cover { 0.97 } else { 0.0 }, size.0 as f32, size.1 as f32],
+            ..Default::default()
+        };
+        self.draw(to, &self.scope, eye, full(to.size), k, false);
+    }
+
     /// Cuts `window` out of an eye's view. `light` says the view's values are
     /// light, as the graphics card returns for sRGB and HDR textures.
     pub fn develop(&self, to: &Target, eye: &ID3D11ShaderResourceView, window: &glam::Mat3, light: bool) {
@@ -383,12 +442,12 @@ fn full(size: (u32, u32)) -> D3D11_VIEWPORT {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use vr_overlay::cursor;
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 
-    fn read(g: &Gfx, t: &Target) -> Vec<[u8; 4]> {
+    pub fn read(g: &Gfx, t: &Target) -> Vec<[u8; 4]> {
         let d = D3D11_TEXTURE2D_DESC {
             Usage: D3D11_USAGE_STAGING,
             CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,

@@ -137,6 +137,10 @@ impl Vr {
 
     /// Looks up a SteamVR interface that the app can do without.
     pub fn interface(&self, version: &CStr) -> Option<*const c_void> {
+        #[cfg(test)]
+        if let Some(p) = fake::compositor() {
+            return Some(p);
+        }
         type Get = unsafe extern "C" fn(*const c_char, *mut i32) -> isize;
         let mut err = 0;
         let p = unsafe {
@@ -362,6 +366,18 @@ impl Overlay {
 
     pub fn place(&self, p: Pose) {
         unsafe { call!(self.api, SetOverlayTransformAbsolute, self.handle, ROOM, &mut rows(p)) };
+    }
+
+    /// Keeps it in one place before the eyes. SteamVR moves it with the head,
+    /// so it never trails behind. Device 0 is always the headset.
+    pub fn ride_head(&self, p: Pose) {
+        unsafe { call!(self.api, SetOverlayTransformTrackedDeviceRelative, self.handle, 0, &mut rows(p)) };
+    }
+
+    /// The left half of the picture is for the left eye and the right half for
+    /// the right eye. The width is that of one half.
+    pub fn each_eye_its_half(&self) {
+        self.flag(VROverlayFlags::VROverlayFlags_SideBySide_Parallel);
     }
 
     pub fn opacity(&self, amount: f32) {
@@ -733,6 +749,49 @@ pub mod fake {
     }
     unsafe extern "C" fn projection(_: i32, _: f32, _: f32) -> sys::HmdMatrix44_t {
         sys::HmdMatrix44_t { m: glam::Mat4::IDENTITY.to_cols_array_2d() }
+    }
+
+    thread_local!(static MIRROR: Cell<bool> = const { Cell::new(false) });
+
+    /// Has SteamVR hand out eye pictures: red for the left eye, green for the right.
+    pub fn with_mirror(f: impl FnOnce()) {
+        MIRROR.set(true);
+        f();
+        MIRROR.set(false);
+    }
+
+    pub fn compositor() -> Option<*const c_void> {
+        use crate::camera::CompositorTable;
+        static TABLE: CompositorTable = CompositorTable { unused: [0; 35], get_mirror: Some(mirror), release_mirror: Some(release) };
+        MIRROR.get().then_some(&TABLE as *const _ as _)
+    }
+
+    unsafe extern "C" fn mirror(eye: i32, device: *mut c_void, out: *mut *mut c_void) -> i32 {
+        use windows::core::Interface;
+        use windows::Win32::Graphics::Direct3D11::*;
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        let device = ID3D11Device::from_raw_borrowed(&device).unwrap();
+        let data = if eye == 0 { [255u8, 0, 0, 255] } else { [0, 255, 0, 255] }.repeat(64 * 64);
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: 64,
+            Height: 64,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            ..Default::default()
+        };
+        let init = D3D11_SUBRESOURCE_DATA { pSysMem: data.as_ptr() as _, SysMemPitch: 256, SysMemSlicePitch: 0 };
+        let (mut texture, mut view) = (None, None);
+        device.CreateTexture2D(&desc, Some(&init), Some(&mut texture)).unwrap();
+        device.CreateShaderResourceView(&texture.unwrap(), None, Some(&mut view)).unwrap();
+        *out = view.unwrap().into_raw();
+        0
+    }
+    unsafe extern "C" fn release(view: *mut c_void) {
+        use windows::core::Interface;
+        drop(windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView::from_raw(view));
     }
 
     pub fn vr() -> Vr {
