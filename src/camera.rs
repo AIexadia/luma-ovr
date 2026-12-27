@@ -11,6 +11,7 @@ use vr_overlay::config::Config;
 use vr_overlay::photo::{pixels, window, Event, Frame, Framer, Hand};
 use vr_overlay::space::Pose;
 use vr_overlay::stage::HandInput;
+use vr_overlay::widget::Device;
 use vr_overlay::ui::photo::{self as art, Hint};
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D11::{ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_TEXTURE2D_DESC};
@@ -156,7 +157,7 @@ impl Camera {
 
     /// One frame. `free` is false while a hand is holding something else.
     #[allow(clippy::too_many_arguments)]
-    pub fn tick(&mut self, vr: &Vr, gfx: &Gfx, input: &Input, hands: &[HandInput; 2], head: Pose, free: bool, config: &Config, dt: f32) {
+    pub fn tick(&mut self, vr: &Vr, gfx: &Gfx, input: &Input, hands: &[HandInput; 2], devices: &[Device], head: Pose, free: bool, config: &Config, dt: f32) {
         if let Some((frame, left)) = self.shot {
             if left > 0 {
                 self.shot = Some((frame, left - 1));
@@ -173,7 +174,11 @@ impl Camera {
         }
 
         let eye = vr.eye(head, config.photo_left_eye);
-        let seen = hands.map(|h| Hand { pose: h.aim, fingers: h.fingers, shutter: h.click, cancel: h.right || h.middle });
+        let palm = |i: usize| {
+            let controller = devices.iter().find(|d| d.id == ["left", "right"][i])?.pose?;
+            Some(input.palm(i)?.seen_from(controller))
+        };
+        let seen = [0, 1].map(|i| (hands[i], palm(i))).map(|(h, palm)| Hand { pose: h.aim, palm, fingers: h.fingers, shutter: h.click, cancel: h.right || h.middle });
         match self.framer.update(head, eye.pose, &seen, config.photo_gesture && free, dt) {
             Some(Event::Opened) => {
                 self.printed = None;
@@ -187,6 +192,10 @@ impl Camera {
             Some(Event::Closed) => self.mirror = None,
             Some(Event::Snap(frame)) => {
                 (0..2).for_each(|i| input.buzz(i, 1.0));
+                // To check the hands against the frame if it seems to be off.
+                let turned = |v: Vec3| head.rot.inverse() * v;
+                let palms = seen.map(|h| h.palm.map(|p| turned(p.normal)));
+                crate::log(&format!("frame faces {:?} from the head, palms {palms:?}", turned(frame.pose.rot * Vec3::Z)));
                 self.show_frame(false);
                 self.hint.show(false);
                 self.print.show(false);
@@ -224,7 +233,10 @@ impl Camera {
         let text = |e: windows::core::Error| e.to_string();
         let mirror = self.mirror.as_ref().ok_or("SteamVR gave no picture")?;
         let (view, size, light) = mirror.look()?;
-        let part = window(frame, vr.eye(head, config.photo_left_eye)).ok_or("the frame was out of view")?;
+        let eye = vr.eye(head, config.photo_left_eye);
+        let part = window(frame, eye).ok_or("the frame was out of view")?;
+        // Things keep their proportions when the frame is turned aside.
+        let frame = Frame { size: frame.seen_size(eye.pose.pos), ..frame };
         let photo = gfx.target(pixels(&part, size, frame.size)).map_err(text)?;
         gfx.develop(&photo, &view, &part, light);
         let data = gfx.read(&photo).map_err(text)?;
