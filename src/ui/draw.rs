@@ -1,5 +1,5 @@
 use ab_glyph::{Font, FontRef, FontVec, PxScale, ScaleFont, VariableFont};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use tiny_skia::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,6 +94,22 @@ fn round_rect(r: Rect, radius: f32) -> Option<Path> {
     p.finish()
 }
 
+/// How far outside a rounded corner a point is; negative inside. `dx` and `dy`
+/// are measured from the corner's centre, outwards.
+fn edge_distance(dx: f32, dy: f32, radius: f32) -> f32 {
+    let (ox, oy) = (dx.max(0.0), dy.max(0.0));
+    (ox * ox + oy * oy).sqrt() + dx.max(dy).min(0.0) - radius
+}
+
+/// The color a part of the way (0 to 1) along the stops.
+fn blend(stops: &[(f32, Rgba)], t: f32) -> [f32; 4] {
+    let after = stops.iter().position(|s| s.0 > t).unwrap_or(stops.len());
+    let (Some(a), b) = (stops.get(after.saturating_sub(1)), stops.get(after)) else { return [0.0; 4] };
+    let b = b.unwrap_or(a);
+    let k = if b.0 > a.0 { ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) } else { 0.0 };
+    [0, 1, 2, 3].map(|i| a.1[i] as f32 + (b.1[i] as f32 - a.1[i] as f32) * k)
+}
+
 fn vertical(r: Rect, stops: &[(f32, Rgba)]) -> Shader<'static> {
     let stops = stops.iter().map(|&(p, c)| GradientStop::new(p, color(c))).collect();
     LinearGradient::new(
@@ -169,45 +185,127 @@ impl Canvas {
         self.map
     }
 
-    fn fill(&mut self, r: Rect, radius: f32, shader: Shader<'static>) {
-        if let Some(p) = round_rect(r, radius) {
-            self.map.fill_path(&p, &paint(shader), FillRule::Winding, Transform::identity(), None);
+    /// Colors a rounded rectangle, one row at a time. `ink` runs from top to
+    /// bottom and `cover` says how much of it a pixel gets, from its distance to
+    /// the edge (negative inside). It must not change further in than `inside`,
+    /// and nothing is drawn further out than `outside`. Everything made of glass
+    /// and keys goes through here, so it is much of what a panel costs.
+    fn rounded(&mut self, r: Rect, radius: f32, (inside, outside): (f32, f32), ink: &[(f32, Rgba)], cover: impl Fn(f32) -> f32) {
+        let (cx, cy) = r.center();
+        let q = radius.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
+        let (bx, by) = (r.w / 2.0 - q, r.h / 2.0 - q);
+        let w = self.map.width() as usize;
+        let span = |from: f32, to: f32, most: u32| {
+            let at = |v: f32| v.clamp(0.0, most as f32) as usize;
+            at(from.floor())..at(to.ceil())
+        };
+        for y in span(r.y - outside, r.y + r.h + outside, self.map.height()) {
+            let c = blend(ink, (y as f32 + 0.5 - r.y) / r.h);
+            let dy = (y as f32 + 0.5 - cy).abs() - by;
+            // How far a corner's arc of some radius reaches sideways in this row.
+            let arc = |radius: f32| (radius * radius - dy.max(0.0).powi(2)).max(0.0).sqrt();
+            let half = bx + arc(q + outside);
+            let across = span(cx - half, cx + half, self.map.width());
+            // From here to the middle the distance matters no more, or only
+            // the distance to the top and bottom does.
+            let half = if q >= inside && dy < q - inside { bx + arc(q - inside) } else { bx - (inside - q).max(0.0) } - 1.0;
+            let middle = if half > 0.0 { span(cx - half, cx + half, self.map.width()) } else { across.end..across.end };
+            let row = &mut self.map.data_mut()[y * w * 4..][..w * 4];
+            let mut put = |xs: std::ops::Range<usize>, d: f32| {
+                // Fits 16 bits, which lets the processor do many at once.
+                let a = (cover(d) * c[3] * (256.0 / 255.0)).round() as u16;
+                if a == 0 {
+                    return;
+                }
+                let add = [c[0], c[1], c[2], 255.0].map(|c| c.round() as u16 * a + 128);
+                for p in row[xs.start * 4..xs.end * 4].chunks_exact_mut(4) {
+                    for (d, add) in p.iter_mut().zip(add) {
+                        *d = ((*d as u16 * (256 - a) + add) >> 8) as u8;
+                    }
+                }
+            };
+            for x in (across.start..middle.start).chain(middle.end..across.end) {
+                put(x..x + 1, edge_distance((x as f32 + 0.5 - cx).abs() - bx, dy, q));
+            }
+            put(middle.clone(), dy - q);
         }
     }
 
-    fn edge(&mut self, r: Rect, radius: f32, width: f32, shader: Shader<'static>) {
-        if let Some(p) = round_rect(r.inset(width / 2.0), radius - width / 2.0) {
-            let stroke = Stroke { width, ..Stroke::default() };
-            self.map.stroke_path(&p, &paint(shader), &stroke, Transform::identity(), None);
-        }
+    fn fill(&mut self, r: Rect, radius: f32, ink: &[(f32, Rgba)]) {
+        self.rounded(r, radius, (1.0, 1.0), ink, |d| (0.5 - d).clamp(0.0, 1.0));
+    }
+
+    /// A line just inside the edge.
+    fn edge(&mut self, r: Rect, radius: f32, width: f32, ink: &[(f32, Rgba)]) {
+        self.rounded(r, radius, (width + 1.0, 1.0), ink, |d| (0.5 - d).clamp(0.0, 1.0) - (0.5 - d - width).clamp(0.0, 1.0));
     }
 
     pub fn circle(&mut self, x: f32, y: f32, r: f32, c: Rgba) {
-        self.fill(Rect::new(x - r, y - r, 2.0 * r, 2.0 * r), r, Shader::SolidColor(color(c)));
+        self.fill(Rect::new(x - r, y - r, 2.0 * r, 2.0 * r), r, &[(0.0, c)]);
     }
 
-    /// A blurred shadow, built from stacked outlines so it needs no blur pass.
-    pub fn shadow(&mut self, r: Rect, radius: f32, blur: f32, drop: f32, alpha: u8) {
-        let steps = 14;
-        for i in 0..steps {
-            let grow = blur * (1.0 - 2.0 * i as f32 / steps as f32) / 2.0;
-            let a = (alpha as f32 / steps as f32 * 1.4).round().max(1.0) as u8;
-            self.fill(r.inset(-grow).shift(0.0, drop), radius + grow, Shader::SolidColor(color([0, 0, 0, a])));
+    /// A panel's empty plates of glass, each a rectangle, its corner radius and
+    /// whether it casts a shadow. Kept after the first time: large plates are
+    /// slow to draw, and panels redraw whenever a pointer moves between buttons.
+    pub fn plates(w: u32, h: u32, plates: &[(Rect, f32, bool)]) -> Canvas {
+        Canvas::over(Pixmap::clone(&Canvas::kept_plates(w, h, plates)))
+    }
+
+    /// The same, to `restore` from.
+    pub fn kept_plates(w: u32, h: u32, plates: &[(Rect, f32, bool)]) -> Arc<Pixmap> {
+        type Kept = (Vec<(Rect, f32, bool)>, Arc<Pixmap>);
+        static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, map)) = kept.iter().find(|(p, m)| p == plates && (m.width(), m.height()) == (w, h)) {
+            return map.clone();
         }
+        let mut c = Canvas::new(w, h);
+        for &(r, radius, shadow) in plates {
+            if shadow {
+                c.shadow(r, radius, 26.0, 6.0, 120);
+            }
+            c.glass(r, radius);
+        }
+        // One for each kind of panel is plenty.
+        if kept.len() == 10 {
+            kept.remove(0);
+        }
+        let map = Arc::new(c.finish());
+        kept.push((plates.to_vec(), map.clone()));
+        map
+    }
+
+    /// A blurred shadow. It is what many stacked outlines, each a little
+    /// smaller, add up to, worked out from the distance to the edge.
+    pub fn shadow(&mut self, r: Rect, radius: f32, blur: f32, drop: f32, alpha: u8) {
+        const STEPS: usize = 14;
+        /// Entries in the table for each pixel of distance.
+        const FINE: f32 = 8.0;
+        let a = (alpha as f32 / STEPS as f32 * 1.4).round().max(1.0) / 255.0;
+        let reach = blur / 2.0 + 1.0;
+        let cover = |d: f32| {
+            1.0 - (0..STEPS).fold(1.0, |through, i| {
+                let grow = blur * (1.0 - 2.0 * i as f32 / STEPS as f32) / 2.0;
+                through * (1.0 - a * (0.5 - (d - grow)).clamp(0.0, 1.0))
+            })
+        };
+        let table: Vec<f32> = (0..=(2.0 * reach * FINE) as usize).map(|i| cover(i as f32 / FINE - reach)).collect();
+        self.rounded(r.shift(0.0, drop), radius, (reach, reach), &[(0.0, [0, 0, 0, 255])], |d| {
+            table[(((d + reach) * FINE).round().max(0.0) as usize).min(table.len() - 1)]
+        });
     }
 
     pub fn glass(&mut self, r: Rect, radius: f32) {
         self.fill(
             r,
             radius,
-            vertical(r, &[(0.0, [0x33, 0x36, 0x3c, 0xf5]), (0.45, [0x1d, 0x1f, 0x23, 0xf7]), (1.0, [0x14, 0x15, 0x18, 0xfa])]),
-        );
-        self.edge(r, radius, 1.5, vertical(r, &[(0.0, [255, 255, 255, 110]), (0.35, [255, 255, 255, 34]), (1.0, [255, 255, 255, 22])]));
+            &[(0.0, [0x33, 0x36, 0x3c, 0xf5]), (0.45, [0x1d, 0x1f, 0x23, 0xf7]), (1.0, [0x14, 0x15, 0x18, 0xfa])]);
+        self.edge(r, radius, 1.5, &[(0.0, [255, 255, 255, 110]), (0.35, [255, 255, 255, 34]), (1.0, [255, 255, 255, 22])]);
     }
 
     pub fn well(&mut self, r: Rect, radius: f32) {
-        self.fill(r, radius, vertical(r, &[(0.0, [6, 6, 7, 255]), (0.25, [0x0e, 0x0f, 0x11, 255]), (1.0, [0x11, 0x12, 0x14, 255])]));
-        self.edge(r, radius, 1.5, vertical(r, &[(0.0, [0, 0, 0, 0]), (0.7, [255, 255, 255, 8]), (1.0, [255, 255, 255, 44])]));
+        self.fill(r, radius, &[(0.0, [6, 6, 7, 255]), (0.25, [0x0e, 0x0f, 0x11, 255]), (1.0, [0x11, 0x12, 0x14, 255])]);
+        self.edge(r, radius, 1.5, &[(0.0, [0, 0, 0, 0]), (0.7, [255, 255, 255, 8]), (1.0, [255, 255, 255, 44])]);
     }
 
     /// A raised key. Returns where its face ended up, for the label.
@@ -224,23 +322,23 @@ impl Canvas {
     /// below `r`; the shadow is separate so that it can be drawn just once.
     pub fn key_face(&mut self, r: Rect, radius: f32, (top, bottom): (Rgba, Rgba), down: bool) -> Rect {
         let face = if down { r.shift(0.0, 3.0) } else { r };
-        self.fill(r.shift(0.0, 4.0), radius, Shader::SolidColor(color([0x0b, 0x0c, 0x0e, 255])));
-        self.fill(face, radius, vertical(face, &[(0.0, top), (1.0, bottom)]));
-        self.edge(face, radius, 1.5, vertical(face, &[(0.0, [255, 255, 255, 96]), (0.4, [255, 255, 255, 14]), (1.0, [255, 255, 255, 6])]));
+        self.fill(r.shift(0.0, 4.0), radius, &[(0.0, [0x0b, 0x0c, 0x0e, 255])]);
+        self.fill(face, radius, &[(0.0, top), (1.0, bottom)]);
+        self.edge(face, radius, 1.5, &[(0.0, [255, 255, 255, 96]), (0.4, [255, 255, 255, 14]), (1.0, [255, 255, 255, 6])]);
         face
     }
 
     pub fn pill(&mut self, r: Rect, accent: [u8; 3]) {
         let [cr, cg, cb] = accent;
-        self.fill(r, r.h / 2.0, Shader::SolidColor(color([cr, cg, cb, 255])));
-        self.edge(r, r.h / 2.0, 1.5, vertical(r, &[(0.0, [255, 255, 255, 130]), (0.6, [255, 255, 255, 0]), (1.0, [255, 255, 255, 0])]));
+        self.fill(r, r.h / 2.0, &[(0.0, [cr, cg, cb, 255])]);
+        self.edge(r, r.h / 2.0, 1.5, &[(0.0, [255, 255, 255, 130]), (0.6, [255, 255, 255, 0]), (1.0, [255, 255, 255, 0])]);
     }
 
     /// The shiny white knob of sliders and switches.
     pub fn knob(&mut self, x: f32, y: f32, r: f32) {
         self.shadow(Rect::new(x - r, y - r, 2.0 * r, 2.0 * r), r, 12.0, 5.0, 130);
         let box_ = Rect::new(x - r, y - r, 2.0 * r, 2.0 * r);
-        self.fill(box_, r, vertical(box_, &[(0.0, [255, 255, 255, 255]), (1.0, [0xd2, 0xd4, 0xd9, 255])]));
+        self.fill(box_, r, &[(0.0, [255, 255, 255, 255]), (1.0, [0xd2, 0xd4, 0xd9, 255])]);
     }
 
     /// An on/off switch, 104 by 60.
@@ -263,11 +361,11 @@ impl Canvas {
         let shader = Pattern::new(map.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1.0, fit);
         let paint = Paint { shader, anti_alias: true, ..Paint::default() };
         self.map.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
-        self.edge(r, radius, 1.5, vertical(r, &[(0.0, [255, 255, 255, 90]), (1.0, [255, 255, 255, 30])]));
+        self.edge(r, radius, 1.5, &[(0.0, [255, 255, 255, 90]), (1.0, [255, 255, 255, 30])]);
     }
 
     pub fn flat(&mut self, r: Rect, radius: f32, c: Rgba) {
-        self.fill(r, radius, Shader::SolidColor(color(c)));
+        self.fill(r, radius, &[(0.0, c)]);
     }
 
     /// A screen seen from the front, bent by `curve` (0 to 1).

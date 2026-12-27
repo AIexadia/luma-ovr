@@ -109,7 +109,7 @@ pub struct Wrist {
     hover: [Option<Act>; 2],
     pressed: [Option<Act>; 2],
     view: View,
-    drawn: Option<View>,
+    board: ui::Board,
 }
 
 impl Wrist {
@@ -155,7 +155,7 @@ impl Wrist {
             hover: [None; 2],
             pressed: [None; 2],
             view,
-            drawn: None,
+            board: ui::Board::default(),
         }
     }
 
@@ -437,11 +437,7 @@ impl Widget for Wrist {
         }
         self.view.hover = self.hover;
         self.view.pressed = self.pressed;
-        if self.drawn.as_ref() == Some(&self.view) {
-            return None;
-        }
-        self.drawn = Some(self.view.clone());
-        Some(ui::draw(&self.view))
+        self.board.draw(&self.view)
     }
 
     fn save(&self) -> serde_json::Value {
@@ -753,7 +749,7 @@ mod tests {
         };
         let shot = |r: &mut Rig, name: &str| {
             r.run(0.3);
-            r.wrist.drawn = None;
+            r.wrist.board = ui::Board::default();
             r.wrist.redraw().unwrap().save_png(format!("preview/wrist-{name}.png")).unwrap();
         };
         r.run(0.5);

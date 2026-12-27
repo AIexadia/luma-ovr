@@ -26,8 +26,7 @@ impl Panel for Dashboard {
     }
 
     fn draw(&self, view: &View, touch: Touch) -> Pixmap {
-        let mut c = Canvas::new(Self::SIZE.0, Self::SIZE.1);
-        c.glass(Rect::new(24.0, 24.0, 1452.0, 900.0), 72.0);
+        let mut c = Canvas::plates(Self::SIZE.0, Self::SIZE.1, &[(Rect::new(24.0, 24.0, 1452.0, 900.0), 72.0, false)]);
         c.text(Face::Title(400.0), 60.0, (LEFT, 118.0), INK, "VR Overlay");
         let n = view.status.screens;
         let status = match &view.notice {

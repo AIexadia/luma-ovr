@@ -125,6 +125,14 @@ fn row(i: usize) -> Rect {
     Rect::new(RIGHT_X, ROWS_Y + i as f32 * (ROW + 12.0), RIGHT_W, ROW)
 }
 
+/// The big keys along the bottom, from the left.
+const KEYS: [Act; 5] = [Act::AddScreen, Act::Keyboard, Act::Paste, Act::LockAll, Act::HideAll];
+
+fn key_rect(i: usize) -> Rect {
+    let w = (SIZE.0 - 2.0 * PAD - 4.0 * 14.0) / 5.0;
+    Rect::new(PAD + i as f32 * (w + 14.0), SIZE.1 - PAD - 84.0, w, 84.0)
+}
+
 const HEAD_RIGHT: Rect = Rect::new(RIGHT_X + RIGHT_W - 44.0, PAD, 44.0, 44.0);
 
 fn targets(v: &View) -> Vec<(Act, Rect)> {
@@ -157,9 +165,7 @@ fn targets(v: &View) -> Vec<(Act, Rect)> {
         }
         t.push((Act::Share, button(76.0)));
     }
-    let w = (SIZE.0 - 2.0 * PAD - 4.0 * 14.0) / 5.0;
-    let keys = [Act::AddScreen, Act::Keyboard, Act::Paste, Act::LockAll, Act::HideAll];
-    t.extend(keys.iter().enumerate().map(|(i, a)| (*a, Rect::new(PAD + i as f32 * (w + 14.0), SIZE.1 - PAD - 84.0, w, 84.0))));
+    t.extend(KEYS.iter().enumerate().map(|(i, a)| (*a, key_rect(i))));
     t
 }
 
@@ -408,9 +414,6 @@ impl Pen<'_> {
     fn playing(&mut self) {
         let v = self.v;
         let Some(s) = &v.song else { return };
-        let r = px(STRIP);
-        self.c.shadow(r, 30.0 * S, 26.0, 6.0, 120);
-        self.c.glass(r, 30.0 * S);
         let tile = Rect::new(STRIP.x + 14.0, STRIP.y + 14.0, 56.0, 56.0);
         match &s.cover {
             Some(c) => self.c.cover(px(tile), 16.0 * S, COVER, c),
@@ -460,39 +463,138 @@ impl Pen<'_> {
         }
     }
 
-    fn keys(&mut self) {
+    fn key(&mut self, i: usize) {
         let s = self.v.status;
-        for (a, r) in targets(self.v) {
-            let (icon, label, on) = match a {
-                Act::AddScreen => (icon::PLUS, "Add screen", false),
-                Act::Keyboard => (KEYBOARD, "Keyboard", s.keyboard_open),
-                Act::Paste => (PASTE, "Paste to game", false),
-                Act::LockAll if s.all_locked => (icon::LOCK, "Unlock all", true),
-                Act::LockAll => (icon::UNLOCK, "Lock all", false),
-                Act::HideAll if s.all_hidden => (icon::SHOW, "Show all", true),
-                Act::HideAll => (icon::HIDE, "Hide all", false),
-                _ => continue,
-            };
-            let key = self.key_look(a, on);
-            let ink = if let Key::On(c) = key { ink_on(c) } else { INK };
-            let (x, y) = self.c.key(px(r), 22.0 * S, key).center();
-            self.c.icon(icon, (x, y - 14.0 * S), 26.0 * S, ink);
-            self.c.text_centered(Face::Body(600.0), 17.0 * S, (x, y + 19.0 * S), ink, label);
+        let a = KEYS[i];
+        let (icon, label, on) = match a {
+            Act::AddScreen => (icon::PLUS, "Add screen", false),
+            Act::Keyboard => (KEYBOARD, "Keyboard", s.keyboard_open),
+            Act::Paste => (PASTE, "Paste to game", false),
+            Act::LockAll if s.all_locked => (icon::LOCK, "Unlock all", true),
+            Act::LockAll => (icon::UNLOCK, "Lock all", false),
+            Act::HideAll if s.all_hidden => (icon::SHOW, "Show all", true),
+            _ => (icon::HIDE, "Hide all", false),
+        };
+        let key = self.key_look(a, on);
+        let ink = if let Key::On(c) = key { ink_on(c) } else { INK };
+        let (x, y) = self.c.key(px(key_rect(i)), 22.0 * S, key).center();
+        self.c.icon(icon, (x, y - 14.0 * S), 26.0 * S, ink);
+        self.c.text_centered(Face::Body(600.0), 17.0 * S, (x, y + 19.0 * S), ink, label);
+    }
+}
+
+/// The parts of the picture that change independently, none over another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Clock,
+    Batteries,
+    Side,
+    /// One of the big keys along the bottom, counted from the left.
+    Key(usize),
+    Strip,
+}
+
+impl Part {
+    const ALL: [Part; 9] = [
+        Part::Clock,
+        Part::Batteries,
+        Part::Side,
+        Part::Key(0),
+        Part::Key(1),
+        Part::Key(2),
+        Part::Key(3),
+        Part::Key(4),
+        Part::Strip,
+    ];
+
+    fn area(self) -> Rect {
+        let (bars, keys, side) = (PAD + 146.0, SIZE.1 - PAD - 84.0 - 6.0, RIGHT_X - 12.0);
+        match self {
+            Part::Clock => Rect::new(0.0, 0.0, side, bars),
+            Part::Batteries => Rect::new(0.0, bars, side, keys - bars),
+            Part::Side => Rect::new(side, 0.0, SIZE.0 - side, keys),
+            // Halfway to its neighbors, past the end of its shadow.
+            Part::Key(i) => {
+                let r = key_rect(i);
+                Rect::new(r.x - 7.0, keys, r.w + 14.0, SIZE.1 - keys)
+            }
+            Part::Strip => STRIP,
+        }
+    }
+
+    /// Where a button is drawn. The clock looks the same when pointed at.
+    fn of(a: Act) -> Part {
+        match a {
+            Act::Clock => Part::Clock,
+            Act::Media(_) | Act::Share => Part::Strip,
+            Act::AddScreen | Act::Keyboard | Act::Paste | Act::LockAll | Act::HideAll => {
+                Part::Key(KEYS.iter().position(|k| *k == a).unwrap_or(0))
+            }
+            Act::Mute | Act::Settings | Act::Open(_) | Act::Close | Act::Allow => Part::Side,
+            Act::Hand(_) | Act::Always(_) | Act::Reset => Part::Side,
+        }
+    }
+
+    /// Whether it looks the same in both views.
+    fn same(self, a: &View, b: &View) -> bool {
+        let touch = |v: &View| [v.hover, v.pressed].map(|t| t.map(|a| a.filter(|a| Part::of(*a) == self)));
+        match self {
+            Part::Clock => (&a.time, a.half, &a.date) == (&b.time, b.half, &b.date),
+            Part::Batteries => a.bars == b.bars && a.accent == b.accent,
+            Part::Side => (&a.side, a.access, a.muted) == (&b.side, b.access, b.muted) && touch(a) == touch(b),
+            Part::Key(_) => (a.status, a.accent) == (b.status, b.accent) && touch(a) == touch(b),
+            Part::Strip => {
+                (&a.song, a.share, a.unheard, a.accent) == (&b.song, b.share, b.unheard, b.accent) && touch(a) == touch(b)
+            }
         }
     }
 }
 
-pub fn draw(v: &View) -> Pixmap {
-    let mut p = Pen { c: Canvas::new(PIXELS.0, PIXELS.1), v };
-    let body = px(Rect::new(0.0, 0.0, SIZE.0, SIZE.1));
-    p.c.shadow(body, 44.0 * S, 26.0, 6.0, 120);
-    p.c.glass(body, 44.0 * S);
-    p.clock();
-    p.batteries();
-    p.side();
-    p.keys();
-    p.playing();
-    p.c.finish()
+/// Draws the menu, over and over. It keeps the last picture and only draws
+/// the parts that changed: a whole one takes longer than a headset frame.
+#[derive(Default)]
+pub struct Board {
+    last: Option<(View, Pixmap)>,
+}
+
+impl Board {
+    /// None when it already looks like this.
+    pub fn draw(&mut self, v: &View) -> Option<Pixmap> {
+        if self.last.as_ref().is_some_and(|(old, _)| old == v) {
+            return None;
+        }
+        let mut plates = vec![(px(Rect::new(0.0, 0.0, SIZE.0, SIZE.1)), 44.0 * S, true)];
+        if v.song.is_some() {
+            plates.push((px(STRIP), 30.0 * S, true));
+        }
+        let empty = Canvas::kept_plates(PIXELS.0, PIXELS.1, &plates);
+        // The strip coming or going changes what is behind it.
+        let last = self.last.take().filter(|(old, _)| old.song.is_some() == v.song.is_some());
+        let (old, c) = match last {
+            Some((old, map)) => {
+                let mut c = Canvas::over(map);
+                Part::ALL.iter().filter(|p| !p.same(&old, v)).for_each(|p| c.restore(px(p.area()), &empty));
+                (Some(old), c)
+            }
+            None => (None, Canvas::over(Pixmap::clone(&empty))),
+        };
+        let mut pen = Pen { c, v };
+        for part in Part::ALL {
+            if old.as_ref().is_some_and(|old| part.same(old, v)) {
+                continue;
+            }
+            match part {
+                Part::Clock => pen.clock(),
+                Part::Batteries => pen.batteries(),
+                Part::Side => pen.side(),
+                Part::Key(i) => pen.key(i),
+                Part::Strip => pen.playing(),
+            }
+        }
+        let map = pen.c.finish();
+        self.last = Some((v.clone(), map.clone()));
+        Some(map)
+    }
 }
 
 #[cfg(test)]
@@ -512,5 +614,73 @@ mod tests {
         assert_eq!(wrap(face, 27.0, 100.0, 99, &"w".repeat(40)).concat(), "w".repeat(40));
         assert_eq!(wrap(face, 27.0, 1.0, 99, "ab").concat(), "ab");
         assert!(wrap(face, 27.0, 100.0, 3, "").is_empty());
+    }
+
+    fn view() -> View {
+        View {
+            time: "12:58".into(),
+            half: "PM",
+            date: "Wednesday, September 30".into(),
+            bars: Vec::new(),
+            access: Access::Ready,
+            muted: false,
+            side: Side::Messages { rows: Vec::new(), above: false, below: false },
+            status: Status::default(),
+            song: None,
+            share: false,
+            unheard: false,
+            accent: [255, 106, 69],
+            hover: [None; 2],
+            pressed: [None; 2],
+        }
+    }
+
+    /// Redrawing only what changed must look like drawing everything, or old
+    /// bits stay behind. Each step changes the view a little further.
+    #[test]
+    fn a_changed_part_looks_like_a_whole_new_picture() {
+        let row = |from: &str| Row { from: from.into(), text: "we moved to the rooftop map, come over ".repeat(6), age: "59 min".into() };
+        let bars = |n: usize| (0..n).map(|i| Bar { label: format!("A long tracker name {i}"), percent: 100 - 8 * i as u32, charging: i % 2 == 0 }).collect();
+        let song = Song {
+            title: "A song with a rather long title that needs cutting short".into(),
+            artist: "Testers".into(),
+            playing: true,
+            can_skip: true,
+            can_go_back: true,
+            cover: None,
+        };
+        let rows = || Side::Messages { rows: vec![row("Mika"), row("Jules"), row("Ren")], above: true, below: true };
+        let mut steps: Vec<Box<dyn Fn(&mut View)>> = vec![
+            Box::new(move |v| v.bars = bars(5)),
+            Box::new(move |v| v.side = rows()),
+            Box::new(move |v| v.song = Some(song.clone())),
+            Box::new(|v| (v.time, v.half) = ("1:07".into(), "AM")),
+            Box::new(move |v| v.bars = bars(12)),
+            Box::new(|v| v.status.keyboard_open = true),
+            Box::new(|v| v.accent = [90, 160, 255]),
+            Box::new(|v| (v.share, v.unheard) = (true, true)),
+            Box::new(|v| v.muted = true),
+            Box::new(move |v| v.side = Side::Message(row("Mika"))),
+            Box::new(|v| v.side = Side::Settings { hand: 0, always: true }),
+            Box::new(|v| v.song = None),
+            Box::new(|v| v.side = Side::Paste("Pasted.")),
+            Box::new(|v| (v.side, v.access) = (view().side, Access::Denied)),
+        ];
+        let mut v = view();
+        let mut board = Board::default();
+        board.draw(&v);
+        let mut check = |v: &View, what: &str| {
+            assert!(board.draw(v) == Board::default().draw(v), "{what}");
+            assert!(board.draw(v).is_none(), "{what}");
+        };
+        for (i, step) in steps.drain(..).enumerate() {
+            step(&mut v);
+            check(&v, &format!("step {i}"));
+            for (n, (a, _)) in targets(&v).into_iter().enumerate() {
+                v.hover[1] = Some(a);
+                v.pressed[1] = ((n + i) % 3 == 0).then_some(a);
+                check(&v, &format!("step {i}, at {a:?}"));
+            }
+        }
     }
 }

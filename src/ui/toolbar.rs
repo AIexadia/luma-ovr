@@ -26,10 +26,7 @@ impl Panel for Toolbar {
     }
 
     fn draw(&self, view: &View, touch: Touch) -> Pixmap {
-        let mut c = Canvas::new(Self::SIZE.0, Self::SIZE.1);
-        let body = Rect::new(20.0, 14.0, 1076.0, 128.0);
-        c.shadow(body, 42.0, 26.0, 6.0, 120);
-        c.glass(body, 42.0);
+        let mut c = Canvas::plates(Self::SIZE.0, Self::SIZE.1, &[(Rect::new(20.0, 14.0, 1076.0, 128.0), 42.0, true)]);
         for (action, r) in self.targets(view) {
             match action {
                 Action::Grab => {

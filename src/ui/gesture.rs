@@ -75,10 +75,7 @@ fn height(speed: f32, v: &View) -> f32 {
 
 /// Everything but the moving line, which `trace` adds.
 pub fn draw(v: &View) -> Pixmap {
-    let mut c = Canvas::new(PIXELS.0, PIXELS.1);
-    let body = Rect::new(20.0, 14.0, 800.0, 1074.0);
-    c.shadow(body, 64.0, 26.0, 6.0, 120);
-    c.glass(body, 64.0);
+    let mut c = Canvas::plates(PIXELS.0, PIXELS.1, &[(Rect::new(20.0, 14.0, 800.0, 1074.0), 64.0, true)]);
     let accent = [v.accent[0], v.accent[1], v.accent[2], 255];
     c.text(Face::Title(400.0), 46.0, (LEFT, 88.0), INK, "Wrist tap");
     let small = Face::Body(400.0);

@@ -54,10 +54,7 @@ impl Panel for Settings {
 
     fn draw(&self, view: &View, touch: Touch) -> Pixmap {
         let v = &view.screen;
-        let mut c = Canvas::new(Self::SIZE.0, Self::SIZE.1);
-        let body = Rect::new(20.0, 14.0, 800.0, 1444.0);
-        c.shadow(body, 64.0, 26.0, 6.0, 120);
-        c.glass(body, 64.0);
+        let mut c = Canvas::plates(Self::SIZE.0, Self::SIZE.1, &[(Rect::new(20.0, 14.0, 800.0, 1444.0), 64.0, true)]);
         let title = Canvas::fit(Face::Title(400.0), 46.0, 600.0, &v.source.title());
         c.text(Face::Title(400.0), 46.0, (LEFT, 88.0), INK, &title);
 
