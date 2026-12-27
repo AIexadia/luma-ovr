@@ -11,6 +11,8 @@ mod game;
 #[cfg(windows)]
 mod gfx;
 #[cfg(windows)]
+mod touch;
+#[cfg(windows)]
 mod typing;
 #[cfg(windows)]
 mod mouse;

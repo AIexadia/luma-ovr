@@ -4,6 +4,7 @@ use crate::camera::Camera;
 use crate::capture::{monitors, Capture};
 use crate::game::PasteToGame;
 use crate::gfx::{Gfx, Target};
+use crate::touch::Fingers;
 use crate::vr::{Autostart, Input, Overlay, Vr};
 use crate::window::{self, WindowCapture};
 use crate::{mouse, typing};
@@ -90,6 +91,9 @@ struct Pc {
     paste: PasteToGame,
     pointed: Option<(u64, Vec2)>,
     sent: Option<(i32, i32)>,
+    fingers: Fingers,
+    /// Pinching something that cannot be reached: nothing until let go.
+    no_pinch: bool,
     /// The first few clicks are noted, to check that aim and mouse agree.
     clicks_logged: u32,
     /// New pictures of screens so far.
@@ -192,6 +196,19 @@ impl Pc {
         true
     }
 
+    /// Where a pinch touches the desktop. None if another window is in the way.
+    fn touched(&self, screen: u64, uv: [Vec2; 2]) -> Option<[(i32, i32); 2]> {
+        let f = self.feeds.get(&screen)?;
+        let area = f.area()?;
+        let at = uv.map(|uv| {
+            let on = |i: usize, t: f32| area[i] + ((t.clamp(0.0, 1.0) * area[i + 2] as f32) as i32).clamp(1, (area[i + 2] - 2).max(1));
+            (on(0, uv.x), on(1, uv.y))
+        });
+        // Once down, fingers belong to their window wherever they go.
+        let free = self.fingers.are_down() || f.window().is_none_or(|w| at.iter().all(|p| window::uncovered(w, p.0, p.1)));
+        free.then_some(at)
+    }
+
     fn note_click(&mut self) {
         if self.clicks_logged < 8 {
             self.clicks_logged += 1;
@@ -250,6 +267,31 @@ impl Desktop for Pc {
             } else {
                 mouse::wheel(amount);
             }
+        }
+    }
+
+    fn pinch(&mut self, screen: u64, fingers: Option<[Vec2; 2]>) {
+        let Some(uv) = fingers else {
+            self.fingers.lift();
+            self.no_pinch = false;
+            // Touching hides the mouse; moving it brings it back.
+            self.sent = None;
+            return;
+        };
+        if self.no_pinch {
+            return;
+        }
+        let mut at = self.touched(screen, uv);
+        if at.is_none() {
+            if let Some(w) = self.feeds.get(&screen).and_then(Feed::window) {
+                window::raise(w);
+                at = self.touched(screen, uv);
+            }
+        }
+        let done = at.map(|at| self.fingers.hold(at));
+        if !matches!(done, Some(Ok(()))) {
+            crate::log_once("pinch", &format!("a pinch did not reach its window: {done:?}"));
+            self.no_pinch = true;
         }
     }
 
@@ -395,6 +437,8 @@ impl App {
                 paste: PasteToGame::new(vr.scene()),
                 pointed: None,
                 sent: None,
+                fingers: Fingers::default(),
+                no_pinch: false,
                 clicks_logged: 0,
                 pictures: 0,
             },
