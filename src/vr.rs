@@ -639,6 +639,7 @@ mod tests {
 pub mod fake {
     use super::*;
     use std::collections::{HashMap, HashSet};
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -655,7 +656,11 @@ pub mod fake {
         f(SEEN.lock().unwrap().get_or_insert_default())
     }
 
+    /// Everything asked of SteamVR, which costs the game time.
+    pub static CALLS: AtomicU32 = AtomicU32::new(0);
+
     extern "C" fn nothing() -> usize {
+        CALLS.fetch_add(1, Relaxed);
         0
     }
 
@@ -687,14 +692,17 @@ pub mod fake {
         create(c"thumb".as_ptr() as _, name, thumb)
     }
     unsafe extern "C" fn show(h: Handle) -> i32 {
+        CALLS.fetch_add(1, Relaxed);
         seen(|s| s.visible.insert(h));
         0
     }
     unsafe extern "C" fn hide(h: Handle) -> i32 {
+        CALLS.fetch_add(1, Relaxed);
         seen(|s| s.visible.remove(&h));
         0
     }
     unsafe extern "C" fn texture(h: Handle, _: *mut sys::Texture_t) -> i32 {
+        CALLS.fetch_add(1, Relaxed);
         seen(|s| *s.textures.entry(h).or_default() += 1);
         0
     }

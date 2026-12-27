@@ -566,6 +566,21 @@ mod tests {
         (0..5).for_each(|_| app.tick().unwrap());
         assert!(!has(&shown(), "vr-overlay.beam"));
 
+        // What it costs while someone just plays, with the screens up.
+        std::thread::sleep(Duration::from_millis(300));
+        (0..100).for_each(|_| app.tick().unwrap());
+        fake::CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
+        let (mut busy, mut worst) = (Duration::ZERO, Duration::ZERO);
+        for _ in 0..600 {
+            let t = Instant::now();
+            app.tick().unwrap();
+            busy += t.elapsed();
+            worst = worst.max(t.elapsed());
+            std::thread::sleep(Duration::from_millis(9));
+        }
+        let calls = fake::CALLS.load(std::sync::atomic::Ordering::Relaxed) as f32 / 600.0;
+        println!("captured (cost): {calls:.1} calls to SteamVR a frame, {:?} a frame, at most {worst:?}", busy / 600);
+
         let last = Frame { dt: 0.0, head: None, hands: Default::default(), devices: Vec::new(), dashboard_open: false, framing: false, tab: Vec::new() };
         app.stage.tick(last, &mut app.pc);
         app.save(&app.stage.config());
