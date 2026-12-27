@@ -17,6 +17,8 @@ use tiny_skia::Pixmap;
 
 const TOOLBAR_WIDTH: f32 = 0.74;
 const SETTINGS_WIDTH: f32 = 0.46;
+/// How far to the right of the screen's middle the settings open.
+const SETTINGS_ASIDE: f32 = TOOLBAR_WIDTH * 0.24;
 const PICKER_WIDTH: f32 = 0.56;
 const REACH: f32 = 12.0;
 /// How far in front of the head new things appear.
@@ -229,6 +231,8 @@ pub struct Stage {
     bar: Fade,
     bar_idle: f32,
     settings: Fade,
+    /// How far the settings stand before the toolbar.
+    settings_ahead: f32,
     picker: Fade,
     picker_at: Placement,
     choices: Vec<(Source, String)>,
@@ -268,6 +272,7 @@ impl Stage {
             bar: Fade::default(),
             bar_idle: 0.0,
             settings: Fade::default(),
+            settings_ahead: 0.0,
             picker: Fade::default(),
             picker_at: Placement::new(None, Anchor::Room),
             choices: Vec::new(),
@@ -547,11 +552,16 @@ impl Stage {
         Some(s.at.pose()?.offset(Vec3::new(0.0, -(s.size().y + bar.y) / 2.0 - 0.01, 0.02)))
     }
 
-    /// The settings stand on the toolbar, in front of the screen, above the
-    /// button that opens them.
-    fn settings_pose(s: &Screen) -> Option<Pose> {
+    /// The settings stand over the toolbar, above the button that opens them.
+    fn settings_pose(&self, s: &Screen) -> Option<Pose> {
         let up = (panel_size::<Toolbar>(TOOLBAR_WIDTH).y + panel_size::<Settings>(SETTINGS_WIDTH).y) / 2.0;
-        Some(Self::toolbar_pose(s)?.offset(Vec3::new(TOOLBAR_WIDTH * 0.24, up, 0.05)))
+        Some(Self::toolbar_pose(s)?.offset(Vec3::new(SETTINGS_ASIDE, up, self.settings_ahead)))
+    }
+
+    /// How far before the toolbar the settings must stand to clear the sides of
+    /// a bent screen, which come forward past its middle.
+    fn clear_of(s: &Screen) -> f32 {
+        0.05 + bulge(s.c.width, s.c.curve, SETTINGS_ASIDE - SETTINGS_WIDTH / 2.0, SETTINGS_ASIDE + SETTINGS_WIDTH / 2.0)
     }
 
     /// Pose, size and curve of a thing that can be seen.
@@ -567,7 +577,7 @@ impl Stage {
             }
             Thing::Settings => {
                 let s = self.focused().filter(|_| self.settings.open)?;
-                Some((Self::settings_pose(s)?, panel_size::<Settings>(SETTINGS_WIDTH), 0.0))
+                Some((self.settings_pose(s)?, panel_size::<Settings>(SETTINGS_WIDTH), 0.0))
             }
             Thing::Picker => {
                 let p = self.picker_at.pose().filter(|_| self.picker.open)?;
@@ -587,16 +597,25 @@ impl Stage {
         screens.chain(panels).chain((0..self.widgets.len()).map(Thing::Widget))
     }
 
-    /// The nearest thing a hand points at.
+    /// The nearest thing a hand points at. Menus and widgets come before
+    /// screens, just as they are drawn.
     fn cast(&self, hand: usize, ray: Ray) -> Option<(Thing, Hit)> {
-        self.things()
+        let hits: Vec<(Thing, Hit)> = self
+            .things()
             .filter(|t| !matches!(t, Thing::Widget(i) if self.widgets[*i].worn_on() == Some(hand)))
             .filter_map(|t| {
                 let (pose, size, curve) = self.shape(t)?;
                 Some((t, hit_curved(ray, pose, size, curve)?))
             })
             .filter(|(_, h)| h.distance < REACH)
-            .min_by(|a, b| a.1.distance.total_cmp(&b.1.distance))
+            .collect();
+        let nearest = |of: &dyn Fn(Thing) -> bool| hits.iter().filter(|h| of(h.0)).min_by(|a, b| a.1.distance.total_cmp(&b.1.distance)).copied();
+        let above = nearest(&|t| !matches!(t, Thing::Screen(_) | Thing::Toolbar));
+        above.or_else(|| match nearest(&|_| true)? {
+            // A bent screen reaches past its own toolbar.
+            first if self.focus.is_some_and(|id| first.0 == Thing::Screen(id)) => nearest(&|t| t == Thing::Toolbar).or(Some(first)),
+            first => Some(first),
+        })
     }
 
     /// Like `cast`, but something held stays under the pointer wherever it goes.
@@ -967,6 +986,11 @@ impl Stage {
             s.look(self.head, used, dt);
             ease(&mut s.fade, s.live && !s.away && !self.hidden, dt);
         }
+        if let Some(clear) = self.focus.and_then(|id| self.screen(id)).map(Self::clear_of) {
+            // Softly while the curve is being changed from there.
+            let t = if self.settings.amount > 0.0 { 1.0 - (-dt / 0.1).exp() } else { 1.0 };
+            self.settings_ahead += (clear - self.settings_ahead) * t;
+        }
         self.picker_at.update(dt, lag, &find);
         for f in [&mut self.bar, &mut self.settings, &mut self.picker] {
             ease(&mut f.amount, f.open, dt);
@@ -1005,7 +1029,7 @@ impl Stage {
                 return;
             }
             Action::Choose => {
-                let beside = self.focused().and_then(Self::settings_pose);
+                let beside = self.focused().and_then(|s| self.settings_pose(s));
                 self.settings.open = false;
                 return self.open_picker(self.focus, beside, pc);
             }
@@ -1309,32 +1333,37 @@ impl Stage {
             return Vec::new();
         }
         let shown = |layer, pose, width, alpha| Shown { layer, pose, width, height: None, curve: 0.0, alpha, sort: 0 };
-        // A screen and its controls are kept together, controls on top.
+        // A screen and its toolbar are kept together. Menus and widgets are
+        // drawn over every screen, so that none can get lost behind one.
         let mut groups: Vec<Vec<Shown>> = Vec::new();
+        let mut over: Vec<Vec<Shown>> = Vec::new();
         for s in &self.screens {
             let Some(pose) = s.at.pose().filter(|_| s.fade > 0.0) else { continue };
             let mut g = vec![Shown { curve: s.c.curve, ..shown(Layer::Screen(s.id), pose, s.c.width, s.c.opacity * s.fade) }];
             if self.focus == Some(s.id) {
-                let controls = [
-                    (Layer::Toolbar, Self::toolbar_pose(s), TOOLBAR_WIDTH, self.bar.amount),
-                    (Layer::Settings, Self::settings_pose(s), SETTINGS_WIDTH, self.settings.amount),
-                ];
-                g.extend(controls.into_iter().filter(|c| c.3 > 0.0).filter_map(|(l, p, w, a)| Some(shown(l, p?, w, a * s.fade))));
+                if let Some(p) = Self::toolbar_pose(s).filter(|_| self.bar.amount > 0.0) {
+                    g.push(shown(Layer::Toolbar, p, TOOLBAR_WIDTH, self.bar.amount * s.fade));
+                }
+                if let Some(p) = self.settings_pose(s).filter(|_| self.settings.amount > 0.0) {
+                    over.push(vec![shown(Layer::Settings, p, SETTINGS_WIDTH, self.settings.amount * s.fade)]);
+                }
             }
             groups.push(g);
         }
         if let Some(p) = self.picker_at.pose().filter(|_| self.picker.amount > 0.0) {
-            groups.push(vec![shown(Layer::Picker, p, PICKER_WIDTH, self.picker.amount)]);
+            over.push(vec![shown(Layer::Picker, p, PICKER_WIDTH, self.picker.amount)]);
         }
         for (i, w) in self.widgets.iter().enumerate() {
             if let Some(p) = w.pose() {
-                groups.push(vec![shown(Layer::Widget(i), p, w.width(), w.opacity())]);
+                over.push(vec![shown(Layer::Widget(i), p, w.width(), w.opacity())]);
             }
         }
         // SteamVR draws by number, not by depth, so number them far to near.
         let depth = |g: &Vec<Shown>| g[0].pose.pos.distance(self.head.pos);
-        groups.sort_by(|a, b| depth(b).total_cmp(&depth(a)));
-        let mut out: Vec<Shown> = groups.into_iter().flatten().collect();
+        for layers in [&mut groups, &mut over] {
+            layers.sort_by(|a, b| depth(b).total_cmp(&depth(a)));
+        }
+        let mut out: Vec<Shown> = groups.into_iter().chain(over).flatten().collect();
         for (i, s) in out.iter_mut().enumerate() {
             s.sort = 10 + i as u32;
         }
@@ -1353,6 +1382,18 @@ impl Stage {
         }
         out
     }
+}
+
+/// How far a bent screen comes forward between two places across it, both
+/// measured from its middle.
+fn bulge(width: f32, curve: f32, from: f32, to: f32) -> f32 {
+    let half = std::f32::consts::PI * curve;
+    if half < 1e-3 {
+        return 0.0;
+    }
+    let radius = width / (2.0 * half);
+    let at = |i: i32| half * i as f32 / 40.0;
+    (-40..=40).map(at).filter(|a| (from..=to).contains(&(radius * a.sin()))).map(|a| radius * (1.0 - a.cos())).fold(0.0, f32::max)
 }
 
 /// Its window is not open now.
