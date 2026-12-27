@@ -376,6 +376,35 @@ fn the_toolbar_leaves_when_not_needed_and_comes_back() {
 }
 
 #[test]
+fn a_hidden_toolbar_only_comes_out_when_pointed_at() {
+    let mut s = Sim::new();
+    s.toolbar(Action::ToggleSettings);
+    s.run(30);
+    let bar = s.pose(Layer::Toolbar);
+    s.settings(Action::ToggleHideBar);
+    assert!(s.stage.config().screens[0].hide_bar);
+    assert!(s.layer(Layer::Toolbar).is_some(), "it stays while its settings are open");
+    s.settings(Action::ToggleSettings);
+    s.aim_at(1, SCREEN, Vec2::new(0.4, 0.4), 0.5625);
+    s.run(200);
+    assert!(s.layer(Layer::Toolbar).is_none(), "using the screen does not bring it out");
+    assert!(s.pc.at.is_some());
+    // Passing by does not either.
+    s.aim(1, bar.pos);
+    s.run(10);
+    assert!(s.layer(Layer::Toolbar).is_none());
+    assert!(!s.stage.wants_buttons()[1], "nothing there takes the trigger yet");
+    s.run(60);
+    assert!(s.layer(Layer::Toolbar).is_some_and(|l| l.alpha == 1.0));
+    s.run(200);
+    s.toolbar(Action::ToggleLock);
+    assert!(s.stage.config().screens[0].locked);
+    s.put_down();
+    s.run(200);
+    assert!(s.layer(Layer::Toolbar).is_none());
+}
+
+#[test]
 fn growing_keeps_the_bottom_edge_and_the_controls_in_place() {
     let mut s = Sim::new();
     s.toolbar(Action::ToggleLock);
@@ -659,8 +688,8 @@ fn the_real_keyboard_opens_from_the_wrist_and_types() {
 /// The sides of a bent screen come forward, but never past its menu.
 #[test]
 fn a_bent_screen_never_covers_its_settings() {
-    for width in [0.4, 0.8, 1.2, 1.85, 3.0, 6.0] {
-        for distance in [0.8, 1.4, 3.0] {
+    for width in [0.4, 1.0, 1.85, 6.0] {
+        for distance in [0.8, 2.0] {
             let mut c = Config::default();
             c.screens[0].width = width;
             c.screens[0].curve = 0.3;

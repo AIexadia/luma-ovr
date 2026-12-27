@@ -8,7 +8,7 @@ use crate::paste::News;
 use crate::place::{Anchor, Placement};
 use crate::pointer::{ClickSteady, Fresh, Squeeze, Wheel};
 use crate::snap::snap;
-use crate::space::{beam_pose, hit_curved, hit_plane, Hit, Pose, Ray};
+use crate::space::{beam_pose, hit_curved, hit_panel, hit_plane, Hit, Pose, Ray};
 use crate::ui::{self, Action, Choice, Dashboard, Panel, Picker, Settings, Stays, Toolbar, Touch, View};
 use crate::widget::{Command, Device, Key, Mods, Pointer, Status, Widget, World};
 use glam::{Quat, Vec2, Vec3};
@@ -38,6 +38,8 @@ const LOOKED_AT: (f32, f32) = (12.0, 25.0);
 const LOOK_AWAY: f32 = 1.0;
 /// Seconds over another screen before the toolbar moves there.
 const BAR_MOVES: f32 = 0.25;
+/// Seconds of pointing below a screen before its hidden toolbar comes out.
+const BAR_PEEKS: f32 = 0.3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -230,6 +232,8 @@ pub struct Stage {
     focus_wait: f32,
     bar: Fade,
     bar_idle: f32,
+    /// The screen whose hidden toolbar is pointed at, and for how long.
+    peek: Option<(u64, f32)>,
     settings: Fade,
     /// How far the settings stand before the toolbar.
     settings_ahead: f32,
@@ -271,6 +275,7 @@ impl Stage {
             focus_wait: 0.0,
             bar: Fade::default(),
             bar_idle: 0.0,
+            peek: None,
             settings: Fade::default(),
             settings_ahead: 0.0,
             picker: Fade::default(),
@@ -413,6 +418,9 @@ impl Stage {
         if self.hands_taken {
             self.stand_down(pc);
         } else {
+            let below = (0..2).find_map(|i| self.below(i, frame.hands[i].aim?));
+            let waited = self.peek.filter(|p| Some(p.0) == below).map_or(0.0, |p| p.1);
+            self.peek = below.map(|id| (id, waited + self.dt));
             for (i, now) in frame.hands.into_iter().enumerate() {
                 self.handle_hand(i, now, pc);
             }
@@ -639,6 +647,20 @@ impl Stage {
                 Some((thing, hit_curved(ray, pose, size, curve).or_else(|| hit_plane(ray, pose, size)).unwrap_or(loose)))
             }
         }
+    }
+
+    /// The screen whose hidden toolbar a free hand points at.
+    fn below(&self, hand: usize, aim: Pose) -> Option<u64> {
+        if self.hands[hand].held != Held::Nothing {
+            return None;
+        }
+        let ray = Ray::from_pose(aim);
+        let size = panel_size::<Toolbar>(TOOLBAR_WIDTH);
+        let hidden = self.screens.iter().filter(|s| s.c.hide_bar && s.live && !s.away && !self.hidden);
+        let hits = hidden.filter_map(|s| Some((s.id, hit_panel(ray, Self::toolbar_pose(s)?, size)?.distance)));
+        let (id, distance) = hits.filter(|h| h.1 < REACH).min_by(|a, b| a.1.total_cmp(&b.1))?;
+        // Not through something else.
+        self.cast(hand, ray).is_none_or(|(t, h)| t == Thing::Toolbar || h.distance > distance).then_some(id)
     }
 
     /// The button at a spot on one of the app's own panels.
@@ -948,22 +970,32 @@ impl Stage {
             Held::Carry { thing, .. } => Some(thing),
             _ => h.over.map(|o| o.0),
         };
-        let used = |t: Thing| t == Thing::Toolbar || t == Thing::Settings || self.focus.is_some_and(|id| t == Thing::Screen(id));
+        let quiet: Vec<u64> = self.screens.iter().filter(|s| s.c.hide_bar).map(|s| s.id).collect();
+        let hides = |id: u64| quiet.contains(&id);
+        // Using a screen brings out its toolbar, unless that is to stay hidden.
+        let mine = |t: Thing| self.focus.is_some_and(|id| t == Thing::Screen(id));
+        let used = |t: Thing| t == Thing::Toolbar || t == Thing::Settings || mine(t);
+        let calls = |t: Thing| used(t) && !(mine(t) && self.focus.is_some_and(hides));
+        let calling = self.hands.iter().filter_map(over).any(calls);
         let on_it = self.hands.iter().filter_map(over).any(used);
         let elsewhere = match over(&self.hands[self.active]) {
             Some(Thing::Screen(id)) if Some(id) != self.focus => Some(id),
             _ => None,
         };
-        self.bar_idle = if on_it { 0.0 } else { self.bar_idle + self.dt };
+        self.bar_idle = if calling { 0.0 } else { self.bar_idle + self.dt };
         match elsewhere {
             Some(id) if !on_it && !self.settings.open => {
                 self.focus_wait += self.dt;
                 if self.focus_wait > BAR_MOVES || !self.bar.open {
+                    self.bar_idle = if hides(id) { BAR_STAYS } else { 0.0 };
                     self.set_focus(id);
-                    self.bar_idle = 0.0;
                 }
             }
             _ => self.focus_wait = 0.0,
+        }
+        if let Some((id, _)) = self.peek.filter(|p| p.1 > BAR_PEEKS && (!self.settings.open || Some(p.0) == self.focus)) {
+            self.set_focus(id);
+            self.bar_idle = 0.0;
         }
         let there = self.focused().is_some();
         self.settings.open &= there;
@@ -1037,6 +1069,7 @@ impl Stage {
             Action::ToggleSnap => self.adjust(|c| c.snap = !c.snap),
             Action::ToggleSavePower => self.adjust(|c| c.save_power = !c.save_power),
             Action::ToggleAutoHide => self.adjust(|c| c.auto_hide = !c.auto_hide),
+            Action::ToggleHideBar => self.adjust(|c| c.hide_bar = !c.hide_bar),
             Action::Rate(n) => self.adjust(|c| c.fps = n),
             Action::CloseScreen => {
                 self.settings.open = false;
