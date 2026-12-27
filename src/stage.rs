@@ -48,6 +48,8 @@ const PINCH_WAIT: f32 = 0.15;
 const CLOSE: f32 = 0.12;
 /// Seconds of pointing below a screen before its hidden toolbar comes out.
 const BAR_PEEKS: f32 = 0.3;
+/// Where the zoom is drawn, in SteamVR's order.
+pub const ZOOM_SORT: u32 = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -310,6 +312,9 @@ pub struct Stage {
     head: Pose,
     /// SteamVR's dashboard or the camera has the hands.
     hands_taken: bool,
+    /// A widget has them.
+    hands_held: bool,
+    sticks: [Vec2; 2],
     dt: f32,
     devices: Vec<Device>,
     started: bool,
@@ -350,6 +355,8 @@ impl Stage {
             autostart,
             head: Pose::IDENTITY,
             hands_taken: false,
+            hands_held: false,
+            sticks: [Vec2::ZERO; 2],
             dt: 0.0,
             devices: Vec::new(),
             started: false,
@@ -380,7 +387,7 @@ impl Stage {
 
     /// Which hands take their buttons away from the game.
     pub fn wants_buttons(&self) -> [bool; 2] {
-        [self.hands[0].pointing, self.hands[1].pointing]
+        [0, 1].map(|i| self.hands[i].pointing || self.hands_held)
     }
 
     /// Every screen, and the most pictures a second it needs now. 0 is as many
@@ -394,8 +401,12 @@ impl Stage {
         std::mem::take(&mut self.pictures)
     }
 
-    /// Neither hand holds or presses anything.
+    /// Neither hand holds or presses anything, or is needed by a widget.
     pub fn hands_free(&self) -> bool {
+        self.idle() && !self.hands_held
+    }
+
+    fn idle(&self) -> bool {
         self.hands.iter().all(|h| h.held == Held::Nothing)
     }
 
@@ -459,6 +470,7 @@ impl Stage {
         }
         let Some(head) = frame.head else {
             // The headset is not tracked: let go of everything until it is.
+            self.hands_held = false;
             self.stand_down(pc);
             return;
         };
@@ -467,10 +479,12 @@ impl Stage {
             self.settle_in();
         }
         self.hands_taken = frame.dashboard_open || frame.framing;
+        self.sticks = [0, 1].map(|i| frame.hands[i].stick);
         self.tick_widgets(pc);
+        self.hands_held = !self.hands_taken && self.widgets.iter().any(|w| w.holds_hands());
         self.handle_tab(&frame.tab, pc);
         // SteamVR's own pointer is in charge while its dashboard is open.
-        if self.hands_taken {
+        if self.hands_taken || self.hands_held {
             self.stand_down(pc);
         } else {
             let below = (0..2).find_map(|i| self.below(i, frame.hands[i].aim?));
@@ -562,7 +576,8 @@ impl Stage {
             devices: &self.devices,
             accent: self.config.accent,
             glide: self.config.glide,
-            hands_busy: self.hands_taken || !self.hands_free(),
+            hands_busy: self.hands_taken || !self.idle(),
+            sticks: self.sticks,
             status: Status { paste: pc.paste_news(), ..status(&self.screens, self.hidden, &self.widgets) },
             out: &mut out,
         };
@@ -1265,9 +1280,10 @@ impl Stage {
                 self.put_away.clear();
             }
             Action::TakePicture => return pc.take_picture(),
-            Action::OpenGesture => {
+            Action::OpenGesture | Action::OpenZoom => {
                 let head = self.head;
-                if let Some(g) = self.widgets.iter_mut().find(|w| w.name() == "gesture") {
+                let name = if a == Action::OpenZoom { "zoom" } else { "gesture" };
+                if let Some(g) = self.widgets.iter_mut().find(|w| w.name() == name) {
                     if g.is_open() { g.close() } else { g.open(head) }
                 }
                 return;
@@ -1318,8 +1334,8 @@ impl Stage {
         }
     }
 
-    fn gesture_open(&self) -> bool {
-        self.widgets.iter().any(|w| w.name() == "gesture" && w.is_open())
+    fn menu_open(&self, name: &str) -> bool {
+        self.widgets.iter().any(|w| w.name() == name && w.is_open())
     }
 
     fn open_picker(&mut self, replacing: Option<u64>, at: Option<Pose>, pc: &mut dyn Desktop) {
@@ -1449,7 +1465,8 @@ impl Stage {
             Some((n, _)) => Some(n.clone()),
             None if self.saving => None,
             None if self.picker.open => Some("Close this menu to choose what to show".into()),
-            None if self.gesture_open() => Some("Close this menu to set up your wrist tap".into()),
+            None if self.menu_open("gesture") => Some("Close this menu to set up your wrist tap".into()),
+            None if self.menu_open("zoom") => Some("Close this menu to set up the zoom".into()),
             None if missing > 0 && !self.hidden => {
                 Some(format!("{missing} of {} screens will show once the window is open again", self.screens.len()))
             }
@@ -1474,7 +1491,8 @@ impl Stage {
             page: self.page,
             replacing: self.replacing.is_some(),
             status: status(&self.screens, self.hidden, &self.widgets),
-            gesture_open: self.gesture_open(),
+            gesture_open: self.menu_open("gesture"),
+            zoom_open: self.menu_open("zoom"),
             layouts: std::array::from_fn(|i| self.config.layouts[i].is_some()),
             saving: self.saving,
             autostart: self.autostart,
@@ -1564,11 +1582,15 @@ impl Stage {
         for layers in [&mut groups, &mut over] {
             layers.sort_by(|a, b| depth(b).total_cmp(&depth(a)));
         }
+        let under = groups.iter().flatten().count();
         let mut out: Vec<Shown> = groups.into_iter().chain(over).flatten().collect();
+        // The zoom goes over the screens and under the menus, unless the hands
+        // are up at the eyes, where the wrist menu would be in the way.
+        let gap = if self.hands_held { 0 } else { ZOOM_SORT.saturating_sub(9 + under as u32) };
         for (i, s) in out.iter_mut().enumerate() {
-            s.sort = 10 + i as u32;
+            s.sort = 10 + i as u32 + if i < under { 0 } else { gap };
         }
-        let top = 10 + out.len() as u32;
+        let top = 10 + out.len() as u32 + gap;
         for (i, h) in self.hands.iter().enumerate().filter(|(_, h)| h.pointing) {
             let Some(ray) = h.last.aim.map(Ray::from_pose) else { continue };
             let Some((thing, hit)) = self.aim(i, ray) else { continue };

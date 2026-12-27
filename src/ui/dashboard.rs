@@ -16,9 +16,10 @@ impl Panel for Dashboard {
         let big = [Action::BringHere, Action::AddScreen, Action::ToggleKeyboard, Action::TakePicture, Action::ToggleHideAll, Action::ToggleLockAll];
         let mut t: Vec<_> =
             big.into_iter().enumerate().map(|(i, a)| (a, Rect::new(LEFT + i as f32 * 222.0, 270.0, 206.0, 210.0))).collect();
-        t.extend((0..LAYOUTS).map(|i| (Action::Layout(i), Rect::new(330.0 + i as f32 * 176.0, 548.0, 160.0, 92.0))));
-        t.push((Action::SaveLayout, Rect::new(876.0, 548.0, 300.0, 92.0)));
-        t.push((Action::OpenGesture, Rect::new(1192.0, 548.0, 218.0, 92.0)));
+        t.extend((0..LAYOUTS).map(|i| (Action::Layout(i), Rect::new(330.0 + i as f32 * 126.0, 548.0, 112.0, 92.0))));
+        t.push((Action::SaveLayout, Rect::new(708.0, 548.0, 272.0, 92.0)));
+        t.push((Action::OpenGesture, Rect::new(994.0, 548.0, 226.0, 92.0)));
+        t.push((Action::OpenZoom, Rect::new(1234.0, 548.0, 176.0, 92.0)));
         t.extend((0..ACCENTS.len()).map(|i| (Action::Accent(i), Rect::new(330.0 + i as f32 * 108.0, 722.0, 96.0, 96.0))));
         t.push((Action::ToggleAutostart, Rect::new(906.0, 716.0, 290.0, 108.0)));
         t.push((Action::Quit, Rect::new(1216.0, 724.0, 194.0, 92.0)));
@@ -46,6 +47,7 @@ impl Panel for Dashboard {
                 Action::ToggleLockAll => view.status.all_locked && n > 0,
                 Action::SaveLayout => view.saving,
                 Action::OpenGesture => view.gesture_open,
+                Action::OpenZoom => view.zoom_open,
                 _ => false,
             }
             .then_some(view.accent);
@@ -77,11 +79,12 @@ impl Panel for Dashboard {
                     c.icon(icon::SAVE, (x - w / 2.0 - 12.0, y), 34.0, ink);
                     c.text(Face::Body(600.0), 30.0, (x - w / 2.0 + 18.0, y), ink, label);
                 }
-                Action::OpenGesture => {
+                Action::OpenGesture | Action::OpenZoom => {
+                    let (path, label) = if action == Action::OpenZoom { (icon::ZOOM, "Zoom") } else { (icon::TAP, "Wrist tap") };
                     let (x, y) = c.key(r, 28.0, key_state(touch, action, on)).center();
-                    let w = Canvas::text_width(Face::Body(600.0), 30.0, "Wrist tap");
-                    c.icon(icon::TAP, (x - w / 2.0 - 8.0, y), 34.0, ink);
-                    c.text(Face::Body(600.0), 30.0, (x - w / 2.0 + 20.0, y), ink, "Wrist tap");
+                    let w = Canvas::text_width(Face::Body(600.0), 30.0, label);
+                    c.icon(path, (x - w / 2.0 - 8.0, y), 34.0, ink);
+                    c.text(Face::Body(600.0), 30.0, (x - w / 2.0 + 20.0, y), ink, label);
                 }
                 Action::ToggleAutostart => {
                     c.flat(r, 34.0, [255, 255, 255, if touch.hovers(action) { 30 } else { 15 }]);

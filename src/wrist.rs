@@ -681,6 +681,7 @@ mod tests {
                 accent: [255, 106, 69],
                 glide: 0.16,
                 hands_busy: false,
+                sticks: Default::default(),
                 status: Status::default(),
                 out: &mut self.out,
             };

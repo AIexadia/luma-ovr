@@ -15,6 +15,7 @@ pub mod paste;
 pub mod photo;
 pub mod place;
 pub mod pointer;
+pub mod scope;
 pub mod shortcuts;
 pub mod snap;
 pub mod space;

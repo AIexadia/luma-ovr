@@ -28,6 +28,8 @@ mod openvr_sys;
 #[cfg(windows)]
 mod player;
 #[cfg(windows)]
+mod spyglass;
+#[cfg(windows)]
 mod vr;
 #[cfg(windows)]
 mod window;

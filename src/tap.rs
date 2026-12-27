@@ -26,6 +26,8 @@ const GAP: std::ops::Range<f32> = 0.08..1.0;
 /// Metres the hand must lift off in between, and may land apart.
 const LIFT: f32 = 0.01;
 const APART: f32 = 0.08;
+/// Controllers closer to the eyes than this, in metres, are held up to them.
+const EYES: f32 = 0.3;
 /// A frame longer than this lost too much to go on from.
 const STALL: f32 = 0.06;
 
@@ -36,6 +38,15 @@ pub struct Tap {
     pub at: Pose,
     pub speed: f32,
     pub stop: f32,
+    /// Where the other controller was, as seen from the head, for gestures
+    /// that only count in one place there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<Pose>,
+}
+
+/// Both controllers are up at the eyes. `slack` in metres makes it easier.
+pub fn at_eyes(head: Pose, hands: [Option<Pose>; 2], slack: f32) -> bool {
+    hands.iter().all(|h| h.is_some_and(|h| h.pos.distance(head.pos) < EYES + slack))
 }
 
 /// Two taps and the seconds between them.
@@ -48,14 +59,15 @@ pub struct Take {
 impl Take {
     pub fn is_sane(&self) -> bool {
         let good = |v: f32| v.is_finite() && v > 0.0;
-        good(self.gap) && self.taps.iter().all(|t| t.at.is_sane() && good(t.speed) && t.stop.is_finite())
+        good(self.gap) && self.taps.iter().all(|t| t.at.is_sane() && good(t.speed) && t.stop.is_finite() && t.face.is_none_or(Pose::is_sane))
     }
 
     /// Clearly the same gesture, only not done identically.
     fn resembles(&self, other: &Take) -> bool {
         let ratio = |a: f32, b: f32, most: f32| (a / b).ln().abs() < most.ln();
+        let close = |a: Pose, b: Pose| a.pos.distance(b.pos) < 0.09 && a.rot.angle_between(b.rot) < 1.0;
         let same = |a: &Tap, b: &Tap| {
-            a.at.pos.distance(b.at.pos) < 0.09 && a.at.rot.angle_between(b.at.rot) < 1.0 && ratio(a.speed, b.speed, 2.5)
+            close(a.at, b.at) && ratio(a.speed, b.speed, 2.5) && a.face.zip(b.face).is_none_or(|(a, b)| close(a, b))
         };
         same(&self.taps[0], &other.taps[0]) && same(&self.taps[1], &other.taps[1]) && ratio(self.gap, other.gap, 2.0)
     }
@@ -66,6 +78,7 @@ struct Sample {
     at: Pose,
     /// The tapping and the other hand in the room.
     room: [Vec3; 2],
+    face: Option<Pose>,
 }
 
 /// A move in one direction that is still going on.
@@ -94,6 +107,8 @@ pub struct Tracker {
     stroke: Option<Stroke>,
     landed: VecDeque<Landed>,
     speed: f32,
+    /// The controllers are tapped together, so either may be the one that moves.
+    together: bool,
 }
 
 /// How far a spot is from the forearm, which runs back from the controller.
@@ -109,12 +124,17 @@ impl Tracker {
     }
 
     pub fn forget(&mut self) {
-        *self = Tracker::default();
+        *self = Tracker { together: self.together, ..Tracker::default() };
+    }
+
+    /// For two controllers that are tapped together.
+    pub fn together() -> Tracker {
+        Tracker { together: true, ..Tracker::default() }
     }
 
     /// One frame. Returns every double tap that ends in this frame, the
-    /// closest pair of taps last.
-    pub fn update(&mut self, other: Option<Pose>, tapping: Option<Pose>, dt: f32) -> Vec<Take> {
+    /// closest pair of taps last. With a `head`, it is noted where that was.
+    pub fn update(&mut self, head: Option<Pose>, other: Option<Pose>, tapping: Option<Pose>, dt: f32) -> Vec<Take> {
         let (Some(other), Some(tapping)) = (other, tapping) else {
             self.forget();
             return Vec::new();
@@ -126,7 +146,8 @@ impl Tracker {
             return Vec::new();
         }
         self.time += dt as f64;
-        let now = Sample { time: self.time, at: other.inverse().then(tapping), room: [tapping.pos, other.pos] };
+        let face = head.map(|h| h.inverse().then(other));
+        let now = Sample { time: self.time, at: other.inverse().then(tapping), room: [tapping.pos, other.pos], face };
         self.recent.push_back(now);
         while self.recent.len() > 2 && self.time - self.recent[1].time >= SPAN {
             self.recent.pop_front();
@@ -166,15 +187,16 @@ impl Tracker {
         let deepest = self.recent.iter().max_by(|a, b| a.at.pos.dot(s.dir).total_cmp(&b.at.pos.dot(s.dir)));
         let Some(end) = deepest else { return Vec::new() };
         let stop = (end.time - s.peaked).max(0.0) as f32;
+        let nearer = |far: fn(Vec3) -> f32| far(end.at.pos) < far(s.from) - 0.005;
         let is_tap = s.peak > TAP_SPEED
             && (end.at.pos - s.from).dot(s.dir) > TAP_TRAVEL
             && stop < TAP_STOP
-            && off_the_arm(end.at.pos) < off_the_arm(s.from) - 0.005
-            && s.room[0] > s.room[1];
+            && (nearer(off_the_arm) || self.together && nearer(Vec3::length))
+            && (self.together || s.room[0] > s.room[1]);
         if !is_tap {
             return Vec::new();
         }
-        let now = Landed { tap: Tap { at: end.at, speed: s.peak, stop }, time: end.time, from: s.from, dir: s.dir };
+        let now = Landed { tap: Tap { at: end.at, speed: s.peak, stop, face: end.face }, time: end.time, from: s.from, dir: s.dir };
         let pair = |l: &Landed| {
             let (gap, a, b) = ((now.time - l.time) as f32, l.tap.at.pos, now.tap.at.pos);
             let lifted = (a - now.from).dot(l.dir) > LIFT;
@@ -215,6 +237,8 @@ pub enum Miss {
     TooClose,
     TooFarApart,
     Soft,
+    /// Not held where it was before the eyes.
+    Face,
 }
 
 /// A middle value and how far from it is still fine.
@@ -238,9 +262,39 @@ fn band(values: impl Iterator<Item = f32> + Clone, base: f32, most: f32, c: Clos
     Band { mid, room: room(values.map(|v| (v - mid).abs()), base, most, c) }
 }
 
-struct Spot {
+/// A place and a turn, with room around both.
+struct Around {
     pos: Band<Vec3>,
     rot: Band<Quat>,
+}
+
+impl Around {
+    /// `pos` and `rot` are what to allow at least and at most.
+    fn learn(poses: impl Iterator<Item = Pose> + Clone, pos: (f32, f32), rot: (f32, f32), c: Closeness) -> Option<Around> {
+        let near = poses.clone().next()?.rot;
+        let mid = poses.clone().map(|p| p.pos).sum::<Vec3>() / poses.clone().count() as f32;
+        // Turns are close together here, so their plain average will do.
+        let sum = poses.clone().map(|p| p.rot * p.rot.dot(near).signum()).fold(Quat::from_xyzw(0.0, 0.0, 0.0, 0.0), |a, b| a + b);
+        let turn = if sum.length() > 0.1 { sum.normalize() } else { near };
+        Some(Around {
+            pos: Band { mid, room: room(poses.clone().map(|p| p.pos.distance(mid)), pos.0, pos.1, c) },
+            rot: Band { mid: turn, room: room(poses.map(|p| p.rot.angle_between(turn)), rot.0, rot.1, c) },
+        })
+    }
+
+    fn placed(&self, p: Pose) -> bool {
+        p.pos.distance(self.pos.mid) <= self.pos.room
+    }
+
+    fn turned(&self, p: Pose) -> bool {
+        p.rot.angle_between(self.rot.mid) <= self.rot.room
+    }
+}
+
+struct Spot {
+    at: Around,
+    /// Set if the examples say where the head was.
+    face: Option<Around>,
     /// Logarithms, as twice as fast is as different as half as fast.
     speed: Band<f32>,
     stop: Band<f32>,
@@ -255,23 +309,17 @@ pub struct Pattern {
 impl Pattern {
     /// None without examples.
     pub fn learn(takes: &[Take], c: Closeness) -> Option<Pattern> {
-        let first = takes.first()?;
-        let n = takes.len() as f32;
         let spot = |i: usize| {
             let taps = takes.iter().map(move |t| t.taps[i]);
-            let pos = taps.clone().map(|t| t.at.pos).sum::<Vec3>() / n;
-            // Turns are close together here, so their plain average will do.
-            let near = first.taps[i].at.rot;
-            let sum = taps.clone().map(|t| t.at.rot * t.at.rot.dot(near).signum()).fold(Quat::from_xyzw(0.0, 0.0, 0.0, 0.0), |a, b| a + b);
-            let rot = if sum.length() > 0.1 { sum.normalize() } else { near };
-            Spot {
-                pos: Band { mid: pos, room: room(taps.clone().map(|t| t.at.pos.distance(pos)), 0.02, 0.06, c) },
-                rot: Band { mid: rot, room: room(taps.clone().map(|t| t.at.rot.angle_between(rot)), 0.35, 0.8, c) },
+            Some(Spot {
+                at: Around::learn(taps.clone().map(|t| t.at), (0.02, 0.06), (0.35, 0.8), c)?,
+                // Hands find their place at the eyes less exactly.
+                face: Around::learn(taps.clone().filter_map(|t| t.face), (0.04, 0.09), (0.35, 0.8), c),
                 speed: band(taps.clone().map(|t| t.speed.ln()), 0.3, 0.6, c),
                 stop: band(taps.map(|t| t.stop), 0.025, 0.05, c),
-            }
+            })
         };
-        Some(Pattern { spots: [spot(0), spot(1)], gap: band(takes.iter().map(|t| t.gap.ln()), 0.25, 0.5, c) })
+        Some(Pattern { spots: [spot(0)?, spot(1)?], gap: band(takes.iter().map(|t| t.gap.ln()), 0.25, 0.5, c) })
     }
 
     /// The slowest and fastest tap that matches, in metres a second.
@@ -283,16 +331,20 @@ impl Pattern {
 
     /// Meant to be the gesture, though it may not match.
     pub fn is_near(&self, take: &Take) -> bool {
-        self.spots.iter().zip(&take.taps).all(|(s, t)| t.at.pos.distance(s.pos.mid) < 0.15)
+        self.spots.iter().zip(&take.taps).all(|(s, t)| t.at.pos.distance(s.at.pos.mid) < 0.15)
     }
 
     pub fn check(&self, take: &Take) -> Result<(), Miss> {
         let both = || self.spots.iter().zip(&take.taps);
-        if both().any(|(s, t)| t.at.pos.distance(s.pos.mid) > s.pos.room) {
+        if both().any(|(s, t)| !s.at.placed(t.at)) {
             return Err(Miss::Place);
         }
-        if both().any(|(s, t)| t.at.rot.angle_between(s.rot.mid) > s.rot.room) {
+        if both().any(|(s, t)| !s.at.turned(t.at)) {
             return Err(Miss::Turned);
+        }
+        let held = |s: &Spot, t: &Tap| s.face.as_ref().is_none_or(|f| t.face.is_some_and(|p| f.placed(p) && f.turned(p)));
+        if both().any(|(s, t)| !held(s, t)) {
+            return Err(Miss::Face);
         }
         for (s, t) in both() {
             match t.speed.ln() - s.speed.mid {
@@ -452,7 +504,7 @@ mod tests {
 
     fn watch(hand: usize, frames: &[(f32, [Pose; 2])]) -> Vec<Take> {
         let mut t = Tracker::default();
-        frames.iter().flat_map(|(dt, h)| t.update(Some(h[1 - hand]), Some(h[hand]), *dt)).collect()
+        frames.iter().flat_map(|(dt, h)| t.update(None, Some(h[1 - hand]), Some(h[hand]), *dt)).collect()
     }
 
     fn record(style: Style, fps: f32, d: &mut Dice) -> Recording {
@@ -558,7 +610,7 @@ mod tests {
                 let x = f as f32 / frames;
                 at = from.lerp(to, x * x * (3.0 - 2.0 * x));
                 let hand = Pose { pos: at, rot: Quat::from_rotation_y(1.4) };
-                for take in t.update(Some(Pose::IDENTITY), Some(hand), 1.0 / 90.0) {
+                for take in t.update(None, Some(Pose::IDENTITY), Some(hand), 1.0 / 90.0) {
                     pairs += 1;
                     fired += p.check(&take).is_ok() as u32;
                 }
@@ -588,9 +640,9 @@ mod tests {
         let mut t = Tracker::default();
         // Up to just after the first tap, which ends 0.85 seconds in.
         for (dt, h) in frames.by_ref().take(82) {
-            assert!(t.update(Some(h[0]), Some(h[1]), dt).is_empty());
+            assert!(t.update(None, Some(h[0]), Some(h[1]), dt).is_empty());
         }
-        t.update(None, None, 0.011);
-        assert!(frames.all(|(dt, h)| t.update(Some(h[0]), Some(h[1]), dt).is_empty()));
+        t.update(None, None, None, 0.011);
+        assert!(frames.all(|(dt, h)| t.update(None, Some(h[0]), Some(h[1]), dt).is_empty()));
     }
 }

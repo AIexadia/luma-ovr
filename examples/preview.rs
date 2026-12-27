@@ -133,4 +133,10 @@ fn gesture() {
     v.recording = None;
     v.note = ("The controllers were turned differently".into(), Tone::Bad);
     save("gesture-tuning", &v);
+    let zoom = ui::gesture::Zoom::default();
+    v = View { recording: None, zoom: Some(zoom), note: ("At your eyes, push a stick up or down to zoom".into(), Tone::Plain), hover: [Some(Act::Zoom), None], ..v };
+    save("zoom", &v);
+    v = View { accent: ui::ACCENTS[0], recorded: false, on: false, speeds: None, zoom: Some(ui::gesture::Zoom { open: true, lower: true, ..zoom }), ..v };
+    save("zoom-open", &v);
+    ui::gesture::tag(3.4, v.accent).save_png("preview/zoom-tag.png").unwrap();
 }
