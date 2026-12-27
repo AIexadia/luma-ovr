@@ -89,8 +89,8 @@ to the right settings page.
 
 Frame the view with your hands: thumbs and index fingers out, other fingers
 curled, one hand at each opposite corner. A frame opens between them. Move your
-hands apart to make it bigger and together to make it smaller, then pull a
-trigger. The picture is what the headset shows inside the frame, with your
+hands apart to make it bigger and together to make it smaller, and turn your
+palms to turn the frame. Then pull a trigger. The picture is what the headset shows inside the frame, with your
 screens and other overlays in it. Relax your hands, or press A or B, to cancel.
 
 The gesture needs controllers that sense fingers, such as Index. With any

@@ -28,6 +28,32 @@ const MARGIN: f32 = 0.015;
 /// A head tilted less than this still takes a level picture.
 const LEVEL: f32 = 0.2;
 
+/// The frame turns with the hands up to this far from facing the eyes.
+const MOST_TURN: f32 = 1.13;
+
+/// The flat of a hand. Framing fingers lie in it, whichever way it faces.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Palm {
+    /// Between the thumb and the index finger: the corner of the L.
+    pub corner: Vec3,
+    /// Straight out of the hand, to either side.
+    pub normal: Vec3,
+}
+
+impl Palm {
+    /// From the joints where the thumb and two fingers meet the hand. Those
+    /// stay put while the fingers move.
+    pub fn new(wrist: Vec3, thumb: Vec3, index: Vec3, little: Vec3) -> Option<Palm> {
+        let normal = (index - wrist).cross(little - wrist).try_normalize()?;
+        Some(Palm { corner: (thumb + index) / 2.0, normal })
+    }
+
+    /// The same, for a hand whose joints were given relative to `at`.
+    pub fn seen_from(self, at: Pose) -> Palm {
+        Palm { corner: at.offset(self.corner).pos, normal: at.rot * self.normal }
+    }
+}
+
 /// What the camera knows about one hand.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Hand {
@@ -36,6 +62,8 @@ pub struct Hand {
     /// Thumb to little finger, 0 straight to 1 curled. None if the
     /// controller does not sense fingers.
     pub fingers: Option<[f32; 5]>,
+    /// None if the controller does not sense hands.
+    pub palm: Option<Palm>,
     pub shutter: bool,
     pub cancel: bool,
 }
@@ -51,6 +79,13 @@ impl Frame {
     /// A point on the frame. 0,0 is the top left and 1,1 the bottom right.
     pub fn at(&self, uv: Vec2) -> Vec3 {
         self.pose.offset(Vec3::new((uv.x - 0.5) * self.size.x, (0.5 - uv.y) * self.size.y, 0.0)).pos
+    }
+
+    /// Its size as it looks from `eye`: a side that runs away looks shorter.
+    pub fn seen_size(&self, eye: Vec3) -> Vec2 {
+        let away = (self.pose.pos - eye).normalize_or_zero();
+        let seen = |side: Vec3| (1.0 - (self.pose.rot * side).dot(away).powi(2)).max(0.0).sqrt();
+        self.size * Vec2::new(seen(Vec3::X), seen(Vec3::Y))
     }
 }
 
@@ -107,8 +142,7 @@ impl Framer {
     /// whether the fingers alone may open a frame.
     pub fn update(&mut self, head: Pose, eye: Pose, hands: &[Hand; 2], gesture: bool, dt: f32) -> Option<Event> {
         self.rest = (self.rest - dt).max(0.0);
-        let poses = raised(head, hands);
-        let wanted = poses.and_then(|p| between(head, eye, p));
+        let wanted = raised(head, hands).then(|| between(head, eye, hands)).flatten();
 
         if !self.busy() {
             let ready = gesture && self.rest == 0.0 && wanted.is_some_and(|f| f.size.min_element() > MIN_SIDE) && hands.iter().all(|h| framing(h, head));
@@ -174,15 +208,13 @@ impl Framer {
     }
 }
 
-/// Both hands held up in view, or None.
-fn raised(head: Pose, hands: &[Hand; 2]) -> Option<[Pose; 2]> {
-    let poses = [hands[0].pose?, hands[1].pose?];
+/// Whether both hands are held up in view.
+fn raised(head: Pose, hands: &[Hand; 2]) -> bool {
     let ahead = head.rot * Vec3::NEG_Z;
-    let seen = poses.iter().all(|p| {
+    hands.iter().filter_map(|h| h.pose).filter(|p| {
         let to = p.pos - head.pos;
         (0.12..1.1).contains(&to.length()) && to.normalize().dot(ahead) > 0.6
-    });
-    seen.then_some(poses)
+    }).count() == 2
 }
 
 /// Thumb and index finger out, the rest curled, and the index finger running
@@ -200,18 +232,46 @@ fn still_framing(h: &Hand) -> bool {
     h.fingers.is_none_or(|[thumb, _, middle, ring, little]| thumb < 0.8 && (middle + ring + little) / 3.0 > 0.35)
 }
 
+/// Which way a frame between two corners faces: the way the hands are turned.
+/// A hand held edge-on to the eyes says little, so it counts for less, and
+/// without hands to go by the frame faces the eyes.
+fn facing(eyes: Vec3, corners: [Vec3; 2], palms: [Option<Palm>; 2]) -> Option<Vec3> {
+    let to_eyes = (eyes - (corners[0] + corners[1]) / 2.0).try_normalize()?;
+    let (mut z, mut sure) = (Vec3::ZERO, 0.0f32);
+    for p in palms.into_iter().flatten() {
+        let side = p.normal.dot(to_eyes);
+        let t = ((side.abs() - 0.2) / 0.45).clamp(0.0, 1.0);
+        let weight = t * t * (3.0 - 2.0 * t);
+        z += p.normal * side.signum() * weight;
+        sure = sure.max(weight);
+    }
+    z = (z + to_eyes * (1.0 - sure)).try_normalize()?;
+    // Both hands belong on the frame. Close together, a small difference in
+    // depth would swing it about, so there it counts for less.
+    let across = corners[1] - corners[0];
+    let along = across.normalize_or_zero();
+    z = (z - along * z.dot(along) * (across.length() / 0.25).min(1.0)).try_normalize()?;
+    if z.dot(to_eyes) < MOST_TURN.cos() {
+        let aside = (z - to_eyes * z.dot(to_eyes)).try_normalize()?;
+        z = to_eyes * MOST_TURN.cos() + aside * MOST_TURN.sin();
+    }
+    Some(z)
+}
+
 /// The rectangle whose opposite corners are at the two hands, as seen by `eye`.
-fn between(head: Pose, eye: Pose, hands: [Pose; 2]) -> Option<Frame> {
-    let mid = (hands[0].pos + hands[1].pos) / 2.0;
-    let z = (eye.pos - mid).try_normalize()?;
+fn between(head: Pose, eye: Pose, hands: &[Hand; 2]) -> Option<Frame> {
+    let corner = |h: &Hand| h.palm.map(|p| p.corner).or(h.pose.map(|p| p.pos));
+    let hands_at = [corner(&hands[0])?, corner(&hands[1])?];
+    let mid = (hands_at[0] + hands_at[1]) / 2.0;
+    let z = facing(head.pos, hands_at, [hands[0].palm, hands[1].palm])?;
     let rot = upright(head, z)?;
     let plane = Pose { pos: mid, rot };
     // The hands may be at different depths; what matters is where they appear.
-    let spot = |p: Pose| {
-        let ray = Ray { origin: eye.pos, dir: (p.pos - eye.pos).normalize_or_zero() };
+    let spot = |p: Vec3| {
+        let ray = Ray { origin: eye.pos, dir: (p - eye.pos).normalize_or_zero() };
         hit_plane(ray, plane, Vec2::ONE).map(|h| Vec2::new(h.uv.x - 0.5, 0.5 - h.uv.y))
     };
-    let (a, b) = (spot(hands[0])?, spot(hands[1])?);
+    let (a, b) = (spot(hands_at[0])?, spot(hands_at[1])?);
     let size = ((a - b).abs() - 2.0 * MARGIN).max(Vec2::splat(MIN_SIDE));
     Some(Frame { pose: plane.offset(((a + b) / 2.0).extend(0.0)), size })
 }
@@ -377,15 +437,71 @@ mod tests {
 
     #[test]
     fn pictures_are_level_unless_the_head_is_really_tilted() {
-        let hands = pair(Vec2::new(0.15, 0.1)).map(|h| h.pose.unwrap());
+        let hands = pair(Vec2::new(0.15, 0.1));
         let roll = |r: f32| {
             let head = Pose { rot: Quat::from_rotation_z(r), ..HEAD };
-            let x = between(head, head, hands).unwrap().pose.rot * Vec3::X;
+            let x = between(head, head, &hands).unwrap().pose.rot * Vec3::X;
             x.y.atan2(x.x)
         };
         assert!(roll(0.1).abs() < 1e-4);
         assert!((roll(0.8) - 0.6).abs() < 1e-3, "{}", roll(0.8));
         assert!((roll(-0.8) + 0.6).abs() < 1e-3);
+    }
+
+    /// Hands held low, both turned by `turn` from upright and facing back.
+    fn turned(turn: Quat, one_palm_out: bool) -> [Hand; 2] {
+        let mid = Vec3::new(0.05, 1.45, -0.4);
+        [(-1.0, 1.0), (1.0, if one_palm_out { -1.0 } else { 1.0 })].map(|(s, face)| {
+            let corner = mid + turn * Vec3::new(0.15 * s, 0.1 * s, 0.0);
+            Hand { palm: Some(Palm { corner, normal: turn * Vec3::Z * face }), ..hand(corner, L) }
+        })
+    }
+
+    /// It once always faced the right eye: leaning back below eye height, and
+    /// deaf to how the hands were turned.
+    #[test]
+    fn the_frame_faces_the_way_the_hands_are_turned() {
+        let right_eye = HEAD.offset(Vec3::X * 0.032);
+        for (yaw, pitch) in [(0.0, 0.0), (0.5, 0.0), (-0.5, 0.0), (0.0, -0.4), (0.3, 0.2), (-0.4, -0.5)] {
+            for one_palm_out in [false, true] {
+                let turn = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch);
+                let hands = turned(turn, one_palm_out);
+                let f = between(HEAD, right_eye, &hands).unwrap();
+                assert!((f.pose.rot * Vec3::Z).angle_between(turn * Vec3::Z) < 0.01, "yaw {yaw} pitch {pitch}: {f:?}");
+                // The corners are at the hands, give or take the margin.
+                assert!(f.at(Vec2::new(0.0, 1.0)).distance(hands[0].palm.unwrap().corner) < 0.025);
+                assert!(f.at(Vec2::new(1.0, 0.0)).distance(hands[1].palm.unwrap().corner) < 0.025);
+            }
+        }
+    }
+
+    #[test]
+    fn hands_seen_edge_on_do_not_flip_or_fold_the_frame() {
+        let mut last: Option<Vec3> = None;
+        for step in 0..=400 {
+            // Every way round, a little at a time.
+            let turn = Quat::from_rotation_y(step as f32 / 400.0 * std::f32::consts::TAU);
+            let mut hands = turned(Quat::IDENTITY, false);
+            hands.iter_mut().for_each(|h| h.palm.as_mut().unwrap().normal = turn * Vec3::Z);
+            let f = between(HEAD, HEAD, &hands).unwrap();
+            let z = f.pose.rot * Vec3::Z;
+            assert!(z.angle_between(HEAD.pos - f.pose.pos) < MOST_TURN + 0.05);
+            assert!(last.is_none_or(|l| l.angle_between(z) < 0.1), "jumped at {step}: {:?}", last.map(|l| l.angle_between(z)));
+            last = Some(z);
+        }
+    }
+
+    #[test]
+    fn a_palm_is_flat_through_the_knuckles_and_moves_with_the_controller() {
+        // A right hand pointing ahead with its palm to the left, thumb on top.
+        let (wrist, index, little) = (Vec3::ZERO, Vec3::new(0.0, 0.03, -0.09), Vec3::new(0.0, -0.03, -0.08));
+        let p = Palm::new(wrist, Vec3::new(0.0, 0.05, -0.05), index, little).unwrap();
+        assert!(p.normal.dot(Vec3::X).abs() > 0.999);
+        let at = Pose { pos: Vec3::Y, rot: Quat::from_rotation_y(FRAC_PI_2) };
+        let q = p.seen_from(at);
+        assert!(q.normal.dot(Vec3::Z).abs() > 0.999);
+        assert!(q.corner.distance(Vec3::new(-0.07, 1.04, 0.0)) < 1e-4, "{q:?}");
+        assert!(Palm::new(wrist, wrist, wrist, wrist).is_none());
     }
 
     /// An off-centre, turned eye like a real headset's. A spot in the room must

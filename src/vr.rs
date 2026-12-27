@@ -6,6 +6,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::Path;
 use std::time::Instant;
 use sys::ETrackedDeviceProperty as Prop;
+use vr_overlay::photo::Palm;
 use vr_overlay::space::Pose;
 use vr_overlay::stage::{HandInput, Shown, Tab};
 use vr_overlay::widget::{tracker_label, Device};
@@ -548,6 +549,29 @@ impl Input {
             let e = call!(self.api, GetSkeletalSummaryData, action, sys::EVRSummaryType::EVRSummaryType_VRSummaryType_FromDevice, &mut s);
             (e == 0).then_some(s.flFingerCurl)
         }
+    }
+
+    /// The flat of a hand as the controller senses it, relative to that
+    /// controller's own pose.
+    pub fn palm(&self, hand: usize) -> Option<Palm> {
+        // Joints in the order of SteamVR's hand skeleton.
+        const BONES: usize = 31;
+        let [wrist, thumb, index, little] = [1, 3, 7, 22];
+        self.fingers(self.fingers[hand])?;
+        let mut b: [sys::VRBoneTransform_t; BONES] = unsafe { std::mem::zeroed() };
+        let e = unsafe {
+            call!(
+                self.api,
+                GetSkeletalBoneData,
+                self.fingers[hand],
+                sys::EVRSkeletalTransformSpace::EVRSkeletalTransformSpace_VRSkeletalTransformSpace_Model,
+                sys::EVRSkeletalMotionRange::EVRSkeletalMotionRange_VRSkeletalMotionRange_WithoutController,
+                b.as_mut_ptr(),
+                BONES as u32
+            )
+        };
+        let at = |i: usize| Vec3::from_slice(&b[i].position.v);
+        (e == 0).then(|| Palm::new(at(wrist), at(thumb), at(index), at(little))).flatten()
     }
 
     fn hand(&self, hand: u64) -> HandInput {

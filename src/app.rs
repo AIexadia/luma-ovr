@@ -393,7 +393,7 @@ impl App {
         match seeing {
             Some(head) => {
                 let free = self.stage.hands_free();
-                self.camera.tick(&self.vr, &self.pc.gfx, &self.pc.input, &hands, head, free, self.stage.settings(), dt);
+                self.camera.tick(&self.vr, &self.pc.gfx, &self.pc.input, &hands, &devices, head, free, self.stage.settings(), dt);
             }
             None => self.camera.pause(),
         }
