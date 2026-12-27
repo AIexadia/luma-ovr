@@ -144,6 +144,47 @@ mod tests {
         assert!(c.hour < 24 && c.minute < 60 && c.weekday < 7 && (1..=12).contains(&c.month) && (1..=31).contains(&c.day));
     }
 
+    #[test]
+    #[ignore]
+    fn probe() {
+        use windows::core::Interface;
+        use windows::Win32::System::Com::*;
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+        use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+        use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+        use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            // The way Discord's own installer introduces it to Windows.
+            let id = "com.squirrel.Discord.Discord";
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.SetPath(&HSTRING::from(std::env::current_exe().unwrap().as_os_str())).unwrap();
+            let store: IPropertyStore = link.cast().unwrap();
+            store.SetValue(&PKEY_AppUserModel_ID, &PROPVARIANT::from(id)).unwrap();
+            store.Commit().unwrap();
+            let menu = std::env::var("APPDATA").unwrap() + "\\Microsoft\\Windows\\Start Menu\\Programs\\Discord Inc";
+            std::fs::create_dir_all(&menu).unwrap();
+            link.cast::<IPersistFile>().unwrap().Save(&HSTRING::from(menu + "\\Discord.lnk"), true).unwrap();
+            std::thread::sleep(Duration::from_secs(8));
+            let listener = UserNotificationListener::Current().unwrap();
+            println!("status {:?}", listener.GetAccessStatus());
+            let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(id)).unwrap();
+            for t in ["ToastText02", "ToastImageAndText02", "ToastText01", "ToastGeneric"] {
+                let xml = XmlDocument::new().unwrap();
+                xml.LoadXml(&HSTRING::from(format!("<toast><visual><binding template='{t}'><text id='1'>{t}</text><text id='2'>body</text></binding></visual></toast>"))).unwrap();
+                println!("show {t}: {:?}", notifier.Show(&ToastNotification::CreateToastNotification(&xml).unwrap()));
+                std::thread::sleep(Duration::from_millis(700));
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            for n in listener.GetNotificationsAsync(NotificationKinds::Toast).unwrap().join().unwrap() {
+                let aumid = n.AppInfo().and_then(|a| a.AppUserModelId());
+                let v = n.Notification().and_then(|n| n.Visual());
+                let all = v.and_then(|v| v.Bindings()).map(|b| b.into_iter().map(|b| (b.Template(), b.GetTextElements().map(|t| t.into_iter().map(|t| t.Text()).collect::<Vec<_>>()))).collect::<Vec<_>>());
+                println!("NAME {:?} ID {aumid:?} WORDS {:?} BINDINGS {all:?}", app_name(&n), words(&n));
+            }
+        }
+    }
+
     /// Sends a real notification from a pretend Discord and expects it in the
     /// inbox. Ignored because it shows up on the desktop and leaves a registry
     /// entry: `cargo test -- --ignored a_real_notification`.
