@@ -145,6 +145,7 @@ mod tests {
 
     #[test]
     fn one_eye_sees_the_others_view_and_the_other_a_clear_spot() {
+        let _alone = fake::alone();
         let gfx = unsafe {
             let f: IDXGIFactory1 = CreateDXGIFactory1().unwrap();
             Gfx::new(&f.EnumAdapters1(0).unwrap()).unwrap()
@@ -164,7 +165,7 @@ mod tests {
         fake::with_mirror(|| {
             for left_eye in [false, true] {
                 wish.look.set(Some(Look { left_eye, ..Look::default() }));
-                (0..30).for_each(|_| s.tick(&vr, &gfx, &wish, head, accent, 0.011));
+                (0..12).for_each(|_| s.tick(&vr, &gfx, &wish, head, accent, 0.011));
                 assert!(shown() && !wish.failed.get());
                 let t = s.target.as_ref().unwrap();
                 let (w, h) = t.size;
@@ -183,6 +184,11 @@ mod tests {
                 assert_eq!(at(other, 0.5, 0.5), [0; 4], "nothing over the enlarged part");
                 assert!(at(other, 0.05, 0.5)[3] > 200 && at(other, 0.05, 0.5)[..3] == [0; 3], "dark around it");
             }
+            // What the app itself spends on each frame. Drawing is up to the
+            // graphics card, which a build machine does not have.
+            let t = std::time::Instant::now();
+            (0..20).for_each(|_| s.tick(&vr, &gfx, &wish, head, accent, 0.011));
+            println!("captured (zoom): {:?} a frame while open", t.elapsed() / 20);
             // Away while the head is not known or the dashboard is open.
             s.tick(&vr, &gfx, &wish, None, accent, 0.011);
             assert!(!shown() && s.open.is_none() && s.target.is_none());

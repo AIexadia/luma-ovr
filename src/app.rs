@@ -664,6 +664,7 @@ mod tests {
     /// The whole app with real graphics and windows, and a pretend SteamVR.
     #[test]
     fn runs_from_start_to_finish() {
+        let _alone = fake::alone();
         crate::window::stay_ready();
         let folder = std::env::temp_dir().join(format!("vr-overlay-run-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();

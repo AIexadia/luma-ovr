@@ -680,6 +680,13 @@ pub mod fake {
         f(SEEN.lock().unwrap().get_or_insert_default())
     }
 
+    /// Held by each test that uses this SteamVR. One measures time and calls,
+    /// which another drawing beside it would spoil.
+    pub fn alone() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: Mutex<()> = Mutex::new(());
+        ONE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Everything asked of SteamVR, which costs the game time.
     pub static CALLS: AtomicU32 = AtomicU32::new(0);
 
