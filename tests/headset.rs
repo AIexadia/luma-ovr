@@ -453,7 +453,7 @@ fn the_nearest_screen_takes_the_pointer_and_is_drawn_on_top() {
 }
 
 #[test]
-fn an_attached_screen_goes_with_the_hand_and_one_that_follows_lags() {
+fn an_attached_screen_goes_with_the_hand_and_one_that_follows_catches_up() {
     let mut s = Sim::new();
     let start = s.pose(SCREEN).pos;
     s.toolbar(Action::ToggleSettings);
@@ -473,7 +473,7 @@ fn an_attached_screen_goes_with_the_hand_and_one_that_follows_lags() {
     assert!(s.pose(SCREEN).pos.distance(here) < 1e-3, "small moves are ignored");
     s.devices[1] = device("right", Vec3::new(0.7, 1.2, -0.3));
     s.run(200);
-    assert!((s.pose(SCREEN).pos.x - here.x - 0.38).abs() < 0.01);
+    assert!((s.pose(SCREEN).pos.x - here.x - 0.5).abs() < 0.01, "all the way to its place");
     s.devices.clear();
     s.run(10);
     assert!(s.layer(SCREEN).is_some(), "a sleeping controller must not lose the screen");
