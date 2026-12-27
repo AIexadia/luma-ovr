@@ -3,6 +3,8 @@
 use super::draw::*;
 use crate::media::{Press, Song, COVER};
 use crate::messages::Access;
+use crate::shortcuts::{Kind, Shortcut, KEYS as PICKS, MOST};
+use crate::stats::Stats;
 use crate::widget::Status;
 use tiny_skia::Pixmap;
 
@@ -12,8 +14,9 @@ const S: f32 = 1.5;
 const EDGE: f32 = 14.0;
 const PAD: f32 = 32.0;
 const SIZE: (f32, f32) = (880.0, 493.0);
-/// The strip that hangs under the menu while something plays.
+/// What hangs under the menu: the shortcuts, then what plays.
 const STRIP: Rect = Rect::new(0.0, SIZE.1 + 14.0, SIZE.0, 84.0);
+const STRIPS: f32 = 2.0;
 const LEFT: f32 = 372.0;
 const RIGHT_X: f32 = PAD + LEFT + 32.0;
 const RIGHT_W: f32 = SIZE.0 - PAD - RIGHT_X;
@@ -39,9 +42,16 @@ const PAUSE: &str = "M8.5 5v14M15.5 5v14";
 const NOTE: &str = "M9 18V5l10-2v13M9 18a2.7 2.7 0 1 1-5.4 0a2.7 2.7 0 1 1 5.4 0M19 16a2.7 2.7 0 1 1-5.4 0a2.7 2.7 0 1 1 5.4 0";
 const BUBBLE: &str = "M4 5h16v11h-9l-4 4v-4H4zM8 9h8M8 12h5";
 const PASTE: &str = "M8 5H5v16h14V5h-3M8 3h8v4H8zM12 11v6M9 14.5l3 3l3-3";
+const PREVIOUS: &str = "M15 5l-7 7l7 7";
+const MICROPHONE: &str = "M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M4 4l16 16";
+const HEADPHONES: &str = "M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H4zM17 14h3v6h-3z";
+const CLIP: &str = "M6 15.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5M18 15.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5M7.5 16L17 3.5M16.5 16L7 3.5";
+const RECORD: &str = "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6";
+const VIDEO: &str = "M3 6h12v12H3zM15 10.5l6-3.5v10l-6-3.5";
+const LAYERS: &str = "M12 3l9 5l-9 5l-9-5zM3 12.5l9 5l9-5M3 17l9 5l9-5";
 const BOLT: &str = "M13 3L6 13h5l-1 8l7-10h-5z";
 
-pub const PIXELS: (u32, u32) = (((SIZE.0 + 2.0 * EDGE) * S) as u32, ((STRIP.y + STRIP.h + 2.0 * EDGE) * S) as u32);
+pub const PIXELS: (u32, u32) = (((SIZE.0 + 2.0 * EDGE) * S) as u32, ((SIZE.1 + STRIPS * (STRIP.h + 14.0) + 2.0 * EDGE) * S) as u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
@@ -54,9 +64,29 @@ pub enum Act {
     Close,
     /// Opens Windows' page for notification access.
     Allow,
+    Turn(Tab),
     Hand(usize),
     Always(bool),
+    /// Shows or hides the PC's load.
+    Stats,
     Reset,
+    /// Lists every app's notifications, or only Discord's.
+    AllApps,
+    /// One of the apps on this page of the list.
+    App(usize),
+    MoreApps,
+    /// Presses a shortcut's keys.
+    Fire(usize),
+    /// Changes a shortcut. The number after the last one makes a new one.
+    Edit(usize),
+    /// What the shortcut is for: the next one, or the one before.
+    Kind(isize),
+    /// Ctrl, Shift, Alt or Windows.
+    Mod(usize),
+    /// A key from `shortcuts::KEYS`.
+    Pick(usize),
+    Remove,
+    Done,
     Media(Press),
     /// Shows the song in VRChat's chatbox.
     Share,
@@ -87,8 +117,37 @@ pub enum Side {
     Message(Row),
     /// How pasting into the game went.
     Paste(&'static str),
-    Settings { hand: usize, always: bool },
+    Settings(Page),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Menu,
+    Alerts,
+    Shortcuts,
+}
+
+/// The settings, by tab.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Page {
+    Menu { hand: usize, always: bool },
+    /// Some of the apps, and whether each may notify. `more` leads to the rest.
+    Alerts { all: bool, apps: Vec<(String, bool)>, more: bool },
+    Shortcuts,
+}
+
+impl Page {
+    fn tab(&self) -> Tab {
+        match self {
+            Page::Menu { .. } => Tab::Menu,
+            Page::Alerts { .. } => Tab::Alerts,
+            Page::Shortcuts => Tab::Shortcuts,
+        }
+    }
+}
+
+/// Apps on one page of the list, if they do not all fit.
+pub const APPS: usize = 6;
 
 /// Everything visible. Equal views give equal pictures.
 #[derive(Clone, Debug, PartialEq)]
@@ -100,7 +159,14 @@ pub struct View {
     pub bars: Vec<Bar>,
     pub access: Access,
     pub muted: bool,
+    /// None while the PC's load is switched off.
+    pub stats: Option<Stats>,
+    /// Lists other apps too, not only Discord.
+    pub others: bool,
     pub side: Side,
+    pub shortcuts: Vec<Shortcut>,
+    /// The shortcut being changed, which takes the whole menu.
+    pub editing: Option<usize>,
     pub status: Status,
     pub song: Option<Song>,
     /// The song goes to VRChat's chatbox.
@@ -133,29 +199,79 @@ fn key_rect(i: usize) -> Rect {
     Rect::new(PAD + i as f32 * (w + 14.0), SIZE.1 - PAD - 84.0, w, 84.0)
 }
 
+/// Beside the time.
+const STATS: Rect = Rect::new(PAD + LEFT - 104.0, PAD - 2.0, 104.0, 108.0);
+
 const HEAD_RIGHT: Rect = Rect::new(RIGHT_X + RIGHT_W - 44.0, PAD, 44.0, 44.0);
 
+fn half(i: usize, y: f32, h: f32) -> Rect {
+    let w = (RIGHT_W - 12.0) / 2.0;
+    Rect::new(RIGHT_X + (i % 2) as f32 * (w + 12.0), y, w, h)
+}
+
+fn app_rect(i: usize) -> Rect {
+    half(i, LIST.y + 62.0 + (i / 2) as f32 * 59.0, 50.0)
+}
+
+/// Where a shortcut is listed in the settings.
+fn slot(i: usize) -> Rect {
+    half(i, row(i / 2).y, ROW)
+}
+
+fn shortcuts_strip(v: &View) -> Option<Rect> {
+    let n = v.shortcuts.len().min(MOST);
+    (n > 0 && v.editing.is_none()).then(|| Rect::new(0.0, STRIP.y, 28.0 + n as f32 * FIRE + (n - 1) as f32 * 10.0, STRIP.h))
+}
+
+fn song_strip(v: &View) -> Option<Rect> {
+    let down = if v.shortcuts.is_empty() { 0.0 } else { STRIP.h + 14.0 };
+    v.song.as_ref().map(|_| STRIP.shift(0.0, down))
+}
+
+/// The width of a shortcut's button.
+const FIRE: f32 = 132.0;
+
+fn fire_rect(i: usize) -> Rect {
+    Rect::new(14.0 + i as f32 * (FIRE + 10.0), STRIP.y + 14.0, FIRE, 56.0)
+}
+
+/// Keys to choose from, 13 to a row, across the menu.
+fn pick_rect(i: usize) -> Rect {
+    let step = (SIZE.0 - 2.0 * PAD + 6.0) / 13.0;
+    Rect::new(PAD + (i % 13) as f32 * step, PAD + 64.0 + (i / 13) as f32 * 46.0, step - 6.0, 40.0)
+}
+
+const EDIT_NAME: Rect = Rect::new(PAD + 52.0, PAD, 176.0, 48.0);
+const EDIT_HELP: Rect = Rect::new(PAD, 382.0, 560.0, 84.0);
+
+/// The buttons around the keys while a shortcut is changed.
+fn edit_targets() -> Vec<(Act, Rect)> {
+    let side = |x: f32| Rect::new(x, PAD, 44.0, 48.0);
+    let mut t = vec![(Act::Kind(-1), side(PAD)), (Act::Kind(1), side(EDIT_NAME.x + EDIT_NAME.w + 8.0))];
+    t.extend((0..4).map(|i| (Act::Mod(i), Rect::new(PAD + 306.0 + i as f32 * 94.0, PAD, 86.0, 48.0))));
+    t.push((Act::Done, Rect::new(SIZE.0 - PAD - 110.0, PAD, 110.0, 48.0)));
+    let low = |right: f32| Rect::new(SIZE.0 - PAD - right, 392.0, 110.0, 60.0);
+    t.extend([(Act::Remove, low(230.0)), (Act::Fire(0), low(110.0))]);
+    t
+}
+
 fn targets(v: &View) -> Vec<(Act, Rect)> {
-    let mut t = vec![
-        (Act::Clock, Rect::new(PAD, PAD, LEFT, 137.0)),
-        (Act::Mute, HEAD_RIGHT),
-        (Act::Settings, HEAD_RIGHT.shift(-56.0, 0.0)),
-    ];
-    match &v.side {
-        Side::Messages { rows, .. } if rows.is_empty() && v.access == Access::Denied => t.push((Act::Allow, LIST)),
-        Side::Messages { rows, .. } => t.extend((0..rows.len()).map(|i| (Act::Open(i), row(i)))),
-        Side::Message(_) => t.push((Act::Close, LIST)),
-        Side::Paste(_) => {}
-        Side::Settings { .. } => {
-            let half = |r: Rect, i: usize| Rect::new(r.x + r.w - 208.0 + i as f32 * 100.0, r.y + 13.0, 100.0, 44.0);
-            t.extend([0, 1].map(|i| (Act::Hand(i), half(row(0), i))));
-            t.extend([false, true].map(|on| (Act::Always(on), half(row(1), on as usize))));
-            t.push((Act::Reset, row(2)));
-        }
+    let mut t = Vec::new();
+    if let Some(n) = v.editing {
+        t.extend(edit_targets().into_iter().map(|(a, r)| (if a == Act::Fire(0) { Act::Fire(n) } else { a }, r)));
+        t.extend((0..PICKS.len()).map(|i| (Act::Pick(i), pick_rect(i))));
+    } else {
+        t.extend([
+            (Act::Clock, Rect::new(PAD, PAD, LEFT, 137.0)),
+            (Act::Mute, HEAD_RIGHT),
+            (Act::Settings, HEAD_RIGHT.shift(-56.0, 0.0)),
+        ]);
+        side_targets(v, &mut t);
+        t.extend(KEYS.iter().enumerate().map(|(i, a)| (*a, key_rect(i))));
+        t.extend((0..v.shortcuts.len()).map(|i| (Act::Fire(i), fire_rect(i))));
     }
-    if let Some(s) = &v.song {
-        let y = STRIP.y + 14.0;
-        let button = |right: f32| Rect::new(STRIP.w - right, y, 56.0, 56.0);
+    if let (Some(s), Some(strip)) = (&v.song, song_strip(v)) {
+        let button = |right: f32| Rect::new(strip.w - right, strip.y + 14.0, 56.0, 56.0);
         if s.can_go_back {
             t.push((Act::Media(Press::Previous), button(276.0)));
         }
@@ -165,8 +281,35 @@ fn targets(v: &View) -> Vec<(Act, Rect)> {
         }
         t.push((Act::Share, button(76.0)));
     }
-    t.extend(KEYS.iter().enumerate().map(|(i, a)| (*a, key_rect(i))));
     t
+}
+
+fn side_targets(v: &View, t: &mut Vec<(Act, Rect)>) {
+    let page = match &v.side {
+        Side::Messages { rows, .. } if rows.is_empty() && v.access == Access::Denied => return t.push((Act::Allow, LIST)),
+        Side::Messages { rows, .. } => return t.extend((0..rows.len()).map(|i| (Act::Open(i), row(i)))),
+        Side::Message(_) => return t.push((Act::Close, LIST)),
+        Side::Paste(_) => return,
+        Side::Settings(page) => page,
+    };
+    let tabs = [Tab::Menu, Tab::Alerts, Tab::Shortcuts];
+    t.extend(tabs.iter().enumerate().map(|(i, tab)| (Act::Turn(*tab), Rect::new(RIGHT_X + 4.0 + i as f32 * 98.0, PAD + 4.0, 98.0, 36.0))));
+    match page {
+        Page::Menu { .. } => {
+            let choice = |r: Rect, i: usize| Rect::new(r.x + r.w - 208.0 + i as f32 * 100.0, r.y + 13.0, 100.0, 44.0);
+            t.extend([0, 1].map(|i| (Act::Hand(i), choice(row(0), i))));
+            t.extend([false, true].map(|on| (Act::Always(on), choice(row(1), on as usize))));
+            t.extend([(Act::Stats, half(0, row(2).y, ROW)), (Act::Reset, half(1, row(2).y, ROW))]);
+        }
+        Page::Alerts { apps, more, .. } => {
+            t.push((Act::AllApps, Rect { h: 52.0, ..LIST }));
+            t.extend((0..apps.len()).map(|i| (Act::App(i), app_rect(i))));
+            if *more {
+                t.push((Act::MoreApps, app_rect(APPS - 1)));
+            }
+        }
+        Page::Shortcuts => t.extend((0..(v.shortcuts.len() + 1).min(MOST)).map(|i| (Act::Edit(i), slot(i)))),
+    }
 }
 
 /// What is under a point of the picture.
@@ -176,7 +319,8 @@ pub fn hit(v: &View, x: f32, y: f32) -> Option<Act> {
 
 /// The panel's own frame, which carries it when dragged.
 pub fn is_frame(v: &View, x: f32, y: f32) -> bool {
-    let on = px(Rect::new(0.0, 0.0, SIZE.0, SIZE.1)).contains(x, y) || v.song.is_some() && px(STRIP).contains(x, y);
+    let menu = Some(Rect::new(0.0, 0.0, SIZE.0, SIZE.1));
+    let on = [menu, shortcuts_strip(v), song_strip(v)].into_iter().flatten().any(|r| px(r).contains(x, y));
     on && hit(v, x, y).is_none()
 }
 
@@ -214,6 +358,25 @@ fn face_of(name: &str) -> (Rgba, String) {
     let sum = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
     let first = name.chars().find(|c| c.is_alphanumeric()).or(name.chars().next()).unwrap_or('?');
     (FACES[sum as usize % FACES.len()], first.to_uppercase().collect())
+}
+
+fn picture(k: Kind) -> &'static str {
+    match k {
+        Kind::Mute => MICROPHONE,
+        Kind::Deafen => HEADPHONES,
+        Kind::Clip => CLIP,
+        Kind::Record => RECORD,
+        Kind::Screenshot => icon::CAMERA,
+        Kind::Camera => VIDEO,
+        Kind::Music => NOTE,
+        Kind::Scene => LAYERS,
+        Kind::Keys => KEYBOARD,
+    }
+}
+
+/// Whether a key is the one the shortcut being changed presses.
+fn picked(v: &View, i: usize) -> bool {
+    v.editing.and_then(|n| v.shortcuts.get(n)).is_some_and(|s| s.key == PICKS[i].0)
 }
 
 struct Pen<'a> {
@@ -263,6 +426,25 @@ impl Pen<'_> {
         }
         self.text(Face::Body(500.0), 26.0, x + 16.0, PAD + 80.0, SOFT, v.half);
         self.text(Face::Body(400.0), 21.0, PAD, PAD + 125.0, SOFT, &v.date);
+    }
+
+    fn stats(&mut self) {
+        let Some(s) = self.v.stats else { return };
+        let r = STATS;
+        for (i, (label, value)) in [("CPU", s.cpu), ("GPU", s.gpu), ("VRAM", s.vram), ("RAM", s.ram)].into_iter().enumerate() {
+            let y = r.y + 12.0 + i as f32 * 27.0;
+            self.text(Face::Body(400.0), 15.0, r.x, y, SOFT, label);
+            let words = value.map_or("\u{2013}".into(), |p| format!("{p}%"));
+            self.text_right(Face::Body(600.0), 15.0, r.x + r.w, y, INK, &words);
+            let line = Rect::new(r.x, y + 9.5, r.w, 4.0);
+            self.c.flat(px(line), 2.0 * S, [255, 255, 255, 22]);
+            if let Some(p) = value {
+                let [cr, cg, cb] = self.v.accent;
+                let color = if p >= 95 { LOW } else { [cr, cg, cb, 255] };
+                let w = (line.w * p as f32 / 100.0).clamp(line.h, line.w);
+                self.c.flat(px(Rect { w, ..line }), 2.0 * S, color);
+            }
+        }
     }
 
     fn batteries(&mut self) {
@@ -345,16 +527,19 @@ impl Pen<'_> {
     /// Nothing to list. No card and no name, so it cannot pass for a message.
     fn empty(&mut self) {
         let (x, y) = LIST.center();
+        let words = if self.v.others { "They show here when an app notifies you" } else { "They show here when Discord notifies you" };
         self.icon(BUBBLE, x, y - 44.0, 40.0, [255, 255, 255, 90]);
         self.c.text_centered(Face::Body(600.0), 19.0 * S, at(x, y + 8.0), SOFT, "No new messages");
-        self.c.text_centered(Face::Body(400.0), 16.0 * S, at(x, y + 38.0), FAINT, "They show here when Discord notifies you");
+        self.c.text_centered(Face::Body(400.0), 16.0 * S, at(x, y + 38.0), FAINT, words);
     }
 
     fn side(&mut self) {
         let v = self.v;
-        let open = matches!(v.side, Side::Settings { .. });
-        let title = if open { "Wrist menu" } else { "Discord" };
-        self.text(Face::Body(600.0), 21.0, RIGHT_X, PAD + 22.0, INK, title);
+        let open = matches!(v.side, Side::Settings(_));
+        if !open {
+            let title = if v.others { "Notifications" } else { "Discord" };
+            self.text(Face::Body(600.0), 21.0, RIGHT_X, PAD + 22.0, INK, title);
+        }
         self.round_button(HEAD_RIGHT, Act::Mute, if v.muted { MUTED } else { SOUND }, v.muted);
         self.round_button(HEAD_RIGHT.shift(-56.0, 0.0), Act::Settings, if open { icon::CLOSE } else { icon::SLIDERS }, open);
         match &v.side {
@@ -381,40 +566,170 @@ impl Pen<'_> {
                     }
                 }
             }
-            Side::Settings { hand, always } => {
-                let (hand, always) = (*hand, *always);
+            Side::Settings(page) => self.settings(page),
+        }
+    }
+
+    /// One of a few choices side by side, in a well of their own.
+    fn option(&mut self, a: Act, r: Rect, on: bool, label: &str) {
+        if on {
+            self.c.flat(px(r), 14.0 * S, INK);
+        } else if self.hover(a) {
+            self.c.flat(px(r), 14.0 * S, [255, 255, 255, 26]);
+        }
+        let (x, y) = r.center();
+        self.c.text_centered(Face::Body(600.0), 17.0 * S, at(x, y), if on { DARK } else { SOFT }, label);
+    }
+
+    /// A card that is switched on and off, with its state at the right.
+    fn switch(&mut self, a: Act, r: Rect, on: bool, label: &str) {
+        self.card(r, Some(a));
+        let label = Canvas::fit(Face::Body(600.0), 17.0 * S, (r.w - 108.0) * S, label);
+        self.text(Face::Body(600.0), 17.0, r.x + 18.0, r.y + r.h / 2.0, INK, &label);
+        let (x, y) = at(r.x + r.w - 82.0, r.y + r.h / 2.0 - 20.0);
+        self.c.switch(x, y, on, self.v.accent);
+    }
+
+    fn settings(&mut self, page: &Page) {
+        let v = self.v;
+        self.c.well(px(Rect::new(RIGHT_X, PAD, 302.0, 44.0)), 18.0 * S);
+        match page {
+            Page::Menu { .. } => {
                 for (i, label) in ["Worn on", "Shows"].iter().enumerate() {
                     let r = row(i);
                     self.card(r, None);
                     self.text(Face::Body(600.0), 18.0, r.x + 20.0, r.y + 35.0, INK, label);
                     self.c.well(px(Rect::new(r.x + r.w - 212.0, r.y + 9.0, 208.0, 52.0)), 18.0 * S);
                 }
-                for (a, r) in targets(v) {
-                    let (on, label) = match a {
-                        Act::Hand(i) => (i == hand, ["Left", "Right"][i]),
-                        Act::Always(on) => (on == always, if on { "Always" } else { "On look" }),
-                        _ => continue,
-                    };
-                    if on {
-                        self.c.flat(px(r), 14.0 * S, INK);
-                    } else if self.hover(a) {
-                        self.c.flat(px(r), 14.0 * S, [255, 255, 255, 26]);
-                    }
-                    let (x, y) = r.center();
-                    self.c.text_centered(Face::Body(600.0), 17.0 * S, at(x, y), if on { DARK } else { SOFT }, label);
+            }
+            Page::Shortcuts if v.shortcuts.is_empty() => {
+                let lines = ["Buttons that press keys for you, such as", "muting yourself in Discord. They hang", "under this menu."];
+                for (i, l) in lines.iter().enumerate() {
+                    self.text(Face::Body(400.0), 18.0, RIGHT_X + 4.0, row(1).y + 20.0 + i as f32 * 27.0, SOFT, l);
                 }
-                let r = row(2);
-                self.card(r, Some(Act::Reset));
-                self.text(Face::Body(600.0), 18.0, r.x + 20.0, r.y + 23.0, INK, "Put it back on the wrist");
-                self.text(Face::Body(400.0), 16.0, r.x + 20.0, r.y + 48.0, SOFT, "Grab it with the other hand to move it");
+            }
+            _ => {}
+        }
+        let mut all = Vec::new();
+        side_targets(v, &mut all);
+        for (a, r) in all {
+            match (a, page) {
+                (Act::Turn(t), _) => self.option(a, r, t == page.tab(), ["Menu", "Alerts", "Shortcuts"][t as usize]),
+                (Act::Hand(i), Page::Menu { hand, .. }) => self.option(a, r, i == *hand, ["Left", "Right"][i]),
+                (Act::Always(on), Page::Menu { always, .. }) => self.option(a, r, on == *always, if on { "Always" } else { "On look" }),
+                (Act::Stats, _) => self.switch(a, r, v.stats.is_some(), "PC stats"),
+                (Act::Reset, _) => {
+                    self.card(r, Some(a));
+                    self.text(Face::Body(600.0), 17.0, r.x + 18.0, r.y + 24.0, INK, "Put it back");
+                    self.text(Face::Body(400.0), 15.0, r.x + 18.0, r.y + 48.0, SOFT, "Grip moves the menu");
+                }
+                (Act::AllApps, Page::Alerts { all, .. }) => self.switch(a, r, *all, "All apps, not only Discord"),
+                (Act::App(i), Page::Alerts { apps, .. }) => {
+                    let (name, on) = &apps[i];
+                    self.card(r, Some(a));
+                    let y = r.y + r.h / 2.0;
+                    let ink = if *on { INK } else { FAINT };
+                    let name = Canvas::fit(Face::Body(600.0), 17.0 * S, (r.w - 70.0) * S, name);
+                    self.text(Face::Body(600.0), 17.0, r.x + 18.0, y, ink, &name);
+                    let (x, [cr, cg, cb]) = (r.x + r.w - 28.0, v.accent);
+                    let mark = if *on { [cr, cg, cb, 255] } else { [255, 255, 255, 22] };
+                    self.c.circle(at(x, y).0, at(x, y).1, 13.0 * S, mark);
+                    if *on {
+                        self.icon(icon::CHECK, x, y, 18.0, ink_on(v.accent));
+                    }
+                }
+                (Act::MoreApps, _) => {
+                    self.card(r, Some(a));
+                    self.text(Face::Body(600.0), 17.0, r.x + 18.0, r.y + r.h / 2.0, SOFT, "More apps");
+                    self.icon(icon::NEXT, r.x + r.w - 28.0, r.y + r.h / 2.0, 20.0, SOFT);
+                }
+                (Act::Edit(i), _) => {
+                    self.card(r, Some(a));
+                    let y = r.y + r.h / 2.0;
+                    let Some(s) = v.shortcuts.get(i) else {
+                        self.icon(icon::PLUS, r.x + 32.0, y, 24.0, INK);
+                        self.text(Face::Body(600.0), 17.0, r.x + 58.0, y, INK, "Add a shortcut");
+                        continue;
+                    };
+                    self.icon(picture(s.kind), r.x + 32.0, y, 26.0, INK);
+                    let line = |size: f32, text: &str| Canvas::fit(Face::Body(600.0), size * S, (r.w - 70.0) * S, text);
+                    self.text(Face::Body(600.0), 17.0, r.x + 58.0, r.y + 24.0, INK, &line(17.0, s.kind.name()));
+                    self.text(Face::Body(400.0), 15.0, r.x + 58.0, r.y + 48.0, SOFT, &line(15.0, &s.keys()));
+                }
+                _ => {}
             }
         }
     }
 
+    /// The shortcuts' own strip.
+    fn shortcuts(&mut self) {
+        let v = self.v;
+        for (i, s) in v.shortcuts.iter().enumerate().take(MOST) {
+            let r = fire_rect(i);
+            let (x, y) = self.c.key(px(r), 18.0 * S, self.key_look(Act::Fire(i), false)).center();
+            let name = Canvas::fit(Face::Body(600.0), 16.0 * S, (FIRE - 50.0) * S, &s.name());
+            // Picture and name together sit in the middle.
+            let w = Canvas::text_width(Face::Body(600.0), 16.0 * S, &name) + 30.0 * S;
+            self.c.icon(picture(s.kind), (x - w / 2.0 + 11.0 * S, y), 22.0 * S, INK);
+            self.c.text(Face::Body(600.0), 16.0 * S, (x - w / 2.0 + 30.0 * S, y), INK, &name);
+        }
+    }
+
+    /// Everything about a shortcut but the keys to pick from.
+    fn edit(&mut self) {
+        let v = self.v;
+        let Some((n, s)) = v.editing.and_then(|n| Some((n, v.shortcuts.get(n)?))) else { return };
+        self.c.well(px(EDIT_NAME), 16.0 * S);
+        let (x, y) = EDIT_NAME.center();
+        self.icon(picture(s.kind), EDIT_NAME.x + 28.0, y, 24.0, INK);
+        self.c.text_centered(Face::Body(600.0), 18.0 * S, at(x + 16.0, y), INK, s.kind.name());
+        for (a, r) in edit_targets() {
+            let a = if a == Act::Fire(0) { Act::Fire(n) } else { a };
+            let on = matches!(a, Act::Mod(i) if [s.ctrl, s.shift, s.alt, s.win][i]);
+            let key = self.key_look(a, on);
+            let ink = if let Key::On(c) = key { ink_on(c) } else { INK };
+            let (x, y) = self.c.key(px(r), 16.0 * S, key).center();
+            let label = match a {
+                Act::Kind(-1) => {
+                    self.c.icon(PREVIOUS, (x, y), 22.0 * S, ink);
+                    continue;
+                }
+                Act::Kind(_) => {
+                    self.c.icon(icon::NEXT, (x, y), 22.0 * S, ink);
+                    continue;
+                }
+                Act::Mod(i) => ["Ctrl", "Shift", "Alt", "Win"][i],
+                Act::Done => "Done",
+                Act::Remove => "Remove",
+                _ => "Try",
+            };
+            self.c.text_centered(Face::Body(600.0), 17.0 * S, (x, y), ink, label);
+        }
+        self.text(Face::Body(600.0), 17.0, EDIT_HELP.x, EDIT_HELP.y + 9.0, INK, &format!("Presses {}", s.keys()));
+        for (i, l) in wrap(Face::Body(400.0), 15.0 * S, EDIT_HELP.w * S, 3, s.kind.help()).iter().enumerate() {
+            self.text(Face::Body(400.0), 15.0, EDIT_HELP.x, EDIT_HELP.y + 34.0 + i as f32 * 21.0, SOFT, l);
+        }
+    }
+
+    fn pick(&mut self, i: usize) {
+        let r = pick_rect(i);
+        let on = picked(self.v, i);
+        let [cr, cg, cb] = self.v.accent;
+        let color = match self.hover(Act::Pick(i)) {
+            _ if on => [cr, cg, cb, 255],
+            true => [255, 255, 255, 48],
+            false => [255, 255, 255, 18],
+        };
+        self.c.flat(px(r), 12.0 * S, color);
+        let (x, y) = r.center();
+        let ink = if on { ink_on(self.v.accent) } else { INK };
+        self.c.text_centered(Face::Body(600.0), 16.0 * S, at(x, y), ink, PICKS[i].0);
+    }
+
     fn playing(&mut self) {
         let v = self.v;
-        let Some(s) = &v.song else { return };
-        let tile = Rect::new(STRIP.x + 14.0, STRIP.y + 14.0, 56.0, 56.0);
+        let (Some(s), Some(strip)) = (&v.song, song_strip(v)) else { return };
+        let tile = Rect::new(strip.x + 14.0, strip.y + 14.0, 56.0, 56.0);
         match &s.cover {
             Some(c) => self.c.cover(px(tile), 16.0 * S, COVER, c),
             None => {
@@ -424,9 +739,9 @@ impl Pen<'_> {
             }
         }
         let x = tile.x + tile.w + 18.0;
-        let room = STRIP.w - 292.0 - x;
+        let room = strip.w - 292.0 - x;
         let title = Canvas::fit(Face::Body(600.0), 20.0 * S, room * S, &s.title);
-        self.text(Face::Body(600.0), 20.0, x, STRIP.y + 30.0, INK, &title);
+        self.text(Face::Body(600.0), 20.0, x, strip.y + 30.0, INK, &title);
         // Pointing at the bubble explains it, where the artist was.
         let (line, ink) = match (self.hover(Act::Share), v.share) {
             (true, true) if v.unheard => ("VRChat isn't listening. Turn on OSC in its menu.", LOW),
@@ -435,7 +750,7 @@ impl Pen<'_> {
             _ => (s.artist.as_str(), SOFT),
         };
         let line = Canvas::fit(Face::Body(400.0), 17.0 * S, room * S, line);
-        self.text(Face::Body(400.0), 17.0, x, STRIP.y + 57.0, ink, &line);
+        self.text(Face::Body(400.0), 17.0, x, strip.y + 57.0, ink, &line);
         for (a, r) in targets(v) {
             let (icon, size) = match a {
                 Act::Media(Press::Previous) => (BACK, 24.0),
@@ -487,30 +802,53 @@ impl Pen<'_> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
     Clock,
+    Stats,
     Batteries,
     Side,
     /// One of the big keys along the bottom, counted from the left.
     Key(usize),
+    Shortcuts,
     Strip,
+    /// Above and below the keys to pick from.
+    Edit,
+    Pick(usize),
+}
+
+/// What the picture is made of. If this changes, all of it is drawn anew.
+fn frame(v: &View) -> (usize, bool, bool) {
+    (v.shortcuts.len(), v.song.is_some(), v.editing.is_some())
 }
 
 impl Part {
-    const ALL: [Part; 9] = [
-        Part::Clock,
-        Part::Batteries,
-        Part::Side,
-        Part::Key(0),
-        Part::Key(1),
-        Part::Key(2),
-        Part::Key(3),
-        Part::Key(4),
-        Part::Strip,
-    ];
+    fn all(v: &View) -> Vec<Part> {
+        let mut all = match v.editing {
+            Some(_) => vec![Part::Edit],
+            None => vec![Part::Clock, Part::Stats, Part::Batteries, Part::Side, Part::Shortcuts],
+        };
+        match v.editing {
+            Some(_) => all.extend((0..PICKS.len()).map(Part::Pick)),
+            None => all.extend((0..KEYS.len()).map(Part::Key)),
+        }
+        all.push(Part::Strip);
+        all
+    }
 
-    fn area(self) -> Rect {
+    fn areas(self, v: &View) -> Vec<Rect> {
         let (bars, keys, side) = (PAD + 146.0, SIZE.1 - PAD - 84.0 - 6.0, RIGHT_X - 12.0);
-        match self {
-            Part::Clock => Rect::new(0.0, 0.0, side, bars),
+        let one = match self {
+            // Around the numbers beside it.
+            Part::Clock => {
+                let low = STATS.y + STATS.h;
+                return vec![Rect::new(0.0, 0.0, STATS.x - 4.0, bars), Rect::new(STATS.x - 4.0, low, side - STATS.x + 4.0, bars - low)];
+            }
+            Part::Stats => Rect::new(STATS.x - 4.0, 0.0, side - STATS.x + 4.0, STATS.y + STATS.h),
+            Part::Edit => {
+                let (top, low) = (pick_rect(0).y - 3.0, pick_rect(PICKS.len() - 1).y + 43.0);
+                return vec![Rect::new(0.0, 0.0, SIZE.0, top), Rect::new(0.0, low, SIZE.0, SIZE.1 - low)];
+            }
+            Part::Pick(i) => pick_rect(i).inset(-2.0),
+            Part::Shortcuts => return shortcuts_strip(v).into_iter().collect(),
+            Part::Strip => return song_strip(v).into_iter().collect(),
             Part::Batteries => Rect::new(0.0, bars, side, keys - bars),
             Part::Side => Rect::new(side, 0.0, SIZE.0 - side, keys),
             // Halfway to its neighbors, past the end of its shadow.
@@ -518,30 +856,41 @@ impl Part {
                 let r = key_rect(i);
                 Rect::new(r.x - 7.0, keys, r.w + 14.0, SIZE.1 - keys)
             }
-            Part::Strip => STRIP,
-        }
+        };
+        vec![one]
     }
 
     /// Where a button is drawn. The clock looks the same when pointed at.
-    fn of(a: Act) -> Part {
+    fn of(a: Act, editing: bool) -> Part {
         match a {
+            Act::Fire(_) if !editing => Part::Shortcuts,
+            Act::Fire(_) | Act::Kind(_) | Act::Mod(_) | Act::Remove | Act::Done => Part::Edit,
+            Act::Pick(i) => Part::Pick(i),
             Act::Clock => Part::Clock,
             Act::Media(_) | Act::Share => Part::Strip,
             Act::AddScreen | Act::Keyboard | Act::Paste | Act::LockAll | Act::HideAll => {
                 Part::Key(KEYS.iter().position(|k| *k == a).unwrap_or(0))
             }
             Act::Mute | Act::Settings | Act::Open(_) | Act::Close | Act::Allow => Part::Side,
-            Act::Hand(_) | Act::Always(_) | Act::Reset => Part::Side,
+            Act::Turn(_) | Act::Hand(_) | Act::Always(_) | Act::Stats | Act::Reset => Part::Side,
+            Act::AllApps | Act::App(_) | Act::MoreApps | Act::Edit(_) => Part::Side,
         }
     }
 
     /// Whether it looks the same in both views.
     fn same(self, a: &View, b: &View) -> bool {
-        let touch = |v: &View| [v.hover, v.pressed].map(|t| t.map(|a| a.filter(|a| Part::of(*a) == self)));
+        let touch = |v: &View| [v.hover, v.pressed].map(|t| t.map(|a| a.filter(|a| Part::of(*a, v.editing.is_some()) == self)));
         match self {
             Part::Clock => (&a.time, a.half, &a.date) == (&b.time, b.half, &b.date),
+            Part::Stats => a.stats == b.stats && a.accent == b.accent,
             Part::Batteries => a.bars == b.bars && a.accent == b.accent,
-            Part::Side => (&a.side, a.access, a.muted) == (&b.side, b.access, b.muted) && touch(a) == touch(b),
+            Part::Side => {
+                let seen = |v: &View| (v.access, v.muted, v.others, v.stats.is_some(), v.accent);
+                a.side == b.side && a.shortcuts == b.shortcuts && seen(a) == seen(b) && touch(a) == touch(b)
+            }
+            Part::Shortcuts => a.shortcuts == b.shortcuts && touch(a) == touch(b),
+            Part::Edit => (&a.shortcuts, a.editing, a.accent) == (&b.shortcuts, b.editing, b.accent) && touch(a) == touch(b),
+            Part::Pick(i) => picked(a, i) == picked(b, i) && a.accent == b.accent && touch(a) == touch(b),
             Part::Key(_) => (a.status, a.accent) == (b.status, b.accent) && touch(a) == touch(b),
             Part::Strip => {
                 (&a.song, a.share, a.unheard, a.accent) == (&b.song, b.share, b.unheard, b.accent) && touch(a) == touch(b)
@@ -564,27 +913,30 @@ impl Board {
             return None;
         }
         let mut plates = vec![(px(Rect::new(0.0, 0.0, SIZE.0, SIZE.1)), 44.0 * S, true)];
-        if v.song.is_some() {
-            plates.push((px(STRIP), 30.0 * S, true));
-        }
+        plates.extend([shortcuts_strip(v), song_strip(v)].into_iter().flatten().map(|r| (px(r), 30.0 * S, true)));
         let empty = Canvas::kept_plates(PIXELS.0, PIXELS.1, &plates);
-        // The strip coming or going changes what is behind it.
-        let last = self.last.take().filter(|(old, _)| old.song.is_some() == v.song.is_some());
+        let last = self.last.take().filter(|(old, _)| frame(old) == frame(v));
+        let parts = Part::all(v);
         let (old, c) = match last {
             Some((old, map)) => {
                 let mut c = Canvas::over(map);
-                Part::ALL.iter().filter(|p| !p.same(&old, v)).for_each(|p| c.restore(px(p.area()), &empty));
+                let stale = parts.iter().filter(|p| !p.same(&old, v)).flat_map(|p| p.areas(v));
+                stale.for_each(|r| c.restore(px(r), &empty));
                 (Some(old), c)
             }
             None => (None, Canvas::over(Pixmap::clone(&empty))),
         };
         let mut pen = Pen { c, v };
-        for part in Part::ALL {
+        for part in parts {
             if old.as_ref().is_some_and(|old| part.same(old, v)) {
                 continue;
             }
             match part {
                 Part::Clock => pen.clock(),
+                Part::Stats => pen.stats(),
+                Part::Shortcuts => pen.shortcuts(),
+                Part::Edit => pen.edit(),
+                Part::Pick(i) => pen.pick(i),
                 Part::Batteries => pen.batteries(),
                 Part::Side => pen.side(),
                 Part::Key(i) => pen.key(i),
@@ -624,7 +976,11 @@ mod tests {
             bars: Vec::new(),
             access: Access::Ready,
             muted: false,
+            stats: None,
+            others: false,
             side: Side::Messages { rows: Vec::new(), above: false, below: false },
+            shortcuts: Vec::new(),
+            editing: None,
             status: Status::default(),
             song: None,
             share: false,
@@ -661,7 +1017,15 @@ mod tests {
             Box::new(|v| (v.share, v.unheard) = (true, true)),
             Box::new(|v| v.muted = true),
             Box::new(move |v| v.side = Side::Message(row("Mika"))),
-            Box::new(|v| v.side = Side::Settings { hand: 0, always: true }),
+            Box::new(|v| v.side = Side::Settings(Page::Menu { hand: 0, always: true })),
+            Box::new(|v| v.stats = Some(Stats { cpu: Some(100), gpu: Some(7), vram: Some(100), ram: None })),
+            Box::new(|v| v.side = Side::Settings(Page::Alerts { all: false, apps: (0..5).map(|i| (format!("A long app name {i}"), i < 2)).collect(), more: true })),
+            Box::new(|v| (v.side, v.others) = (Side::Settings(Page::Shortcuts), true)),
+            Box::new(|v| v.shortcuts = (0..MOST).fold(Vec::new(), |mut all, _| { all.push(Shortcut::new(&all)); all })),
+            Box::new(|v| v.shortcuts[5].kind = Kind::Keys),
+            Box::new(|v| v.editing = Some(1)),
+            Box::new(|v| (v.shortcuts[1].key, v.shortcuts[1].ctrl) = ("M".into(), true)),
+            Box::new(|v| v.editing = None),
             Box::new(|v| v.song = None),
             Box::new(|v| v.side = Side::Paste("Pasted.")),
             Box::new(|v| (v.side, v.access) = (view().side, Access::Denied)),
@@ -676,7 +1040,9 @@ mod tests {
         for (i, step) in steps.drain(..).enumerate() {
             step(&mut v);
             check(&v, &format!("step {i}"));
-            for (n, (a, _)) in targets(&v).into_iter().enumerate() {
+            // The many keys of a shortcut are all alike.
+            let some = |(a, _): &(Act, Rect)| !matches!(a, Act::Pick(i) if i % 9 != 0);
+            for (n, (a, _)) in targets(&v).into_iter().filter(some).enumerate() {
                 v.hover[1] = Some(a);
                 v.pressed[1] = ((n + i) % 3 == 0).then_some(a);
                 check(&v, &format!("step {i}, at {a:?}"));

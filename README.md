@@ -70,12 +70,23 @@ does not match. **Loose**, **Close** and **Exact** set how strict it is.
 ### Wrist menu
 
 Turn your left wrist towards your face, as if to check a watch. The menu shows
-the time, the batteries of your controllers and trackers, and new Discord
-messages, and has buttons for your screens and keyboard. Point at it with the
-other hand; press a message to read all of it, or the time to switch between 12
-and 24 hours. Grab the menu to move it on your arm, and push the stick sideways
-while holding it to resize it. The sliders button moves it to the other wrist or
-keeps it always visible, and the speaker button stops the buzz for new messages.
+the time, how busy the PC is, the batteries of your controllers and trackers,
+and new Discord messages, and has buttons for your screens and keyboard. Point
+at it with the other hand; press a message to read all of it, or the time to
+switch between 12 and 24 hours. Grab the menu to move it on your arm, and push
+the stick sideways while holding it to resize it. The speaker button stops the
+buzz for new messages.
+
+The sliders button has three pages:
+
+- **Menu**: which wrist, always or only when looked at, and whether to show the
+  PC's load. That is measured every two seconds, only while the menu shows.
+- **Alerts**: which apps besides Discord may notify you here. An app appears in
+  the list once it has sent a Windows notification.
+- **Shortcuts**: up to six buttons that press keys, such as muting yourself in
+  Discord. They hang under the menu. Discord and other programs react if you set
+  the same keys there as a keybind; the menu shows how. A program running as
+  administrator does not receive them.
 
 While music or a video plays, a strip under the menu shows it, with buttons to
 pause and skip. It works with every program that Windows' own media keys
@@ -84,7 +95,8 @@ VRChat's chatbox while it plays; anything you type there goes first. VRChat
 needs OSC switched on for that.
 
 Messages come from Windows' own notifications, so Discord's desktop
-notifications must be on. The app does not touch Discord or your account, and
+notifications must be on. Of apps you have not chosen, it only reads the name,
+and keeps that for the list. The app does not touch Discord or your account, and
 never saves messages. If Windows blocks access, the menu says so and takes you
 to the right settings page.
 

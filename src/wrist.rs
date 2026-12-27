@@ -1,15 +1,19 @@
-//! The wrist menu: time, batteries, Discord messages and the big switches.
+//! The wrist menu: time, batteries, the PC's load, messages, shortcuts and the
+//! big switches.
 //! It shows when the wearer turns the wrist to look at it.
 
 use crate::chatbox::Caption;
 use crate::media::SharedDeck;
-use crate::messages::{age, SharedInbox};
+use crate::messages::{age, is_discord, Choice, SharedInbox};
 use crate::place::{Anchor, Placement};
+use crate::shortcuts::{Shortcut, KEYS, MOST};
 use crate::space::Pose;
-use crate::ui::wrist::{self as ui, Act, Bar, Row, Side, View, ROWS};
+use crate::stats::SharedGauge;
+use crate::ui::wrist::{self as ui, Act, Bar, Page as Panel, Row, Side, Tab, View, APPS, ROWS};
 use crate::widget::{Command, Pointer, Status, Widget, World};
 use glam::{Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 use tiny_skia::Pixmap;
 
@@ -30,6 +34,13 @@ const FADE: f32 = 0.14;
 /// Seconds the wrist buzzes for a new message.
 const BUZZ: f32 = 0.09;
 const MOST_BARS: usize = 12;
+/// Apps to remember for the list of who may notify.
+const MOST_APPS: usize = 60;
+/// Seconds a half-made shortcut waits for the wearer to look again.
+const PATIENCE: f32 = 60.0;
+/// How far below its middle the menu used to end, as a part of its width,
+/// before the shortcuts made the picture taller.
+const GROWN: f32 = 49.0 / 908.0;
 
 /// The local date and time, and how the person's Windows writes it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,6 +58,9 @@ pub struct Clock {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
+    /// 0 is from before the picture grew.
+    #[serde(default)]
+    version: u32,
     /// 0 is left, 1 is right.
     hand: usize,
     /// Shown all the time, not only when looked at.
@@ -57,6 +71,15 @@ struct Settings {
     muted: bool,
     /// Shows the song in VRChat's chatbox.
     share_song: bool,
+    /// Shows how busy the PC is.
+    stats: bool,
+    /// Lists every app's notifications, not only Discord's.
+    all_apps: bool,
+    /// Apps that differ from that.
+    apps: BTreeMap<String, bool>,
+    /// Apps that ever notified, to choose from.
+    seen: BTreeSet<String>,
+    shortcuts: Vec<Shortcut>,
     width: f32,
     /// Where it sits, seen from the controller.
     offset: Pose,
@@ -64,7 +87,21 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { hand: 0, always: false, hours24: None, muted: false, share_song: false, width: 0.24, offset: on_wrist(0) }
+        Settings {
+            version: 1,
+            hand: 0,
+            always: false,
+            hours24: None,
+            muted: false,
+            share_song: false,
+            stats: true,
+            all_apps: false,
+            apps: BTreeMap::new(),
+            seen: BTreeSet::new(),
+            shortcuts: Vec::new(),
+            width: 0.24,
+            offset: on_wrist(0),
+        }
     }
 }
 
@@ -72,7 +109,7 @@ impl Default for Settings {
 /// when the forearm is held across the body with the palm down.
 fn on_wrist(hand: usize) -> Pose {
     let rot = Quat::from_mat3(&Mat3::from_cols(Vec3::NEG_Z, Vec3::NEG_Y, Vec3::NEG_X));
-    let left = Pose { pos: Vec3::new(-0.07, 0.0, 0.13), rot };
+    let left = Pose { pos: Vec3::new(-0.07, 0.24 * GROWN, 0.13), rot };
     if hand == 0 { left } else { mirror(left) }
 }
 
@@ -87,7 +124,9 @@ enum Page {
     Messages,
     /// Reading one message, by its number and time.
     Message(u32, SystemTime),
-    Settings,
+    Settings(Tab),
+    /// Changing a shortcut.
+    Edit(usize),
 }
 
 pub struct Wrist {
@@ -96,9 +135,14 @@ pub struct Wrist {
     inbox: SharedInbox,
     clock: fn() -> Clock,
     deck: SharedDeck,
+    gauge: SharedGauge,
     caption: Caption,
     page: Page,
     scroll: f32,
+    /// The page of the list of apps.
+    apps_page: usize,
+    /// Seconds since it was last visible.
+    away: f32,
     heard: u64,
     buzz: f32,
     looking: f32,
@@ -118,6 +162,13 @@ impl Wrist {
         let mut s: Settings = Settings::deserialize(saved).unwrap_or_default();
         s.hand = s.hand.min(1);
         s.width = if s.width.is_finite() { s.width.clamp(MIN_WIDTH, MAX_WIDTH) } else { 0.24 };
+        if s.version == 0 && saved.get("offset").is_some() {
+            // Keeps the menu where it was on the arm.
+            s.offset = s.offset.offset(Vec3::new(0.0, -s.width * GROWN, 0.0));
+        }
+        s.version = 1;
+        s.shortcuts.retain(Shortcut::is_sane);
+        s.shortcuts.truncate(MOST);
         if !s.offset.is_sane() || s.offset.pos.length() > 1.0 {
             s.offset = on_wrist(s.hand);
         }
@@ -128,6 +179,10 @@ impl Wrist {
             bars: Vec::new(),
             access: Default::default(),
             muted: s.muted,
+            stats: None,
+            others: false,
+            shortcuts: Vec::new(),
+            editing: None,
             side: Side::Messages { rows: Vec::new(), above: false, below: false },
             status: Status::default(),
             song: None,
@@ -137,15 +192,21 @@ impl Wrist {
             hover: [None; 2],
             pressed: [None; 2],
         };
+        if let Ok(mut b) = inbox.lock() {
+            b.choose(choice(&s));
+        }
         Wrist {
             place: Placement::new(None, anchor(&s)),
             settings: s,
             inbox,
             clock,
             deck: SharedDeck::default(),
+            gauge: SharedGauge::default(),
             caption: Caption::default(),
             page: Page::Messages,
             scroll: 0.0,
+            apps_page: 0,
+            away: 0.0,
             heard: 0,
             buzz: 0.0,
             looking: 0.0,
@@ -164,6 +225,66 @@ impl Wrist {
         self.deck = deck;
         self.caption = caption;
         self
+    }
+
+    /// Adds the PC's load.
+    pub fn measured_by(mut self, gauge: SharedGauge) -> Wrist {
+        self.gauge = gauge;
+        self
+    }
+
+    /// Remembers new apps, so that they can be chosen before they notify again.
+    fn meet_apps(&mut self, out: &mut Vec<Command>) {
+        let Ok(inbox) = self.inbox.lock() else { return };
+        let seen = &mut self.settings.seen;
+        for a in &inbox.apps {
+            if !seen.contains(a) && seen.len() < MOST_APPS {
+                seen.insert(a.clone());
+                out.push(Command::Save);
+            }
+        }
+    }
+
+    /// Every app to choose from, Discord first.
+    fn apps(&self) -> Vec<&str> {
+        let mut all: Vec<&str> = self.settings.seen.iter().map(String::as_str).collect();
+        if !all.iter().any(|a| is_discord(a)) {
+            all.push("Discord");
+        }
+        all.sort_by_key(|a| (!is_discord(a), a.to_lowercase()));
+        all
+    }
+
+    /// The apps on this page of the list, and whether there are more.
+    fn apps_shown(&self) -> (Vec<&str>, bool) {
+        let all = self.apps();
+        if all.len() <= APPS {
+            return (all, false);
+        }
+        // The last place leads to the next page.
+        let each = APPS - 1;
+        let page = self.apps_page % all.len().div_ceil(each);
+        (all.into_iter().skip(page * each).take(each).collect(), true)
+    }
+
+    /// Tells the thread that reads notifications what to look for.
+    fn choose(&mut self) {
+        if let Ok(mut b) = self.inbox.lock() {
+            b.choose(choice(&self.settings));
+        }
+    }
+
+    fn settings_page(&self, tab: Tab) -> Panel {
+        let s = &self.settings;
+        match tab {
+            Tab::Menu => Panel::Menu { hand: s.hand, always: s.always },
+            Tab::Alerts => {
+                let (apps, more) = self.apps_shown();
+                let choice = choice(s);
+                Panel::Alerts { all: s.all_apps, apps: apps.into_iter().map(|a| (a.into(), choice.wants(a))).collect(), more }
+            }
+            Tab::Shortcuts => Panel::Shortcuts,
+        }
     }
 
     fn update_song(&mut self) {
@@ -193,8 +314,11 @@ impl Wrist {
         }
         let step = world.dt / FADE;
         self.fade = (self.fade + if self.shown { step } else { -step }).clamp(0.0, 1.0);
-        if self.fade == 0.0 && !self.shown {
-            // Next time it opens on the latest messages.
+        let hidden = self.fade == 0.0 && !self.shown;
+        self.away = if hidden { self.away + world.dt } else { 0.0 };
+        // Next time it opens on the latest messages. Setting up a shortcut
+        // means looking at Discord in between, so that stays a while.
+        if hidden && (self.away > PATIENCE || !matches!(self.page, Page::Edit(_))) {
             self.page = Page::Messages;
             self.scroll = 0.0;
         }
@@ -218,11 +342,23 @@ impl Wrist {
         self.view.muted = self.settings.muted;
         self.view.status = world.status;
         self.view.accent = world.accent;
+        let stats = self.gauge.read(self.settings.stats && (self.shown || self.fade > 0.0));
+        self.view.stats = self.settings.stats.then_some(stats);
+        self.view.others = self.settings.all_apps || self.settings.apps.iter().any(|(a, on)| *on && !is_discord(a));
+        self.view.shortcuts.clone_from(&self.settings.shortcuts);
+        self.view.editing = if let Page::Edit(n) = self.page { Some(n) } else { None };
         self.update_song();
+        if let Page::Settings(tab) = self.page {
+            self.view.side = Side::Settings(self.settings_page(tab));
+        }
         let Ok(inbox) = self.inbox.lock() else { return };
         self.view.access = inbox.access;
         let now = SystemTime::now();
-        let row = |m: &crate::messages::Message| Row { from: m.from.clone(), text: m.text.clone(), age: age(m.at, now) };
+        let row = |m: &crate::messages::Message| {
+            let age = age(m.at, now);
+            let age = if is_discord(&m.app) || m.from.is_empty() { age } else { format!("{} \u{b7} {age}", m.app) };
+            Row { from: if m.from.is_empty() { m.app.clone() } else { m.from.clone() }, text: m.text.clone(), age }
+        };
         if let Page::Message(id, at) = self.page {
             match inbox.messages.iter().find(|m| m.id == id && m.at == at) {
                 Some(m) => {
@@ -232,8 +368,7 @@ impl Wrist {
                 None => self.page = Page::Messages,
             }
         }
-        if self.page == Page::Settings {
-            self.view.side = Side::Settings { hand: self.settings.hand, always: self.settings.always };
+        if matches!(self.page, Page::Settings(_) | Page::Edit(_)) {
             return;
         }
         if let Some((words, _)) = world.status.paste.words() {
@@ -268,7 +403,7 @@ impl Wrist {
             Act::Media(p) => return self.deck.press(p),
             Act::Close => return self.page = Page::Messages,
             Act::Settings => {
-                self.page = if self.page == Page::Settings { Page::Messages } else { Page::Settings };
+                self.page = if matches!(self.page, Page::Settings(_)) { Page::Messages } else { Page::Settings(Tab::Menu) };
                 return;
             }
             Act::Open(i) => {
@@ -283,6 +418,52 @@ impl Wrist {
                     b.open_settings = true;
                 }
                 return;
+            }
+            Act::Turn(tab) => {
+                self.apps_page = 0;
+                return self.page = Page::Settings(tab);
+            }
+            Act::MoreApps => return self.apps_page += 1,
+            Act::Fire(i) => {
+                let press = self.settings.shortcuts.get(i).and_then(|s| Some(Command::Shortcut { key: s.number()?, mods: s.mods() }));
+                return out.extend(press);
+            }
+            Act::Done => return self.page = Page::Settings(Tab::Shortcuts),
+            Act::Edit(i) => {
+                self.page = Page::Edit(i);
+                let all = &mut self.settings.shortcuts;
+                if i < all.len() {
+                    return;
+                }
+                all.push(Shortcut::new(all));
+            }
+            Act::Kind(_) | Act::Mod(_) | Act::Pick(_) | Act::Remove => {
+                let Page::Edit(n) = self.page else { return };
+                let Some(s) = self.settings.shortcuts.get_mut(n) else { return };
+                match a {
+                    Act::Kind(by) => s.kind = s.kind.step(by),
+                    Act::Mod(0) => s.ctrl = !s.ctrl,
+                    Act::Mod(1) => s.shift = !s.shift,
+                    Act::Mod(2) => s.alt = !s.alt,
+                    Act::Mod(_) => s.win = !s.win,
+                    Act::Pick(i) => s.key = KEYS[i].0.into(),
+                    _ => {
+                        self.settings.shortcuts.remove(n);
+                        self.page = Page::Settings(Tab::Shortcuts);
+                    }
+                }
+            }
+            Act::Stats => self.settings.stats = !self.settings.stats,
+            Act::AllApps => {
+                self.settings.all_apps = !self.settings.all_apps;
+                self.settings.apps.clear();
+                self.choose();
+            }
+            Act::App(i) => {
+                let Some(app) = self.apps_shown().0.get(i).map(|a| a.to_string()) else { return };
+                let on = choice(&self.settings).wants(&app);
+                self.settings.apps.insert(app, !on);
+                self.choose();
             }
             Act::Clock => {
                 let shown = self.settings.hours24.unwrap_or_else(|| (self.clock)().hours24);
@@ -300,6 +481,10 @@ impl Wrist {
         }
         out.push(Command::Save);
     }
+}
+
+fn choice(s: &Settings) -> Choice {
+    Choice { all: s.all_apps, picked: s.apps.clone() }
 }
 
 fn anchor(s: &Settings) -> Anchor {
@@ -388,6 +573,7 @@ impl Widget for Wrist {
             }
         }
         self.idle += world.dt;
+        self.meet_apps(world.out);
         let arrived = self.inbox.lock().map_or(self.heard, |b| b.arrived);
         if arrived != self.heard {
             self.heard = arrived;
@@ -519,7 +705,7 @@ mod tests {
         fn mail(&mut self, ids: std::ops::Range<u32>) {
             let new = ids.map(|id| {
                 let at = SystemTime::UNIX_EPOCH + Duration::from_secs(id as u64);
-                Message { id, from: format!("p{id}"), text: "hello".into(), at }
+                Message { id, app: "Discord".into(), from: format!("p{id}"), text: "hello".into(), at }
             });
             self.wrist.inbox.lock().unwrap().add(new.collect());
         }
@@ -652,7 +838,7 @@ mod tests {
         let (deck, caption) = (SharedDeck::default(), Caption::default());
         r.wrist = Wrist::new(&serde_json::Value::Null, SharedInbox::default(), evening).playing(deck.clone(), caption.clone());
         r.run(0.5);
-        let low = (300.0, ui::PIXELS.1 as f32 - 60.0);
+        let low = (300.0, 868.0);
         assert!(!r.wrist.is_handle(low.0, low.1), "nothing plays, so nothing hangs there");
         let mut song = Song { title: "Night Drive".into(), artist: "The Testers".into(), playing: true, can_skip: true, ..Default::default() };
         deck.set_song(Some(song.clone()));
@@ -673,6 +859,122 @@ mod tests {
         deck.set_song(Some(song));
         r.run(0.1);
         assert_eq!(said(), None, "a paused song is not shown");
+    }
+
+    #[test]
+    fn other_apps_are_listed_once_chosen() {
+        let mut r = Rig::new(serde_json::Value::Null);
+        let steam = |id: u64| Message { id: id as u32, app: "Steam".into(), from: String::new(), text: "Ren is online".into(), at: SystemTime::now() };
+        let look = |r: &Rig, id: u64| {
+            // As the thread that asks Windows does.
+            let mut b = r.wrist.inbox.lock().unwrap();
+            b.apps.insert("Steam".into());
+            let new = if b.choice.wants("Steam") { vec![steam(id)] } else { vec![] };
+            b.add(new);
+        };
+        look(&r, 1);
+        r.run(0.5);
+        assert!(matches!(&r.wrist.view.side, Side::Messages { rows, .. } if rows.is_empty()));
+        assert!(r.out.contains(&Command::Save), "it remembers the app");
+        r.press(Act::Settings);
+        r.press(Act::Turn(Tab::Alerts));
+        let apps = [("Discord".to_string(), true), ("Steam".to_string(), false)];
+        assert_eq!(r.wrist.view.side, Side::Settings(Panel::Alerts { all: false, apps: apps.into(), more: false }));
+        r.press(Act::App(1));
+        r.press(Act::Settings);
+        look(&r, 2);
+        r.run(0.1);
+        assert!(r.wrist.view.others);
+        assert!(matches!(&r.wrist.view.side, Side::Messages { rows, .. } if rows[0].from == "Steam" && rows[0].age == "now"));
+        let again = Wrist::new(&r.wrist.save(), SharedInbox::default(), evening);
+        assert!(again.inbox.lock().unwrap().choice.wants("Steam"), "and after a restart");
+        r.press(Act::Settings);
+        r.press(Act::Turn(Tab::Alerts));
+        r.press(Act::App(1));
+        r.press(Act::App(0));
+        r.press(Act::Settings);
+        assert!(r.wrist.inbox.lock().unwrap().messages.is_empty());
+        assert!(!r.wrist.inbox.lock().unwrap().choice.wants("Discord"));
+    }
+
+    #[test]
+    fn many_apps_take_more_than_one_page() {
+        let mut r = Rig::new(serde_json::Value::Null);
+        r.wrist.inbox.lock().unwrap().apps = (0..8).map(|i| format!("App {i}")).collect();
+        r.run(0.5);
+        r.press(Act::Settings);
+        r.press(Act::Turn(Tab::Alerts));
+        let names = |r: &Rig| match &r.wrist.view.side {
+            Side::Settings(Panel::Alerts { apps, .. }) => apps.iter().map(|a| a.0.clone()).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(names(&r), ["Discord", "App 0", "App 1", "App 2", "App 3"]);
+        r.press(Act::MoreApps);
+        assert_eq!(names(&r), ["App 4", "App 5", "App 6", "App 7"]);
+        r.press(Act::MoreApps);
+        assert_eq!(names(&r)[0], "Discord");
+    }
+
+    #[test]
+    fn a_shortcut_is_made_pressed_and_removed() {
+        let mut r = Rig::new(serde_json::Value::Null);
+        r.run(0.5);
+        r.press(Act::Settings);
+        r.press(Act::Turn(Tab::Shortcuts));
+        r.press(Act::Edit(0));
+        assert_eq!(r.wrist.view.editing, Some(0));
+        r.press(Act::Fire(0));
+        assert_eq!(r.out.pop(), Some(Command::Shortcut { key: 0x7c, mods: Default::default() }), "F13");
+        r.press(Act::Mod(0));
+        r.press(Act::Mod(1));
+        r.press(Act::Pick(12));
+        // Looking away to set up Discord does not lose the page.
+        r.devices[0].pose = Some(hand(false));
+        r.run(3.0);
+        r.devices[0].pose = Some(hand(true));
+        r.run(0.5);
+        r.press(Act::Done);
+        r.press(Act::Settings);
+        r.out.clear();
+        r.press(Act::Fire(0));
+        let mods = crate::widget::Mods { ctrl: true, shift: true, ..Default::default() };
+        assert_eq!(r.out, [Command::Shortcut { key: 0x4d, mods }]);
+        let again = Wrist::new(&r.wrist.save(), SharedInbox::default(), evening);
+        assert_eq!(again.settings.shortcuts[0].keys(), "Ctrl+Shift+M");
+        r.press(Act::Settings);
+        r.press(Act::Turn(Tab::Shortcuts));
+        r.press(Act::Edit(0));
+        r.press(Act::Remove);
+        assert!(r.wrist.settings.shortcuts.is_empty() && r.wrist.view.editing.is_none());
+    }
+
+    #[test]
+    fn the_load_is_measured_only_while_it_shows() {
+        let mut r = Rig::new(serde_json::Value::Null);
+        let gauge = SharedGauge::default();
+        r.wrist = Wrist::new(&serde_json::Value::Null, SharedInbox::default(), evening).measured_by(gauge.clone());
+        r.run(0.02);
+        assert!(!gauge.wanted());
+        r.run(0.5);
+        assert!(gauge.wanted() && r.wrist.view.stats.is_some());
+        r.press(Act::Settings);
+        r.press(Act::Stats);
+        r.run(0.1);
+        assert!(!gauge.wanted() && r.wrist.view.stats.is_none());
+        r.press(Act::Stats);
+        r.devices[0].pose = Some(hand(false));
+        r.run(1.0);
+        assert!(!gauge.wanted());
+    }
+
+    #[test]
+    fn a_menu_from_an_older_version_stays_where_it_was() {
+        let old = on_wrist(0).offset(Vec3::new(0.0, 0.24 * GROWN, 0.0));
+        let mut saved = serde_json::to_value(Settings { offset: old, ..Settings::default() }).unwrap();
+        saved.as_object_mut().unwrap().remove("version");
+        let w = Wrist::new(&saved, SharedInbox::default(), evening);
+        assert!(w.settings.offset.near(on_wrist(0)));
+        assert!(Wrist::new(&w.save(), SharedInbox::default(), evening).settings.offset.near(on_wrist(0)), "only once");
     }
 
     #[test]
@@ -743,6 +1045,7 @@ mod tests {
         let now = SystemTime::now();
         let said = |id: u32, minutes: u64, from: &str, text: &str| Message {
             id,
+            app: "Discord".into(),
             from: from.into(),
             text: text.into(),
             at: now - Duration::from_secs(minutes * 60),
@@ -786,12 +1089,35 @@ mod tests {
         r.press(Act::Open(1));
         shot(&mut r, "message");
         r.press(Act::Close);
+        r.wrist.gauge.set(crate::stats::Stats { cpu: Some(23), gpu: Some(97), vram: Some(64), ram: Some(51) });
         r.press(Act::Settings);
         r.press(Act::Clock);
         for l in ["Chest", "Left elbow", "Right elbow", "Left knee", "Right knee", "Tracker LHR-1A2B3C4D"] {
             r.devices.push(device(l, l, Some(0.4), None));
         }
         shot(&mut r, "settings");
+        r.wrist.inbox.lock().unwrap().apps = ["Steam", "Discord", "Telegram Desktop", "Outlook", "Xbox", "Calendar", "Snipping Tool"].map(String::from).into();
+        r.run(0.1);
+        r.press(Act::Turn(Tab::Alerts));
+        shot(&mut r, "alerts");
+        r.press(Act::Turn(Tab::Shortcuts));
+        shot(&mut r, "shortcuts-none");
+        for i in 0..5 {
+            r.press(Act::Edit(i));
+            if i == 4 {
+                (0..4).for_each(|_| r.press(Act::Kind(1)));
+                r.press(Act::Mod(0));
+                r.press(Act::Mod(1));
+                r.press(Act::Pick(10));
+            }
+            shot(&mut r, ["edit", "edit-1", "edit-2", "edit-3", "edit-4"][i]);
+            r.press(Act::Done);
+        }
+        shot(&mut r, "shortcuts");
+        r.wrist.deck.set_song(Some(Song { title: "Night Drive".into(), artist: "The Testers".into(), playing: true, can_skip: true, ..Default::default() }));
+        r.press(Act::Settings);
+        shot(&mut r, "everything");
+        r.wrist.deck.set_song(None);
         r.wrist.page = Page::Messages;
         *r.wrist.inbox.lock().unwrap() = Default::default();
         r.wrist.inbox.lock().unwrap().access = crate::messages::Access::Denied;

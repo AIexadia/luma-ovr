@@ -99,6 +99,8 @@ pub trait Desktop {
     fn wheel(&mut self, screen: u64, amount: i32, sideways: bool);
     fn char(&mut self, c: char, mods: Mods);
     fn key(&mut self, key: Key, mods: Mods);
+    /// Taps a key, by Windows' number for it.
+    fn shortcut(&mut self, key: u16, mods: Mods);
     fn buzz(&mut self, hand: usize, strength: f32);
     /// Opens the camera's picture frame.
     fn take_picture(&mut self);
@@ -553,6 +555,7 @@ impl Stage {
             Command::Buzz { hand, strength } => pc.buzz(hand, strength),
             Command::Char { c, mods } => pc.char(c, mods),
             Command::Key { key, mods } => pc.key(key, mods),
+            Command::Shortcut { key, mods } => pc.shortcut(key, mods),
             Command::PasteToGame => pc.paste_to_game(),
             Command::Save => self.changed(),
             Command::AddScreen => self.act(Action::AddScreen, None, pc),

@@ -17,7 +17,7 @@ fn layout() -> HKL {
 }
 
 fn extended(vk: VIRTUAL_KEY) -> bool {
-    matches!(vk, VK_DELETE | VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_LWIN)
+    matches!(vk, VK_INSERT | VK_SNAPSHOT | VK_DELETE | VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_LWIN)
 }
 
 /// One key going down, and coming up again.
@@ -76,6 +76,26 @@ pub fn char(c: char, mods: Mods) {
     send(&for_char(c, mods));
 }
 
+/// Taps a key with its modifiers. They stay down for a moment, or programs that
+/// only look now and then would miss them.
+pub fn tap(key: u16, mods: Mods) {
+    let keys = press(VIRTUAL_KEY(key), mods);
+    let (down, up) = keys.split_at(keys.len() / 2);
+    send(down);
+    let up = up.to_vec();
+    // The one thing worse than a missed key is one that stays down.
+    let later = std::thread::Builder::new().name("tap".into()).spawn({
+        let up = up.clone();
+        move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            send(&up);
+        }
+    });
+    if later.is_err() {
+        send(&up);
+    }
+}
+
 pub fn key(k: Key, mods: Mods) {
     let vk = match k {
         Key::Enter => VK_RETURN,
@@ -112,6 +132,35 @@ mod tests {
         let (c, s, v) = (VK_CONTROL.0, VK_SHIFT.0, VK_V.0);
         let order: Vec<_> = k.iter().map(|k| (k.0, k.2)).collect();
         assert_eq!(order, [(c, false), (s, false), (v, false), (v, true), (s, true), (c, true)]);
+    }
+
+    #[test]
+    fn a_tap_goes_down_whole_before_it_comes_up() {
+        let k = told(&press(VK_F13, Mods { ctrl: true, alt: true, ..Mods::default() }));
+        let (down, up) = k.split_at(k.len() / 2);
+        assert!(down.iter().all(|k| !k.2) && up.iter().all(|k| k.2));
+        assert!(k.iter().all(|k| k.1 != 0), "each has a scan code");
+        assert!(vr_overlay::shortcuts::KEYS.iter().all(|(_, vk)| press(VIRTUAL_KEY(*vk), Mods::default()).len() == 2));
+    }
+
+    /// Ignored because it presses keys on the PC, and needs a desktop.
+    #[test]
+    #[ignore]
+    fn a_program_in_the_background_hears_a_tap() {
+        use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, MSG, PM_REMOVE, WM_HOTKEY};
+        unsafe { RegisterHotKey(None, 1, MOD_CONTROL | MOD_SHIFT, VK_F13.0 as u32) }.unwrap();
+        tap(VK_F13.0, Mods { ctrl: true, shift: true, ..Mods::default() });
+        let (mut heard, mut held) = (false, 0);
+        let down = |vk: VIRTUAL_KEY| unsafe { GetAsyncKeyState(vk.0 as i32) } < 0;
+        for _ in 0..60 {
+            let mut m = MSG::default();
+            heard |= unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() && m.message == WM_HOTKEY;
+            held += down(VK_F13) as u32;
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        println!("heard: {heard}, seen down {held} times");
+        assert!(heard && held > 3);
+        assert!(!down(VK_F13) && !down(VK_CONTROL) && !down(VK_SHIFT), "nothing stays down");
     }
 
     #[test]

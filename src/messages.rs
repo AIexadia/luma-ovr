@@ -1,7 +1,8 @@
-//! Discord messages as the wrist menu shows them. Nothing here is ever written
+//! Discord messages, and what other apps notify about, as the wrist menu shows
+//! them. Nothing here is ever written
 //! to disk or to the log.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -12,6 +13,8 @@ const KEEP: usize = 30;
 pub struct Message {
     /// Windows' number for the notification.
     pub id: u32,
+    /// The app it is from.
+    pub app: String,
     /// Who wrote, and where: "Jules in #vr-night".
     pub from: String,
     pub text: String,
@@ -29,6 +32,26 @@ pub enum Access {
     Unavailable,
 }
 
+/// Which apps may show their notifications.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Choice {
+    /// Everything, not only Discord.
+    pub all: bool,
+    /// Apps that differ from that.
+    pub picked: BTreeMap<String, bool>,
+}
+
+impl Choice {
+    pub fn wants(&self, app: &str) -> bool {
+        self.picked.get(app).copied().unwrap_or(self.all || is_discord(app))
+    }
+}
+
+/// Also true for Discord's PTB and Canary versions.
+pub fn is_discord(app: &str) -> bool {
+    app.to_lowercase().starts_with("discord")
+}
+
 /// The messages seen since the app started, newest first.
 #[derive(Clone, Debug, Default)]
 pub struct Inbox {
@@ -38,6 +61,9 @@ pub struct Inbox {
     pub arrived: u64,
     /// Set to have Windows' page for notification access opened on the desktop.
     pub open_settings: bool,
+    pub choice: Choice,
+    /// Every app that had a notification, wanted or not.
+    pub apps: BTreeSet<String>,
     started: bool,
 }
 
@@ -49,12 +75,23 @@ impl Inbox {
         self.messages.iter().any(|m| m.id == id && m.at == at)
     }
 
+    /// Drops the messages of apps that are no longer wanted. What newly wanted
+    /// ones had waiting is not news.
+    pub fn choose(&mut self, choice: Choice) {
+        if choice != self.choice {
+            self.messages.retain(|m| choice.wants(&m.app));
+            self.choice = choice;
+            self.started = false;
+        }
+    }
+
     /// Takes the new messages of one look at Windows' list. Messages stay after
     /// Windows drops them, because Discord withdraws its notifications quickly.
     pub fn add(&mut self, mut new: Vec<Message>) {
         new.sort_by_key(|m| m.at);
         for m in new {
-            if self.knows(m.id, m.at) {
+            // The choice may have changed since they were read.
+            if self.knows(m.id, m.at) || !self.choice.wants(&m.app) {
                 continue;
             }
             // What was waiting before the app started is not news.
@@ -93,7 +130,7 @@ mod tests {
 
     fn message(id: u32, seconds: u64) -> Message {
         let at = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
-        Message { id, from: format!("p{id}"), text: String::new(), at }
+        Message { id, app: "Discord".into(), from: format!("p{id}"), text: String::new(), at }
     }
 
     #[test]
@@ -115,6 +152,24 @@ mod tests {
         assert_eq!(b.messages.len(), 3);
         b.add((10..100).map(|i| message(i, 100 + i as u64)).collect());
         assert_eq!((b.messages.len(), b.messages[0].id), (KEEP, 99));
+    }
+
+    #[test]
+    fn only_chosen_apps_are_listed() {
+        let mut b = Inbox::default();
+        let steam = |id| Message { app: "Steam".into(), ..message(id, id as u64) };
+        b.add(vec![message(1, 1), steam(2)]);
+        assert_eq!(b.messages.len(), 1, "only Discord to begin with");
+        b.choose(Choice { all: true, ..Choice::default() });
+        b.add(vec![steam(2)]);
+        assert_eq!((b.messages.len(), b.arrived), (2, 0), "what was waiting does not buzz");
+        b.add(vec![steam(3)]);
+        assert_eq!((b.messages.len(), b.arrived), (3, 1));
+        b.choose(Choice { all: true, picked: [("Steam".to_string(), false)].into() });
+        assert_eq!(b.messages.len(), 1);
+        b.choose(Choice { all: false, picked: [("Discord".to_string(), false)].into() });
+        assert!(b.messages.is_empty());
+        assert!(!b.choice.wants("Discord") && b.choice.wants("Discord PTB"));
     }
 
     #[test]
