@@ -24,6 +24,8 @@ struct Pc {
     closed: Vec<u64>,
     did: Vec<String>,
     at: Option<(u64, Vec2)>,
+    /// How far apart two fingers were, frame by frame.
+    fingers: Vec<Option<f32>>,
 }
 
 impl Desktop for Pc {
@@ -41,6 +43,12 @@ impl Desktop for Pc {
     }
     fn wheel(&mut self, screen: u64, amount: i32, sideways: bool) {
         self.did.push(format!("wheel {screen} {} {sideways}", amount.signum()));
+    }
+    fn pinch(&mut self, screen: u64, fingers: Option<[Vec2; 2]>) {
+        self.fingers.push(fingers.map(|f| f[0].distance(f[1])));
+        if fingers.is_none() {
+            self.did.push(format!("pinch {screen}"));
+        }
     }
     fn char(&mut self, c: char, _: Mods) {
         self.did.push(format!("type {c}"));
@@ -342,6 +350,92 @@ fn a_firm_squeeze_anywhere_carries_the_screen_softly() {
     s.hands[1].squeeze = 0.0;
     s.run(5);
     assert!((s.stage.config().screens[0].place.unwrap().pos - s.pose(SCREEN).pos).length() < 0.01);
+}
+
+/// A hand held out to one side, pointing at a spot in the room.
+fn reach(x: f32, at: Vec3) -> Option<Pose> {
+    let pos = Vec3::new(x, 1.3, -0.1);
+    Some(Pose { pos, rot: Quat::from_rotation_arc(Vec3::NEG_Z, (at - pos).normalize()) })
+}
+
+#[test]
+fn both_hands_stretch_a_screen() {
+    let mut s = Sim::new();
+    let (start, width) = (s.pose(SCREEN), s.layer(SCREEN).unwrap().width);
+    let spots = [-0.3, 0.3].map(|x| start.pos + Vec3::X * x);
+    let hold = |s: &mut Sim, x: [f32; 2], frames| {
+        (0..2).for_each(|i| s.hands[i].aim = reach(x[i], spots[i]));
+        s.run(frames);
+    };
+    hold(&mut s, [-0.15, 0.15], 10);
+    s.hands[1].squeeze = 0.9;
+    s.run(5);
+    s.hands[0].squeeze = 0.9;
+    s.run(5);
+    assert!((s.layer(SCREEN).unwrap().width - width).abs() < 1e-3, "holding still changes nothing");
+    hold(&mut s, [-0.225, 0.225], 120);
+    assert!((s.layer(SCREEN).unwrap().width / width - 1.5).abs() < 0.02);
+    assert!(s.pose(SCREEN).pos.distance(start.pos) < 0.01, "it grows where it is");
+    hold(&mut s, [-0.1, 0.2], 120);
+    assert!((s.layer(SCREEN).unwrap().width / width - 1.0).abs() < 0.02);
+    assert!((s.pose(SCREEN).pos.x - start.pos.x - 0.05).abs() < 0.01, "and moves along with both hands");
+    // One hand lets go, the other keeps it without a jump.
+    let was = s.pose(SCREEN).pos;
+    s.hands[1].squeeze = 0.0;
+    s.run(60);
+    assert!(s.pose(SCREEN).pos.distance(was) < 0.01);
+    s.hands[0].aim.as_mut().unwrap().pos.y += 0.2;
+    s.run(120);
+    assert!((s.pose(SCREEN).pos.y - was.y - 0.2).abs() < 0.01);
+    s.hands[0].squeeze = 0.0;
+    s.run(60);
+    assert!(s.pc.did.is_empty() && s.stage.config().screens[0].place.is_some());
+}
+
+#[test]
+fn both_triggers_pinch_what_is_on_the_screen() {
+    let mut s = Sim::new();
+    let middle = s.pose(SCREEN).pos;
+    let hold = |s: &mut Sim, apart: f32, frames| {
+        (0..2).for_each(|i| s.hands[i].aim = reach([-0.2, 0.2][i], middle + Vec3::X * apart * [-0.5, 0.5][i]));
+        s.run(frames);
+    };
+    hold(&mut s, 0.2, 10);
+    s.hands[1].click = true;
+    s.run(8);
+    s.hands[0].click = true;
+    s.run(5);
+    hold(&mut s, 0.6, 60);
+    let (first, last) = (s.pc.fingers[0].unwrap(), s.pc.fingers.last().unwrap().unwrap());
+    assert!((last / first - 3.0).abs() < 0.05, "{first} to {last}");
+    s.hands[1].click = false;
+    s.run(5);
+    s.hands[0].click = false;
+    s.run(5);
+    assert_eq!(s.pc.did, ["pinch 1"], "no clicks along the way");
+    assert_eq!(s.pc.fingers.iter().filter(|f| f.is_none()).count(), 1);
+    assert!((s.pose(SCREEN).pos - middle).length() < 1e-3);
+
+    // One trigger still clicks and drags while the other hand looks on.
+    s.pc.did.clear();
+    s.hands[1].click = true;
+    s.run(3);
+    s.hands[1].click = false;
+    s.run(3);
+    assert_eq!(s.pc.did, ["Left down 1", "Left up 1"]);
+    s.hands[1].click = true;
+    s.run(30);
+    assert_eq!(s.pc.did[2..], ["Left down 1"]);
+    // Opening the dashboard lifts whatever is down.
+    s.hands[1].click = false;
+    s.run(5);
+    s.hands[0].click = true;
+    s.hands[1].click = true;
+    s.run(5);
+    s.pc.did.clear();
+    s.dashboard = true;
+    s.run(2);
+    assert_eq!(s.pc.did, ["pinch 1"]);
 }
 
 #[test]

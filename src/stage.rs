@@ -42,6 +42,10 @@ const LOOKED_AT: (f32, f32) = (12.0, 25.0);
 const LOOK_AWAY: f32 = 1.0;
 /// Seconds over another screen before the toolbar moves there.
 const BAR_MOVES: f32 = 0.25;
+/// Seconds the second trigger may come after the first to make a pinch.
+const PINCH_WAIT: f32 = 0.15;
+/// Hands closer together than this count as this far apart, in metres.
+const CLOSE: f32 = 0.12;
 /// Seconds of pointing below a screen before its hidden toolbar comes out.
 const BAR_PEEKS: f32 = 0.3;
 
@@ -97,6 +101,8 @@ pub trait Desktop {
     /// Presses or releases where the mouse was last pointed.
     fn button(&mut self, screen: u64, button: Button, down: bool);
     fn wheel(&mut self, screen: u64, amount: i32, sideways: bool);
+    /// Two fingers on the screen, told every frame, then None to lift them.
+    fn pinch(&mut self, screen: u64, fingers: Option<[Vec2; 2]>);
     fn char(&mut self, c: char, mods: Mods);
     fn key(&mut self, key: Key, mods: Mods);
     /// Taps a key, by Windows' number for it.
@@ -211,9 +217,27 @@ enum Held {
     /// trigger holds it and not the grip.
     Carry { thing: Thing, offset: Pose, trigger: bool },
     Mouse { screen: u64, button: Button },
+    /// Pressed while the other hand points at the same screen: a click, or the
+    /// start of a pinch? `left` is how long until it is a click.
+    Wait { screen: u64, uv: Vec2, left: f32 },
+    /// One of two fingers on a screen.
+    Pinch { screen: u64, uv: Vec2 },
     Key { thing: Thing, action: Action },
     Slider(Knob),
     Widget(usize),
+}
+
+/// Something held by both hands, which grows as they move apart.
+struct Stretch {
+    thing: Thing,
+    /// At the start: how far apart the hands were, their middle, and the thing.
+    gap: f32,
+    middle: Vec3,
+    pose: Pose,
+    /// Times as large as at the start.
+    grown: f32,
+    /// Where it is headed now.
+    goal: Pose,
 }
 
 #[derive(Default)]
@@ -272,6 +296,9 @@ pub struct Stage {
     /// Closed by "Hide all", to be opened again by "Show all".
     put_away: Vec<usize>,
     hands: [Hand; 2],
+    stretch: Option<Stretch>,
+    /// The screen with fingers on it.
+    pinching: Option<u64>,
     /// The hand that moves the mouse.
     active: usize,
     tab_at: Option<Action>,
@@ -311,6 +338,8 @@ impl Stage {
             replacing: None,
             widgets,
             put_away: Vec::new(),
+            stretch: None,
+            pinching: None,
             hands: Default::default(),
             active: 1,
             tab_at: None,
@@ -450,6 +479,7 @@ impl Stage {
             for (i, now) in frame.hands.into_iter().enumerate() {
                 self.handle_hand(i, now, pc);
             }
+            self.use_both(pc);
         }
         self.follow_focus();
         self.glide();
@@ -502,6 +532,7 @@ impl Stage {
         for i in 0..2 {
             self.leave(i, pc);
         }
+        self.use_both(pc);
     }
 
     /// The hand no longer points at anything.
@@ -663,7 +694,7 @@ impl Stage {
         };
         match self.hands[hand].held {
             Held::Nothing | Held::Key { .. } => self.cast(hand, ray),
-            Held::Mouse { screen, .. } => plane(Thing::Screen(screen)),
+            Held::Mouse { screen, .. } | Held::Wait { screen, .. } | Held::Pinch { screen, .. } => plane(Thing::Screen(screen)),
             Held::Slider(_) => plane(Thing::Settings),
             Held::Widget(i) => plane(Thing::Widget(i)),
             Held::Carry { thing, .. } => {
@@ -737,6 +768,21 @@ impl Stage {
                 if !down {
                     self.let_go(i, pc);
                 }
+            }
+            Held::Wait { screen, uv, left } => {
+                let left = left - self.dt;
+                self.hands[i].held = Held::Wait { screen, uv, left };
+                if !now.click || left <= 0.0 {
+                    self.click(i, screen, uv, Button::Left, pc);
+                    if !now.click {
+                        self.let_go(i, pc);
+                    }
+                }
+            }
+            Held::Pinch { screen, uv } => {
+                // Steadied a little, as small shakes are large on a far screen.
+                let uv = uv.lerp(hit.uv, 1.0 - (-self.dt / 0.05).exp());
+                self.hands[i].held = if now.click { Held::Pinch { screen, uv } } else { Held::Nothing };
             }
             Held::Key { thing: on, action: a } => {
                 let resizes = matches!(a, Action::Smaller | Action::Bigger);
@@ -841,16 +887,89 @@ impl Stage {
                     (now.middle && !last.middle, Button::Middle),
                 ];
                 if let Some((_, button)) = pressed.into_iter().find(|(p, _)| *p) {
-                    // Land exactly where the pointer is before pressing.
-                    pc.point(screen, hit.uv);
-                    pc.button(screen, button, true);
-                    self.hands[i].steady.press(hit.uv);
-                    self.hands[i].held = Held::Mouse { screen, button };
-                    pc.buzz(i, 0.3);
+                    let other = &mut self.hands[1 - i];
+                    let both = button == Button::Left && matches!(other.over, Some((Thing::Screen(o), _)) if o == screen);
+                    match other.held {
+                        Held::Wait { screen: o, uv, .. } if both && o == screen => {
+                            other.held = Held::Pinch { screen, uv };
+                            self.hands[i].held = Held::Pinch { screen, uv: hit.uv };
+                            (0..2).for_each(|h| pc.buzz(h, 0.4));
+                        }
+                        Held::Nothing if both => self.hands[i].held = Held::Wait { screen, uv: hit.uv, left: PINCH_WAIT },
+                        _ => self.click(i, screen, hit.uv, button, pc),
+                    }
                 }
             }
             _ => {}
         }
+    }
+
+    fn click(&mut self, i: usize, screen: u64, uv: Vec2, button: Button, pc: &mut dyn Desktop) {
+        // Land exactly where the pointer is before pressing.
+        pc.point(screen, uv);
+        pc.button(screen, button, true);
+        self.hands[i].steady.press(uv);
+        self.hands[i].held = Held::Mouse { screen, button };
+        pc.buzz(i, 0.3);
+    }
+
+    /// The thing both hands hold.
+    fn held_by_both(&self) -> Option<Thing> {
+        match (self.hands[0].held, self.hands[1].held) {
+            (Held::Carry { thing, .. }, Held::Carry { thing: other, .. }) if thing == other => Some(thing),
+            _ => None,
+        }
+    }
+
+    /// What two hands do together: pinch what is on a screen, or stretch the
+    /// screen itself.
+    fn use_both(&mut self, pc: &mut dyn Desktop) {
+        match (self.hands[0].held, self.hands[1].held) {
+            (Held::Pinch { screen, uv: a }, Held::Pinch { uv: b, .. }) => {
+                self.pinching = Some(screen);
+                pc.pinch(screen, Some([a, b]));
+            }
+            _ => {
+                if let Some(screen) = self.pinching.take() {
+                    pc.pinch(screen, None);
+                }
+                for h in self.hands.iter_mut().filter(|h| matches!(h.held, Held::Pinch { .. })) {
+                    h.held = Held::Nothing;
+                }
+            }
+        }
+
+        let (Some(thing), [Some(a), Some(b)]) = (self.held_by_both(), [0, 1].map(|i| self.hands[i].last.aim)) else {
+            self.stretch = None;
+            return;
+        };
+        let (gap, middle) = (a.pos.distance(b.pos).max(CLOSE), (a.pos + b.pos) / 2.0);
+        let mut s = match self.stretch.take().filter(|s| s.thing == thing) {
+            Some(s) => s,
+            None => {
+                let Some((pose, ..)) = self.shape(thing) else { return };
+                Stretch { thing, gap, middle, pose, grown: 1.0, goal: pose }
+            }
+        };
+        let grown = s.grown + (gap / s.gap - s.grown) * (1.0 - (-self.dt / (self.config.glide * 0.5).max(1e-3)).exp());
+        s.goal.pos = s.pose.pos + middle - s.middle;
+        match thing {
+            Thing::Screen(id) => {
+                if let Some(screen) = self.screen_mut(id) {
+                    screen.c.width = (screen.c.width * grown / s.grown).clamp(MIN_WIDTH, MAX_WIDTH);
+                    screen.at.carry_to(s.goal);
+                }
+            }
+            Thing::Widget(w) => {
+                self.widgets[w].resize(grown / s.grown);
+                if let Some(p) = self.widgets[w].placement() {
+                    p.carry_to(s.goal);
+                }
+            }
+            _ => {}
+        }
+        s.grown = grown;
+        self.stretch = Some(s);
     }
 
     /// Takes hold of a thing, or of the screen its controls belong to.
@@ -866,7 +985,8 @@ impl Stage {
         };
         let taken = matches!(self.hands[1 - i].held, Held::Carry { thing: t, .. } if t == thing);
         match self.shape(thing) {
-            Some((pose, ..)) if !stuck && !taken => {
+            // A second hand stretches it. The list of windows has one size.
+            Some((pose, ..)) if !stuck && !(taken && thing == Thing::Picker) => {
                 self.hands[i].held = Held::Carry { thing, offset: aim.inverse().then(pose), trigger };
                 pc.buzz(i, 0.4);
             }
@@ -876,6 +996,9 @@ impl Stage {
 
     /// Moves a thing with the hand. The stick pushes, pulls and resizes.
     fn carry(&mut self, i: usize, aim: Pose, thing: Thing, mut offset: Pose, trigger: bool, stick: Vec2) {
+        if self.held_by_both().is_some() {
+            return;
+        }
         let distance = offset.pos.length().max(0.01);
         let mut factor = 1.0;
         if stick.y.abs() > 0.2 && stick.y.abs() >= stick.x.abs() {
@@ -918,6 +1041,17 @@ impl Stage {
             Held::Mouse { screen, button } => pc.button(screen, button, false),
             Held::Widget(w) => self.tell(w, i, Pointer::Leave, pc),
             Held::Carry { thing, .. } => {
+                // The other hand may still have it, and takes over from here.
+                let goal = self.stretch.take().map(|s| s.goal);
+                let other = &mut self.hands[1 - i];
+                if let Held::Carry { thing: t, offset, .. } = &mut other.held {
+                    if *t == thing {
+                        if let (Some(aim), Some(goal)) = (other.last.aim, goal) {
+                            *offset = aim.inverse().then(goal);
+                        }
+                        return;
+                    }
+                }
                 let devices = &self.devices;
                 match thing {
                     Thing::Screen(id) => {

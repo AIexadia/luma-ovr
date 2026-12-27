@@ -19,6 +19,13 @@ inside any SteamVR game. Free, open source, nothing to install.
 
 While grabbing, push the stick up or down to move the screen away or closer,
 and left or right to resize it. The orange bar under the screen also grabs it.
+Grab it with both hands and move them apart or together to stretch or shrink it;
+this works for the keyboard and the wrist menu too.
+
+To zoom what is on a screen, point at it with both hands, hold both triggers and
+move them apart or together, like two fingers on a phone. That works in programs
+that understand touch, such as browsers, photos and maps.
+
 If you lose the screen, open the SteamVR dashboard, choose the VR Overlay tab
 and press **Bring all here**.
 
