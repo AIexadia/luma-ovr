@@ -296,7 +296,6 @@ mod tests {
 
     /// Fetches and runs the real thing, in a folder with awkward letters.
     #[test]
-    #[ignore = "downloads 140 MB"]
     fn the_real_model_arrives_and_understands() {
         crate::window::stay_ready();
         let app = std::env::temp_dir().join("Ünï côde 語");
