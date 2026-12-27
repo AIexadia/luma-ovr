@@ -1008,8 +1008,15 @@ impl Stage {
         let find = seen(&self.devices);
         let settings = self.focus.filter(|_| self.settings.open);
         for s in &mut self.screens {
-            s.at.update(dt, lag, &find);
             let id = s.id;
+            let holder = s.at.anchor.device().and_then(|d| ["left", "right"].iter().position(|h| *h == d));
+            // Pointing at a screen that follows that same hand must not turn it away.
+            s.at.aimed_at = holder.and_then(|h| self.hands[h].over).is_some_and(|(t, _)| match t {
+                Thing::Screen(o) => o == id,
+                Thing::Toolbar | Thing::Settings => self.focus == Some(id),
+                _ => false,
+            });
+            s.at.update(dt, lag, &find);
             let used = settings == Some(id)
                 || self.hands.iter().any(|h| match h.held {
                     Held::Carry { thing, .. } => thing == Thing::Screen(id),
