@@ -37,6 +37,8 @@ it. The settings hold size, curve, opacity, frame rate and:
   only read twice a second, and is back at full speed before you see it again.
 - **Auto-hide**: off unless you turn it on. The screen fades away a second after
   you look elsewhere and returns when you look back at its place.
+- **Hide toolbar**: off unless you turn it on. Keeps the toolbar under this
+  screen out of sight. Point just below the screen for a moment to see it.
 
 **Add screen** in the dashboard tab or on the wrist menu lists your monitors and
 open windows. If a window closes, its screen waits and returns with it. Menus
@@ -115,8 +117,9 @@ when it closes, if it was off before.
 
 Grab it with the grip or by the orange bar. **Free** leaves it where you put it,
 **Locked to hand** fixes it to a controller or tracker, and **Follows hand** lets
-it drift after the hand but hold still for small movements. The button next to
-the hint picks the hand or tracker, and - and + set how far it may lag behind.
+it stay put while you type or gesture, then move and turn to the hand once the hand
+stays somewhere else. The button next to the hint picks the hand or tracker, and
+- and + set how far the hand may go before the keyboard comes along.
 Opening it again always brings it back in front of you.
 
 Shift, Ctrl, Alt, Win and Fn apply to the next key; tap twice to keep them on

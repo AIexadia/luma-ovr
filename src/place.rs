@@ -1,7 +1,7 @@
 //! Where a panel is and what it holds on to: the room, or a hand or tracker.
 
 use crate::space::Pose;
-use glam::Quat;
+use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// `device` is "left", "right" or a tracker's serial number. `offset` is the
@@ -25,7 +25,7 @@ impl Anchor {
     }
 }
 
-/// How far a following panel may be left behind before it is pulled along.
+/// How far a device may move or turn before a following panel comes along.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Leash {
     pub metres: f32,
@@ -38,6 +38,89 @@ impl Default for Leash {
     }
 }
 
+/// While its hand points at a panel, only a turn this big counts.
+const AIMING_DEGREES: f32 = 60.0;
+/// The hand has stopped once it stays within this much for so many seconds.
+const STILL: Leash = Leash { metres: 0.025, degrees: 6.0 };
+const STILL_FOR: f32 = 0.35;
+/// Someone who stays further off than this for so long is on the move, and
+/// the panel goes with them before they stop.
+const AWAY: Leash = Leash { metres: 0.6, degrees: 90.0 };
+const AWAY_FOR: f32 = 0.3;
+
+/// How a following panel is getting along. It stays put while the hand
+/// gestures, reaches for something or types. Only when the hand has settled
+/// somewhere past the leash, or has gone right away, does the panel glide to
+/// its place beside it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Chase {
+    /// The device when the panel last had its place beside it.
+    from: Option<Pose>,
+    /// Keeping up with a device on the move.
+    going: bool,
+    /// Where the device last seemed to stop, and for how long it has.
+    near: Option<Pose>,
+    still: f32,
+    away: f32,
+    /// How fast the panel moves and turns, a second.
+    speed: Vec3,
+    spin: Vec3,
+    /// How long it has been moving, so that it can set off gently.
+    moving: f32,
+}
+
+fn apart(a: Pose, b: Pose, by: Leash) -> bool {
+    a.pos.distance(b.pos) > by.metres || a.rot.angle_between(b.rot).to_degrees() > by.degrees
+}
+
+impl Chase {
+    /// Whether the panel should head for the device's side now.
+    fn follow(&mut self, device: Pose, leash: Leash, dt: f32) -> bool {
+        let Some(from) = self.from else {
+            self.from = Some(device);
+            return true;
+        };
+        if !self.going && !apart(device, from, leash) {
+            (self.near, self.still, self.away) = (None, 0.0, 0.0);
+            return false;
+        }
+        if self.near.is_none_or(|n| apart(device, n, STILL)) {
+            (self.near, self.still) = (Some(device), 0.0);
+        }
+        self.still += dt;
+        if self.still > STILL_FOR {
+            // One last goal, so that trembling does not keep it moving.
+            let (speed, spin, moving) = (self.speed, self.spin, self.moving);
+            *self = Chase { from: Some(device), speed, spin, moving, ..Chase::default() };
+            return true;
+        }
+        self.away = if apart(device, from, AWAY) { self.away + dt } else { 0.0 };
+        self.going |= self.away > AWAY_FOR;
+        self.going
+    }
+
+    /// One step towards `goal` that speeds up and slows down gently and never
+    /// overshoots, whatever the frame rate.
+    fn step(&mut self, at: Pose, goal: Pose, dt: f32, lag: f32) -> Pose {
+        self.moving += dt;
+        let pace = 2.0 / (lag * 1.8).max(0.06) * (self.moving / lag.max(dt)).min(1.0);
+        let ease = |off: Vec3, speed: &mut Vec3| {
+            let push = (*speed + off * pace) * dt;
+            let fade = (-pace * dt).exp();
+            *speed = (*speed - push * pace) * fade;
+            (off + push) * fade
+        };
+        let mut turn = at.rot * goal.rot.inverse();
+        if turn.w < 0.0 {
+            // The short way round.
+            turn = -turn;
+        }
+        let pos = goal.pos + ease(at.pos - goal.pos, &mut self.speed);
+        let off = ease(turn.to_scaled_axis(), &mut self.spin);
+        Pose { pos, rot: (Quat::from_scaled_axis(off) * goal.rot).normalize() }
+    }
+}
+
 /// `pose` is where the panel is drawn now. Save `anchor` and `rest` to put it
 /// back later.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,11 +130,15 @@ pub struct Placement {
     carried: bool,
     pub anchor: Anchor,
     pub leash: Leash,
+    /// The device it follows is a hand that points at it. It then comes
+    /// along only for a big turn, or it would run away from the pointer.
+    pub aimed_at: bool,
+    chase: Chase,
 }
 
 impl Placement {
     pub fn new(pose: Option<Pose>, anchor: Anchor) -> Placement {
-        Placement { pose, target: None, carried: false, anchor, leash: Leash::default() }
+        Placement { pose, target: None, carried: false, anchor, leash: Leash::default(), aimed_at: false, chase: Chase::default() }
     }
 
     /// None until the panel has been put somewhere, or its device is seen.
@@ -101,6 +188,7 @@ impl Placement {
 
     /// Makes where it is now the place it keeps, after a `put` or `nudge`.
     pub fn settle(&mut self, find: impl Fn(&str) -> Option<Pose>) {
+        self.chase = Chase::default();
         let Some(rest) = self.rest() else { return };
         if let Anchor::Locked { device, offset } | Anchor::Follow { device, offset } = &mut self.anchor {
             if let Some(d) = find(device) {
@@ -126,24 +214,21 @@ impl Placement {
                     }
                 }
                 Anchor::Follow { device, offset } => {
-                    if let Some(goal) = find(device).map(|d| d.then(*offset)) {
-                        match self.rest() {
-                            Some(at) => {
-                                let next = pull(at, goal, self.leash);
-                                if !next.near(at) {
-                                    self.target = Some(next);
-                                }
-                            }
-                            None => self.put(goal),
+                    if let Some(d) = find(device) {
+                        let degrees = if self.aimed_at { self.leash.degrees.max(AIMING_DEGREES) } else { self.leash.degrees };
+                        if self.chase.follow(d, Leash { degrees, ..self.leash }, dt) {
+                            self.target = Some(d.then(*offset));
                         }
                     }
                 }
             }
         }
+        let follows = !self.carried && matches!(self.anchor, Anchor::Follow { .. });
         if let (Some(p), Some(t)) = (self.pose, self.target) {
-            let next = p.glide(t, dt, lag);
-            if next.near(t) && !self.carried {
+            let next = if follows { self.chase.step(p, t, dt, lag) } else { p.glide(t, dt, lag) };
+            if next.near(t) && !self.carried && !self.chase.going {
                 self.put(t);
+                (self.chase.speed, self.chase.spin, self.chase.moving) = Default::default();
             } else {
                 self.pose = Some(next);
             }
@@ -154,20 +239,9 @@ impl Placement {
     }
 }
 
-/// The nearest pose to `at` that is within the leash of `goal`.
-fn pull(at: Pose, goal: Pose, leash: Leash) -> Pose {
-    let away = at.pos - goal.pos;
-    let pos = goal.pos + away.clamp_length_max(leash.metres);
-    let angle = goal.rot.angle_between(at.rot);
-    let max = leash.degrees.to_radians();
-    let rot: Quat = if angle > max { goal.rot.slerp(at.rot, max / angle).normalize() } else { at.rot };
-    Pose { pos, rot }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glam::Vec3;
 
     const DT: f32 = 1.0 / 90.0;
 
@@ -193,18 +267,78 @@ mod tests {
         assert!(p.pose().unwrap().near(at(2.6)));
     }
 
+    fn following(device: Pose) -> Placement {
+        let mut p = Placement::new(Some(at(0.3)), Anchor::Room);
+        p.attach(Anchor::Follow { device: "left".into(), offset: Pose::IDENTITY }, |_| Some(device));
+        settle(&mut p, device);
+        p
+    }
+
     #[test]
-    fn follow_ignores_small_moves_and_comes_along_for_big_ones() {
-        let mut p = Placement::new(Some(at(0.0)), Anchor::Room);
-        p.attach(Anchor::Follow { device: "left".into(), offset: Pose::IDENTITY }, |_| Some(at(0.0)));
+    fn follow_ignores_small_moves_and_ends_up_in_its_place_after_big_ones() {
+        let mut p = following(at(0.0));
+        assert!(p.pose().unwrap().near(at(0.3)), "attaching must not move it");
         settle(&mut p, at(0.1));
-        assert!(p.pose().unwrap().near(at(0.0)));
-        settle(&mut p, at(1.0));
-        assert!((p.pose().unwrap().pos.x - 0.88).abs() < 1e-3);
-        let turned = Pose { rot: Quat::from_rotation_y(1.0), ..at(1.0) };
-        settle(&mut p, turned);
-        let off = p.pose().unwrap().rot.angle_between(turned.rot).to_degrees();
-        assert!((off - 18.0).abs() < 0.5, "{off}");
+        assert!(p.pose().unwrap().near(at(0.3)));
+        let moved = Pose { pos: Vec3::new(1.0, 0.2, 0.0), rot: Quat::from_rotation_y(1.0) };
+        settle(&mut p, moved);
+        assert!(p.pose().unwrap().near(moved.then(at(0.3))), "turned along, and just as far away as before");
+    }
+
+    #[test]
+    fn follow_turns_with_the_hand_unless_the_hand_is_aiming() {
+        let turned = |a: f32| Pose { rot: Quat::from_rotation_x(a), ..at(0.0) };
+        let mut p = following(turned(0.0));
+        settle(&mut p, turned(0.5));
+        assert!(p.pose().unwrap().near(turned(0.5).then(at(0.3))));
+        p.aimed_at = true;
+        settle(&mut p, turned(1.3));
+        assert!(p.pose().unwrap().near(turned(0.5).then(at(0.3))));
+        settle(&mut p, turned(1.8));
+        assert!(p.pose().unwrap().near(turned(1.8).then(at(0.3))));
+    }
+
+    #[test]
+    fn following_is_smooth() {
+        // Without any lag it is meant to jump, so then only where it ends up counts.
+        for lag in [0.0, 0.16, 0.5] {
+            let mut p = following(at(0.0));
+            let hand = |t: f32| Pose { pos: Vec3::X * (t.min(1.0) * 0.8), rot: Quat::from_rotation_y(t.min(1.0)) };
+            let (mut last, mut speed) = (p.pose().unwrap(), 0.0f32);
+            for i in 0..600 {
+                p.update(DT, lag, |_| Some(hand(i as f32 * DT)));
+                let now = p.pose().unwrap();
+                let next = now.pos.distance(last.pos) / DT;
+                assert!(lag == 0.0 || (next - speed).abs() < 0.3, "lag {lag}, frame {i}: {speed} to {next} m/s");
+                (last, speed) = (now, next);
+            }
+            assert!(last.near(hand(1.0).then(at(0.3))), "arrives");
+            // A trembling hand does not make it tremble.
+            for i in 0..200 {
+                let shake = Pose { pos: hand(1.0).pos + Vec3::Y * 0.01 * (i as f32).sin(), ..hand(1.0) };
+                assert!(!p.update(DT, lag, |_| Some(shake)));
+            }
+        }
+    }
+
+    #[test]
+    fn gestures_that_come_back_do_not_move_it() {
+        let mut p = following(at(0.0));
+        // Ten seconds of waving about, up to half a metre and 70 degrees off.
+        for i in 0..900 {
+            let t = i as f32 * DT;
+            let hand = Pose { pos: Vec3::new(0.35 * (2.0 * t).sin(), 0.35 * (3.1 * t).sin(), 0.0), rot: Quat::from_rotation_y(1.2 * (2.6 * t).sin()) };
+            assert!(!p.update(DT, 0.16, |_| Some(hand)), "moved after {t} s");
+        }
+    }
+
+    #[test]
+    fn keeps_up_with_someone_walking() {
+        let mut p = following(at(0.0));
+        for i in 0..360 {
+            p.update(DT, 0.16, |_| Some(at(i as f32 * DT)));
+        }
+        assert!((p.pose().unwrap().pos.x - 4.3).abs() < 0.5, "{:?}", p.pose());
     }
 
     #[test]

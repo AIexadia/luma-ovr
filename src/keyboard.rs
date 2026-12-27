@@ -19,6 +19,8 @@ const SLACK: (f32, f32) = (0.05, 0.5);
 const ARMS_REACH: f32 = 0.6;
 /// A keyboard nobody holds on to is fetched when it is this far away.
 const LOST: f32 = 2.5;
+/// Seconds after a key press in which someone is taken to be typing.
+const TYPING: f32 = 1.5;
 /// How much of the line is remembered when it is not for VRChat.
 const ECHO: usize = 200;
 
@@ -33,6 +35,8 @@ struct Saved {
     device: String,
     device_label: String,
     leash: Leash,
+    /// False in settings from before following included turning.
+    turns: bool,
     /// Where VRChat listens.
     osc: String,
 }
@@ -46,7 +50,8 @@ impl Default for Saved {
             anchor: Anchor::Room,
             device: "left".into(),
             device_label: "Left hand".into(),
-            leash: Leash { metres: 0.15, degrees: 30.0 },
+            leash: Leash { metres: 0.15, degrees: 25.0 },
+            turns: false,
             osc: VRCHAT.into(),
         }
     }
@@ -59,6 +64,9 @@ impl Saved {
         self.width = within(self.width, (MIN_WIDTH, MAX_WIDTH), or.width);
         self.leash.metres = within(self.leash.metres, SLACK, or.leash.metres);
         self.leash.degrees = within(self.leash.degrees, (5.0, 90.0), or.leash.degrees);
+        if !self.turns {
+            self.leash.degrees = or.leash.degrees;
+        }
         self.place = self.place.filter(|p| p.is_sane());
         if let Anchor::Locked { offset, .. } | Anchor::Follow { offset, .. } = &self.anchor {
             if !offset.is_sane() || offset.pos.length() > 3.0 {
@@ -89,6 +97,10 @@ pub struct Keyboard {
     keys: Vec<KeyDef>,
     typing: Typing,
     line: Line,
+    /// Hands that point at the keyboard.
+    over: [bool; 2],
+    /// Seconds since the last key press.
+    typed: f32,
     hover: [Option<Spot>; 2],
     pressed: [Option<Spot>; 2],
     chat: bool,
@@ -119,28 +131,25 @@ fn next_to(device: Pose, head: Pose) -> Pose {
     Pose { pos: device.pos + level * Vec3::new(0.0, 0.14, -0.14), rot: tilted(level) }
 }
 
-/// While following, only where the device is counts, not how it is turned: a
-/// hand turns all the time while it points at keys. The body's heading, taken
-/// from the head, brings the keyboard around.
-fn steady(device: Pose, head: Pose) -> Pose {
-    Pose { pos: device.pos, rot: Pose::in_front_of(head, 1.0).rot }
-}
-
 impl Keyboard {
     /// `saved` is what `save` returned last time. Anything missing or damaged
     /// becomes the default.
     pub fn new(saved: &serde_json::Value) -> Keyboard {
-        let saved = serde_json::from_value::<Saved>(saved.clone()).unwrap_or_default().mend();
+        let mut saved = serde_json::from_value::<Saved>(saved.clone()).unwrap_or_default().mend();
+        // An old offset did not count the hand's turn: take hold afresh.
+        let stale = !std::mem::replace(&mut saved.turns, true) && matches!(saved.anchor, Anchor::Follow { .. });
         let mut placement = Placement::new(saved.place, saved.anchor.clone());
         placement.leash = saved.leash;
         let mut k = Keyboard {
             known: saved.anchor.clone(),
-            grip: None,
+            grip: stale.then_some(Grip::Fetch),
             unchecked: true,
             placement,
             keys: keys::layout(),
             typing: Typing::default(),
             line: Line::default(),
+            over: [false; 2],
+            typed: TYPING,
             hover: [None; 2],
             pressed: [None; 2],
             chat: false,
@@ -212,10 +221,8 @@ impl Keyboard {
         self.set_mode(mode, world);
     }
 
-    /// The device's pose in the form this mode holds on to.
     fn held_pose(&self, world: &World) -> Option<Pose> {
-        let p = world.find()(self.placement.anchor.device()?)?;
-        Some(if self.mode() == Mode::Follow { steady(p, world.head) } else { p })
+        world.find()(self.placement.anchor.device()?)
     }
 
     /// Takes hold of the device if that is still to be done.
@@ -254,6 +261,13 @@ impl Keyboard {
             // Keys do not slide away while they are pressed.
             device = None;
         }
+        self.typed += world.dt;
+        let holder = match self.placement.anchor.device() {
+            Some("left") => Some(0),
+            Some("right") => Some(1),
+            _ => None,
+        };
+        self.placement.aimed_at = holder.is_some_and(|h: usize| self.over[h]) || self.typed < TYPING;
         self.placement.update(world.dt, world.glide, |_| device);
 
         // Attached, only the offset matters. In the room, save once it rests.
@@ -270,6 +284,7 @@ impl Keyboard {
         world.out.push(Command::Buzz { hand, strength: 0.4 });
         match spot {
             Spot::Key(i) => {
+                self.typed = 0.0;
                 if let Some(s) = self.typing.press(hand, &self.keys[i]) {
                     if !self.stroke(s, world.out) {
                         world.out.push(Command::Buzz { hand, strength: 0.9 });
@@ -423,7 +438,7 @@ impl Keyboard {
             match self.mode() {
                 Mode::Free => "Stays where you put it. Grab the bar at the bottom to move it.",
                 Mode::Locked => "Fixed to your controller or tracker, exactly as you placed it.",
-                Mode::Follow => "Drifts after your hand, but holds still while both hands type.",
+                Mode::Follow => "Stays put while you type or gesture, and comes along when your hand moves away.",
             }
             .into()
         };
@@ -488,6 +503,7 @@ impl Widget for Keyboard {
         self.typing.clear();
         self.line.clear();
         self.chatbox.stop();
+        self.over = [false; 2];
         self.hover = [None; 2];
         self.pressed = [None; 2];
     }
@@ -507,6 +523,7 @@ impl Widget for Keyboard {
     }
 
     fn pointer(&mut self, hand: usize, event: Pointer, world: &mut World) {
+        self.over[hand] = event != Pointer::Leave;
         match event {
             Pointer::Hover(x, y) => {
                 self.typing.release(hand);
@@ -690,32 +707,59 @@ mod tests {
     }
 
     #[test]
-    fn following_ignores_a_typing_hand_but_comes_along_on_a_walk() {
+    fn following_holds_still_for_a_typing_hand_but_turns_and_comes_along() {
         let mut r = Rig::new(serde_json::Value::Null);
         r.k.open(r.head);
         r.run(1);
         r.tap(Spot::Mode(Mode::Follow));
         r.run(100);
-        let before = r.place();
-        // Pointing around turns the hand a lot and moves it a little.
+        let before = r.k.pose().unwrap();
+        // Pointing at keys turns the hand a lot and moves it a little.
         for i in 0..200 {
             let t = i as f32 * 0.1;
             r.devices[0].pose = Some(Pose {
                 pos: Vec3::new(-0.2 + 0.08 * t.sin(), 1.1 + 0.08 * t.cos(), -0.3),
-                rot: Quat::from_euler(glam::EulerRot::YXZ, 0.7 * t.sin(), 0.6 * t.cos(), 0.3),
+                rot: Quat::from_euler(glam::EulerRot::YXZ, 0.5 * t.sin(), 0.4 * t.cos(), 0.1),
             });
+            r.with(|k, w| k.pointer(0, Pointer::Hover(700.0, 300.0), w));
             r.run(1);
         }
-        assert!(r.place().distance(before) < 1e-3);
-        // Carried elsewhere with the hand turned, it still rests where it was let go.
+        assert!(r.k.pose().unwrap().near(before));
+        // Pointing elsewhere, the same hand turns the keyboard with it.
+        r.devices[0].pose = Some(at(-0.2, 1.1, -0.3));
+        r.with(|k, w| k.pointer(0, Pointer::Leave, w));
+        r.run(200);
+        let hand = Pose { rot: Quat::from_rotation_y(0.6), ..at(-0.2, 1.1, -0.3) };
+        let expected = hand.then(at(-0.2, 1.1, -0.3).inverse().then(before));
+        r.devices[0].pose = Some(hand);
+        r.run(300);
+        assert!(r.k.pose().unwrap().near(expected));
+        // Carried elsewhere, it stays there, and keeps that place on a walk.
         r.carry(at(0.1, 1.2, -0.5));
         assert!(r.place().distance(Vec3::new(0.1, 1.2, -0.5)) < 1e-3);
         let step = Vec3::new(2.0, 0.0, 1.0);
         r.head.pos += step;
-        r.devices[0].pose = r.devices[0].pose.map(|p| Pose { pos: p.pos + step, ..p });
+        r.devices[0].pose = Some(Pose { pos: hand.pos + step, ..hand });
         r.run(300);
-        let left_behind = r.place().distance(Vec3::new(0.1, 1.2, -0.5) + step);
-        assert!(left_behind <= r.k.saved.leash.metres + 1e-3, "{left_behind}");
+        assert!(r.place().distance(Vec3::new(0.1, 1.2, -0.5) + step) < 1e-3);
+    }
+
+    #[test]
+    fn settings_from_before_it_could_turn_start_afresh() {
+        let mut r = Rig::new(serde_json::Value::Null);
+        r.k.open(r.head);
+        r.run(1);
+        r.tap(Spot::Mode(Mode::Follow));
+        r.run(100);
+        let mut old = r.k.save();
+        assert_eq!(old["turns"], true);
+        old.as_object_mut().unwrap().remove("turns");
+        old["leash"]["degrees"] = 30.0.into();
+        let mut again = Rig::new(old);
+        again.devices[0].pose = Some(Pose { rot: Quat::from_rotation_x(-1.2), ..at(-0.2, 1.1, -0.3) });
+        again.run(300);
+        assert_eq!(again.k.saved.leash.degrees, 25.0);
+        assert!(again.place().distance(r.place()) < 1e-3, "it stays in reach where it was");
     }
 
     #[test]

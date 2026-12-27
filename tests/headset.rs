@@ -376,6 +376,35 @@ fn the_toolbar_leaves_when_not_needed_and_comes_back() {
 }
 
 #[test]
+fn a_hidden_toolbar_only_comes_out_when_pointed_at() {
+    let mut s = Sim::new();
+    s.toolbar(Action::ToggleSettings);
+    s.run(30);
+    let bar = s.pose(Layer::Toolbar);
+    s.settings(Action::ToggleHideBar);
+    assert!(s.stage.config().screens[0].hide_bar);
+    assert!(s.layer(Layer::Toolbar).is_some(), "it stays while its settings are open");
+    s.settings(Action::ToggleSettings);
+    s.aim_at(1, SCREEN, Vec2::new(0.4, 0.4), 0.5625);
+    s.run(200);
+    assert!(s.layer(Layer::Toolbar).is_none(), "using the screen does not bring it out");
+    assert!(s.pc.at.is_some());
+    // Passing by does not either.
+    s.aim(1, bar.pos);
+    s.run(10);
+    assert!(s.layer(Layer::Toolbar).is_none());
+    assert!(!s.stage.wants_buttons()[1], "nothing there takes the trigger yet");
+    s.run(60);
+    assert!(s.layer(Layer::Toolbar).is_some_and(|l| l.alpha == 1.0));
+    s.run(200);
+    s.toolbar(Action::ToggleLock);
+    assert!(s.stage.config().screens[0].locked);
+    s.put_down();
+    s.run(200);
+    assert!(s.layer(Layer::Toolbar).is_none());
+}
+
+#[test]
 fn growing_keeps_the_bottom_edge_and_the_controls_in_place() {
     let mut s = Sim::new();
     s.toolbar(Action::ToggleLock);
@@ -453,7 +482,7 @@ fn the_nearest_screen_takes_the_pointer_and_is_drawn_on_top() {
 }
 
 #[test]
-fn an_attached_screen_goes_with_the_hand_and_one_that_follows_lags() {
+fn an_attached_screen_goes_with_the_hand_and_one_that_follows_catches_up() {
     let mut s = Sim::new();
     let start = s.pose(SCREEN).pos;
     s.toolbar(Action::ToggleSettings);
@@ -473,7 +502,7 @@ fn an_attached_screen_goes_with_the_hand_and_one_that_follows_lags() {
     assert!(s.pose(SCREEN).pos.distance(here) < 1e-3, "small moves are ignored");
     s.devices[1] = device("right", Vec3::new(0.7, 1.2, -0.3));
     s.run(200);
-    assert!((s.pose(SCREEN).pos.x - here.x - 0.38).abs() < 0.01);
+    assert!((s.pose(SCREEN).pos.x - here.x - 0.5).abs() < 0.01, "all the way to its place");
     s.devices.clear();
     s.run(10);
     assert!(s.layer(SCREEN).is_some(), "a sleeping controller must not lose the screen");
@@ -654,6 +683,60 @@ fn the_real_keyboard_opens_from_the_wrist_and_types() {
     s.run(30);
     assert!(s.layer(KEYS).is_none());
     assert!(s.stage.config().widgets.contains_key("keyboard"));
+}
+
+/// The sides of a bent screen come forward, but never past its menu.
+#[test]
+fn a_bent_screen_never_covers_its_settings() {
+    for width in [0.4, 1.0, 1.85, 6.0] {
+        for distance in [0.8, 2.0] {
+            let mut c = Config::default();
+            c.screens[0].width = width;
+            c.screens[0].curve = 0.3;
+            c.screens[0].place = Some(Pose { pos: Vec3::new(0.0, 1.6, -distance), rot: Quat::IDENTITY });
+            // Another one, closer by and just as bent.
+            c.screens.push(ScreenConfig { place: Some(Pose { pos: Vec3::new(0.0, 1.6, -0.7), rot: Quat::IDENTITY }), ..c.screens[0].clone() });
+            c.screens[1].source = window("Notes");
+            let mut s = Sim::with(c);
+            s.pc.closed.push(2);
+            s.toolbar(Action::ToggleSettings);
+            s.run(60);
+            s.pc.closed.clear();
+            s.run(30);
+            let what = format!("{width} m wide, {distance} m away");
+            let menu = s.layer(Layer::Settings).unwrap_or_else(|| panic!("no menu: {what}"));
+            let sort = |l| s.layer(l).unwrap().sort;
+            assert!(menu.sort > sort(SCREEN) && menu.sort > sort(Layer::Screen(2)), "{what}");
+            let h = Settings::SIZE.1 as f32 / Settings::SIZE.0 as f32;
+            let screen = s.layer(SCREEN).unwrap();
+            for (x, y) in [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5), (0.0, 0.0)] {
+                let at = menu.pose.offset(Vec3::new(x, y * h, 0.0) * menu.width).pos;
+                let ray = Ray { origin: at + Vec3::Z, dir: Vec3::NEG_Z };
+                if let Some(hit) = hit_curved(ray, screen.pose, Vec2::new(width, width * 0.5625), 0.3) {
+                    assert!(hit.distance > 1.03, "the screen is before the menu: {what}, {}", hit.distance);
+                }
+            }
+            s.settings(Action::ToggleLock);
+            assert!(s.stage.config().screens[0].locked, "the menu cannot be pressed: {what}");
+        }
+    }
+}
+
+/// Whatever is opened must be usable, also when a screen is in the way.
+#[test]
+fn a_keyboard_behind_a_bent_screen_can_still_be_used() {
+    let mut c = Config::default();
+    c.screens[0].width = 1.0;
+    c.screens[0].curve = 0.3;
+    c.screens[0].place = Some(Pose { pos: Vec3::new(0.0, 1.35, -0.35), rot: Quat::IDENTITY });
+    let mut s = Sim::complete(c);
+    s.dashboard(Action::ToggleKeyboard);
+    s.run(30);
+    assert!(s.layer(KEYS).unwrap().sort > s.layer(SCREEN).unwrap().sort);
+    s.pc.did.clear();
+    s.aim_at(1, KEYS, Vec2::new(0.35, 0.5), s.aspect(KEYS));
+    s.click(1);
+    assert!(s.pc.did.iter().any(|d| d.starts_with("type")), "{:?}", s.pc.did);
 }
 
 /// Straight after opening, nothing may be in the way of anything else.

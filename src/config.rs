@@ -68,6 +68,8 @@ pub struct ScreenConfig {
     pub save_power: bool,
     /// Fade away while the head is turned elsewhere.
     pub auto_hide: bool,
+    /// Keep the toolbar away until a hand points just below the screen.
+    pub hide_bar: bool,
     /// Where the screen was left, in room coordinates.
     pub place: Option<Pose>,
     pub anchor: Anchor,
@@ -85,6 +87,7 @@ impl Default for ScreenConfig {
             snap: false,
             save_power: true,
             auto_hide: false,
+            hide_bar: false,
             place: None,
             anchor: Anchor::Room,
         }
