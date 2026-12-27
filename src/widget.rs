@@ -91,6 +91,9 @@ pub enum Command {
     Char { c: char, mods: Mods },
     /// Presses a key that is not a character.
     Key { key: Key, mods: Mods },
+    /// Taps a key, by Windows' number for it, long enough for programs that
+    /// listen in the background to notice.
+    Shortcut { key: u16, mods: Mods },
     /// The widget's settings changed; the app saves soon.
     Save,
 }

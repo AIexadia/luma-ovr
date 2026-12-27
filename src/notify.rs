@@ -1,10 +1,11 @@
-//! Reads Discord's notifications from Windows' own notification list. Discord
+//! Reads notifications from Windows' own list: Discord's, and those of other
+//! apps the person chose. The words of the rest are never looked at. Discord
 //! itself is never touched, and no Discord account or token is involved.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
-use vr_overlay::messages::{sender, Access, Inbox, Message, SharedInbox};
+use vr_overlay::messages::{is_discord, sender, Access, Inbox, Message, SharedInbox};
 use vr_overlay::wrist::Clock;
 use windows::core::{Result, PCWSTR};
 use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_ITIME};
@@ -20,9 +21,9 @@ const EVERY: Duration = Duration::from_millis(500);
 pub fn watch() -> SharedInbox {
     let inbox = SharedInbox::default();
     let theirs = std::sync::Arc::downgrade(&inbox);
-    let spawned = std::thread::Builder::new().name("discord".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("notifications".into()).spawn(move || {
         let mut listener = None;
-        let mut others = HashSet::new();
+        let mut others = HashMap::new();
         while let Some(inbox) = theirs.upgrade() {
             let access = look(&mut listener, &mut others, &inbox).unwrap_or_else(|e| {
                 crate::log_once("discord", &format!("notifications could not be read: {}", e.code()));
@@ -49,8 +50,9 @@ pub fn watch() -> SharedInbox {
     inbox
 }
 
-/// `others` are known not to be Discord's. Asking again who sent them is slow.
-fn look(kept: &mut Option<UserNotificationListener>, others: &mut HashSet<(u32, SystemTime)>, inbox: &SharedInbox) -> Result<Access> {
+/// `others` are those nobody wants, with their app. Asking again who sent them
+/// is slow.
+fn look(kept: &mut Option<UserNotificationListener>, others: &mut HashMap<(u32, SystemTime), String>, inbox: &SharedInbox) -> Result<Access> {
     let listener = match kept {
         Some(l) => l.clone(),
         None => kept.insert(UserNotificationListener::Current()?).clone(),
@@ -64,24 +66,30 @@ fn look(kept: &mut Option<UserNotificationListener>, others: &mut HashSet<(u32, 
     }
     let list = listener.GetNotificationsAsync(NotificationKinds::Toast)?.join()?;
     let mut new = Vec::new();
-    let mut still = HashSet::new();
+    let mut still = HashMap::new();
     for n in &list {
         // One odd notification must not hide the others.
         let Ok((id, at)) = stamp(&n) else { continue };
         if inbox.lock().is_ok_and(|b| b.knows(id, at)) {
             continue;
         }
-        let theirs = others.contains(&(id, at)) || match app_name(&n) {
-            Ok(name) => !is_discord(&name),
-            // Asked again next time.
-            Err(_) => continue,
+        // If Windows cannot say, it is asked again next time.
+        let Some(app) = others.remove(&(id, at)).or_else(|| app_name(&n).ok()) else { continue };
+        let Ok(wanted) = inbox.lock().map(|mut b| {
+            if !b.apps.contains(&app) {
+                b.apps.insert(app.clone());
+            }
+            b.choice.wants(&app)
+        }) else {
+            continue;
         };
-        if theirs {
-            still.insert((id, at));
+        if !wanted {
+            still.insert((id, at), app);
             continue;
         }
         if let Ok((title, text)) = words(&n) {
-            new.push(Message { id, from: sender(&title), text, at });
+            let from = if is_discord(&app) { sender(&title) } else { title };
+            new.push(Message { id, from, app, text, at });
         }
     }
     *others = still;
@@ -97,11 +105,6 @@ fn stamp(n: &UserNotification) -> Result<(u32, SystemTime)> {
     let ticks = n.CreationTime()?.UniversalTime - 116_444_736_000_000_000;
     let at = SystemTime::UNIX_EPOCH + Duration::from_nanos(ticks.max(0) as u64 * 100);
     Ok((n.Id()?, at))
-}
-
-/// Also true for Discord's PTB and Canary versions.
-fn is_discord(name: &str) -> bool {
-    name.to_lowercase().starts_with("discord")
 }
 
 fn app_name(n: &UserNotification) -> Result<String> {
@@ -158,16 +161,18 @@ mod tests {
         assert!(c.hour < 24 && c.minute < 60 && c.weekday < 7 && (1..=12).contains(&c.month) && (1..=31).contains(&c.day));
     }
 
-    /// Sends a real notification from a pretend Discord and expects it in the
-    /// inbox. Ignored because it shows up on the desktop and leaves a registry
+    /// Sends real notifications from a pretend Discord and another app, and
+    /// expects each in the inbox once it is wanted. Ignored because it shows up on the desktop and leaves a registry
     /// entry: `cargo test -- --ignored a_real_notification`.
     #[test]
     #[ignore]
     fn a_real_notification_arrives() {
-        let id = "VrOverlay.Test.Discord";
-        let key = format!("HKCU\\Software\\Classes\\AppUserModelId\\{id}");
-        let ok = std::process::Command::new("reg").args(["add", &key, "/v", "DisplayName", "/d", "Discord test", "/f"]).status();
-        assert!(ok.unwrap().success());
+        let key = |id: &str| format!("HKCU\\Software\\Classes\\AppUserModelId\\{id}");
+        let apps = [("VrOverlay.Test.Discord", "Discord test"), ("VrOverlay.Test.Other", "Other test")];
+        for (id, name) in apps {
+            let ok = std::process::Command::new("reg").args(["add", &key(id), "/v", "DisplayName", "/d", name, "/f"]).status();
+            assert!(ok.unwrap().success());
+        }
         println!("status at first: {:?}", UserNotificationListener::Current().unwrap().GetAccessStatus());
         let inbox = watch();
         for _ in 0..20 {
@@ -179,18 +184,27 @@ mod tests {
         println!("access: {:?}", inbox.lock().unwrap().access);
         let xml = XmlDocument::new().unwrap();
         xml.LoadXml(h!("<toast><visual><binding template='ToastGeneric'><text>Jules (#vr-night, Text Channels)</text><text>we moved to the rooftop map</text></binding></visual></toast>")).unwrap();
-        let toast = ToastNotification::CreateToastNotification(&xml).unwrap();
-        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(id)).unwrap();
-        println!("sending allowed: {:?}", notifier.Setting());
-        notifier.Show(&toast).unwrap();
+        for (id, _) in apps {
+            let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(id)).unwrap();
+            println!("sending allowed: {:?}", notifier.Setting());
+            notifier.Show(&ToastNotification::CreateToastNotification(&xml).unwrap()).unwrap();
+        }
         std::thread::sleep(Duration::from_secs(4));
         let listener = UserNotificationListener::Current().unwrap();
         println!("status {:?}", listener.GetAccessStatus());
         let all = listener.GetNotificationsAsync(NotificationKinds::Toast).unwrap().join().unwrap();
         println!("Windows lists {:?}: {:?}", all.Size(), all.into_iter().map(|n| (app_name(&n), words(&n))).collect::<Vec<_>>());
-        let b = inbox.lock().unwrap();
+        let b = inbox.lock().unwrap().clone();
         println!("{b:?}");
-        let _ = std::process::Command::new("reg").args(["delete", &key, "/f"]).status();
+        inbox.lock().unwrap().choose(vr_overlay::messages::Choice { all: true, ..Default::default() });
+        std::thread::sleep(Duration::from_secs(2));
+        let all = inbox.lock().unwrap().clone();
+        for (id, _) in apps {
+            let _ = std::process::Command::new("reg").args(["delete", &key(id), "/f"]).status();
+        }
+        assert!(b.apps.contains("Other test"), "seen, but not read");
+        let other = all.messages.iter().find(|m| m.app == "Other test").expect("it is listed once wanted");
+        assert_eq!((other.from.as_str(), all.arrived), ("Jules (#vr-night, Text Channels)", 1));
         assert_eq!((b.arrived, b.messages.len()), (1, 1));
         assert_eq!(b.messages[0].from, "Jules in #vr-night");
         assert_eq!(b.messages[0].text, "we moved to the rooftop map");

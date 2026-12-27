@@ -17,6 +17,7 @@ use tiny_skia::Pixmap;
 use vr_overlay::chatbox::Caption;
 use vr_overlay::config::{Config, ScreenConfig, Source};
 use vr_overlay::media::SharedDeck;
+use vr_overlay::stats::SharedGauge;
 use vr_overlay::paste::News;
 use vr_overlay::pointer::to_absolute;
 use vr_overlay::scope::SharedWish;
@@ -305,6 +306,10 @@ impl Desktop for Pc {
         typing::key(key, mods);
     }
 
+    fn shortcut(&mut self, key: u16, mods: Mods) {
+        typing::tap(key, mods);
+    }
+
     fn buzz(&mut self, hand: usize, strength: f32) {
         self.input.buzz(hand, strength);
     }
@@ -399,7 +404,7 @@ impl Load {
 }
 
 impl App {
-    pub fn new(mut vr: Vr, folder: &Path, inbox: SharedInbox, deck: SharedDeck) -> Res<App> {
+    pub fn new(mut vr: Vr, folder: &Path, inbox: SharedInbox, deck: SharedDeck, gauge: SharedGauge) -> Res<App> {
         let config_path = folder.join("settings.json");
         let config = Config::load(&config_path);
         let input = vr.load_input(&folder.join("input").join("actions.json"))?;
@@ -426,7 +431,7 @@ impl App {
         let zoom = SharedWish::default();
         let widgets: Vec<Box<dyn Widget>> = vec![
             Box::new(Keyboard::new(&saved(&config, "keyboard")).captioned(caption.clone())),
-            Box::new(Wrist::new(&saved(&config, "wrist"), inbox, crate::notify::clock).playing(deck, caption)),
+            Box::new(Wrist::new(&saved(&config, "wrist"), inbox, crate::notify::clock).playing(deck, caption).measured_by(gauge)),
             Box::new(Gesture::new(&saved(&config, "gesture"))),
             Box::new(Gesture::zoom(&saved(&config, "zoom"), zoom.clone())),
         ];
@@ -680,7 +685,7 @@ mod tests {
         config.widgets.insert("keyboard".into(), serde_json::json!({ "open": true }));
         config.save(&folder.join("settings.json")).unwrap();
 
-        let mut app = App::new(fake::vr(), &folder, Default::default(), Default::default()).unwrap();
+        let mut app = App::new(fake::vr(), &folder, Default::default(), Default::default(), Default::default()).unwrap();
         // Points at the keyboard, away from the screens: this must not move
         // the mouse of whoever runs the test.
         let down = Quat::from_rotation_x(-1.0);
