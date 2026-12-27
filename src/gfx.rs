@@ -98,6 +98,12 @@ pub struct Source {
     pub size: (u32, u32),
 }
 
+/// A piece of a target from before something was drawn there.
+pub struct Patch {
+    under: Source,
+    at: (u32, u32),
+}
+
 fn compile(entry: PCSTR, model: PCSTR) -> Result<ID3DBlob> {
     let (mut code, mut errors) = (None, None);
     let r = unsafe {
@@ -255,22 +261,47 @@ impl Gfx {
         }
     }
 
-    /// Draws a monitor with rounded, lit edges, then its mouse cursor.
-    pub fn compose(&self, to: &Target, screen: &Source, turn: u32, cursor: Option<(&Source, (i32, i32))>) {
+    /// Draws a monitor or window with rounded, lit edges. `from` is Windows'
+    /// own picture, read where it is: copying it first would double the work.
+    pub fn compose(&self, to: &Target, from: &ID3D11Texture2D, turn: u32) -> Result<()> {
         let (w, h) = (to.size.0 as f32, to.size.1 as f32);
-        let view = D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: w, Height: h, MinDepth: 0.0, MaxDepth: 1.0 };
-        let k = |turn| Constants { size: [w, h], radius: h.min(w) * 0.022, turn, ..Default::default() };
-        self.draw(to, &self.screen, &screen.view, view, k(turn), false);
-        if let Some((image, (x, y))) = cursor {
-            let view = D3D11_VIEWPORT {
-                TopLeftX: x as f32,
-                TopLeftY: y as f32,
-                Width: image.size.0 as f32,
-                Height: image.size.1 as f32,
-                ..view
-            };
-            self.draw(to, &self.picture, &image.view, view, k(0), true);
+        let k = Constants { size: [w, h], radius: h.min(w) * 0.022, turn, ..Default::default() };
+        let mut view = None;
+        if unsafe { self.device.CreateShaderResourceView(from, None, Some(&mut view)) }.is_err() {
+            crate::log_once("copy", "pictures of a screen can only be read from a copy, which is slower");
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            unsafe { from.GetDesc(&mut d) };
+            let copy = self.source((d.Width, d.Height), d.Format, None)?;
+            unsafe { self.ctx.CopyResource(&copy.texture, from) };
+            view = Some(copy.view);
         }
+        self.draw(to, &self.screen, &view.expect("a view"), full(to.size), k, false);
+        Ok(())
+    }
+
+    /// Draws a mouse cursor, and returns what was under it.
+    pub fn stamp(&self, to: &Target, image: &Source, (x, y): (i32, i32)) -> Result<Option<Patch>> {
+        let (w, h) = (image.size.0 as i32, image.size.1 as i32);
+        let (left, top) = (x.max(0), y.max(0));
+        let (right, bottom) = ((x + w).min(to.size.0 as i32), (y + h).min(to.size.1 as i32));
+        if right <= left || bottom <= top {
+            return Ok(None);
+        }
+        let part = D3D11_BOX { left: left as u32, top: top as u32, front: 0, right: right as u32, bottom: bottom as u32, back: 1 };
+        let under = self.source((part.right - part.left, part.bottom - part.top), DXGI_FORMAT_B8G8R8A8_UNORM, None)?;
+        unsafe { self.ctx.CopySubresourceRegion(&under.texture, 0, 0, 0, 0, &to.texture, 0, Some(&part)) };
+        let view = D3D11_VIEWPORT { TopLeftX: x as f32, TopLeftY: y as f32, ..full(image.size) };
+        self.draw(to, &self.picture, &image.view, view, Constants::default(), true);
+        Ok(Some(Patch { under, at: (part.left, part.top) }))
+    }
+
+    /// Takes a cursor away again.
+    pub fn restore(&self, to: &Target, p: &Patch) {
+        unsafe { self.ctx.CopySubresourceRegion(&to.texture, 0, p.at.0, p.at.1, 0, &p.under.texture, 0, None) };
+    }
+
+    /// Sends off what was drawn, so that SteamVR can read it.
+    pub fn finish(&self) {
         unsafe { self.ctx.Flush() };
     }
 
@@ -393,7 +424,18 @@ mod tests {
         let s = g.source((400, 200), DXGI_FORMAT_B8G8R8A8_UNORM, Some(&data)).unwrap();
         let t = g.target((200, 400)).unwrap();
         let white = g.cursor(&cursor::from_color(&[255; 10 * 10 * 4], 10, 10, 40)).unwrap();
-        g.compose(&t, &s, 1, Some((&white, (100, 50))));
+        g.compose(&t, &s.texture, 1).unwrap();
+        let clean = read(&g, &t);
+        for at in [(100, 50), (-5, 395), (195, -5), (300, 50)] {
+            let patch = g.stamp(&t, &white, at).unwrap();
+            assert_eq!(patch.is_some(), at.0 < 200);
+            assert_eq!(read(&g, &t) != clean, at.0 < 200);
+            if let Some(p) = patch {
+                g.restore(&t, &p);
+            }
+            assert!(read(&g, &t) == clean, "the cursor at {at:?} left something behind");
+        }
+        g.stamp(&t, &white, (100, 50)).unwrap();
         let px = read(&g, &t);
         let at = |x: usize, y: usize| px[y * 200 + x];
         assert_eq!(at(0, 0), [0; 4], "rounded corner");

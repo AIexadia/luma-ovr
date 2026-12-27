@@ -1,6 +1,6 @@
 //! Finds other programs' windows, shows them and brings them to the front.
 
-use crate::gfx::{Gfx, Source as Texture, Target};
+use crate::gfx::{Gfx, Target};
 use vr_overlay::config::Source;
 use windows::core::{factory, h, Interface, Result, BOOL, PWSTR};
 use windows::Foundation::Metadata::ApiInformation;
@@ -101,7 +101,6 @@ pub struct WindowCapture {
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     pool_size: SizeInt32,
-    screen: Option<Texture>,
     pub target: Option<Target>,
 }
 
@@ -125,7 +124,7 @@ impl WindowCapture {
                 let _ = session.SetIsBorderRequired(false);
             }
             session.StartCapture()?;
-            Ok(WindowCapture { window, device, pool, session, pool_size: size, screen: None, target: None })
+            Ok(WindowCapture { window, device, pool, session, pool_size: size, target: None })
         }
     }
 
@@ -148,14 +147,20 @@ impl WindowCapture {
             let mut d = D3D11_TEXTURE2D_DESC::default();
             texture.GetDesc(&mut d);
             let size = (d.Width.min(content.Width as u32), d.Height.min(content.Height as u32));
-            if self.screen.as_ref().is_none_or(|s| s.size != size) {
-                self.screen = Some(gfx.source(size, DXGI_FORMAT_B8G8R8A8_UNORM, None)?);
+            if self.target.as_ref().is_none_or(|t| t.size != size) {
                 self.target = Some(gfx.target(size)?);
             }
-            if let (Some(screen), Some(target)) = (&self.screen, &self.target) {
-                let part = D3D11_BOX { left: 0, top: 0, front: 0, right: size.0, bottom: size.1, back: 1 };
-                gfx.ctx.CopySubresourceRegion(&screen.texture, 0, 0, 0, 0, &texture, 0, Some(&part));
-                gfx.compose(target, screen, 0, None);
+            if let Some(target) = &self.target {
+                if size == (d.Width, d.Height) {
+                    gfx.compose(target, &texture, 0)?;
+                } else {
+                    // While it is being resized the picture has a blank edge.
+                    let cut = gfx.source(size, DXGI_FORMAT_B8G8R8A8_UNORM, None)?;
+                    let part = D3D11_BOX { left: 0, top: 0, front: 0, right: size.0, bottom: size.1, back: 1 };
+                    gfx.ctx.CopySubresourceRegion(&cut.texture, 0, 0, 0, 0, &texture, 0, Some(&part));
+                    gfx.compose(target, &cut.texture, 0)?;
+                }
+                gfx.finish();
             }
         }
         drop(frame);

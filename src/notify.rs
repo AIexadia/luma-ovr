@@ -1,6 +1,7 @@
 //! Reads Discord's notifications from Windows' own notification list. Discord
 //! itself is never touched, and no Discord account or token is involved.
 
+use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 use vr_overlay::messages::{sender, Access, Inbox, Message, SharedInbox};
@@ -21,8 +22,9 @@ pub fn watch() -> SharedInbox {
     let theirs = std::sync::Arc::downgrade(&inbox);
     let spawned = std::thread::Builder::new().name("discord".into()).spawn(move || {
         let mut listener = None;
+        let mut others = HashSet::new();
         while let Some(inbox) = theirs.upgrade() {
-            let access = look(&mut listener, &inbox).unwrap_or_else(|e| {
+            let access = look(&mut listener, &mut others, &inbox).unwrap_or_else(|e| {
                 crate::log_once("discord", &format!("notifications could not be read: {}", e.code()));
                 listener = None;
                 Access::Unavailable
@@ -47,7 +49,8 @@ pub fn watch() -> SharedInbox {
     inbox
 }
 
-fn look(kept: &mut Option<UserNotificationListener>, inbox: &SharedInbox) -> Result<Access> {
+/// `others` are known not to be Discord's. Asking again who sent them is slow.
+fn look(kept: &mut Option<UserNotificationListener>, others: &mut HashSet<(u32, SystemTime)>, inbox: &SharedInbox) -> Result<Access> {
     let listener = match kept {
         Some(l) => l.clone(),
         None => kept.insert(UserNotificationListener::Current()?).clone(),
@@ -61,16 +64,27 @@ fn look(kept: &mut Option<UserNotificationListener>, inbox: &SharedInbox) -> Res
     }
     let list = listener.GetNotificationsAsync(NotificationKinds::Toast)?.join()?;
     let mut new = Vec::new();
+    let mut still = HashSet::new();
     for n in &list {
         // One odd notification must not hide the others.
         let Ok((id, at)) = stamp(&n) else { continue };
-        if inbox.lock().is_ok_and(|b| b.knows(id, at)) || !is_discord(&n) {
+        if inbox.lock().is_ok_and(|b| b.knows(id, at)) {
+            continue;
+        }
+        let theirs = others.contains(&(id, at)) || match app_name(&n) {
+            Ok(name) => !is_discord(&name),
+            // Asked again next time.
+            Err(_) => continue,
+        };
+        if theirs {
+            still.insert((id, at));
             continue;
         }
         if let Ok((title, text)) = words(&n) {
             new.push(Message { id, from: sender(&title), text, at });
         }
     }
+    *others = still;
     if let Ok(mut b) = inbox.lock() {
         let b: &mut Inbox = &mut b;
         b.add(new);
@@ -86,8 +100,8 @@ fn stamp(n: &UserNotification) -> Result<(u32, SystemTime)> {
 }
 
 /// Also true for Discord's PTB and Canary versions.
-fn is_discord(n: &UserNotification) -> bool {
-    app_name(n).is_ok_and(|name| name.to_lowercase().starts_with("discord"))
+fn is_discord(name: &str) -> bool {
+    name.to_lowercase().starts_with("discord")
 }
 
 fn app_name(n: &UserNotification) -> Result<String> {

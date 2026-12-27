@@ -779,7 +779,7 @@ fn screens_out_of_view_rest_but_only_hide_when_told_to() {
         // Beside the screen, where its edge can still be seen.
         turn(&mut s, 70.0, 150);
         assert_eq!(s.layer(SCREEN).is_none(), auto_hide);
-        assert_eq!(rate(&s) == Some(60), !auto_hide);
+        assert_eq!(rate(&s), Some(if auto_hide { 2 } else if save_power { 15 } else { 60 }));
         // Nothing hidden takes the trigger away from the game.
         s.aim(1, Vec3::new(0.0, 1.75, -1.4));
         s.run(5);

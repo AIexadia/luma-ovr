@@ -32,6 +32,10 @@ const BAR_STAYS: f32 = 1.5;
 const OUT_OF_VIEW: f32 = 72.0;
 /// Pictures a second for a screen out of view. Enough not to lose the window.
 const RESTING: u32 = 2;
+/// Degrees from the middle of the view to a screen that is seen but not looked
+/// at, and the most pictures a second it then gets.
+const GLANCE: f32 = 25.0;
+const BESIDE: u32 = 15;
 /// Degrees between where the head points and the edge of a screen that hides
 /// itself: it shows within the first and leaves past the second, after a moment.
 const LOOKED_AT: (f32, f32) = (12.0, 25.0);
@@ -142,6 +146,8 @@ struct Screen {
     fade: f32,
     /// Degrees from the middle of the view to the nearest edge.
     off: f32,
+    /// Seen from the corner of the eye at most, and not being used.
+    beside: bool,
     /// Hidden because the head is turned elsewhere, and how long it has been.
     away: bool,
     away_for: f32,
@@ -157,13 +163,31 @@ impl Screen {
         let to = p.pos - head.pos;
         let radius = f32::atan2(self.size().length() / 2.0, to.length());
         self.off = ((head.rot * Vec3::NEG_Z).angle_between(to) - radius).to_degrees().max(0.0);
+        self.beside = !used && self.aside(p, head) > GLANCE;
         let stay = !self.c.auto_hide || used || self.off < LOOKED_AT.0 || !self.away && self.off < LOOKED_AT.1;
         self.away_for = if stay { 0.0 } else { self.away_for + dt };
         self.away = !stay && (self.away || self.away_for > LOOK_AWAY);
     }
 
     fn rate(&self) -> u32 {
-        if self.away || self.c.save_power && self.off > OUT_OF_VIEW { RESTING } else { self.c.fps }
+        match self.c.fps {
+            _ if self.away || self.c.save_power && self.off > OUT_OF_VIEW => RESTING,
+            0 if self.c.save_power && self.beside => BESIDE,
+            fps if self.c.save_power && self.beside => fps.min(BESIDE),
+            fps => fps,
+        }
+    }
+
+    /// Degrees from the middle of the view to the nearest spot on the screen.
+    fn aside(&self, at: Pose, head: Pose) -> f32 {
+        let ahead = head.rot * Vec3::NEG_Z;
+        let back = at.rot.inverse();
+        let (from, dir) = (back * (head.pos - at.pos), back * ahead);
+        // Where the view meets the screen's plane, or else its middle.
+        let t = if dir.z < -1e-3 { -from.z / dir.z } else { 0.0 };
+        let half = self.size() / 2.0;
+        let met = if t > 0.0 { (from + dir * t).truncate().clamp(-half, half) } else { Vec2::ZERO };
+        ahead.angle_between(at.offset(met.extend(0.0)).pos - head.pos).to_degrees()
     }
 }
 
@@ -317,7 +341,7 @@ impl Stage {
     fn add(&mut self, c: ScreenConfig) -> u64 {
         self.next_id += 1;
         let at = Placement::new(c.place, c.anchor.clone());
-        self.screens.push(Screen { id: self.next_id, c, at, aspect: 0.5625, live: false, fit: false, fade: 0.0, off: 0.0, away: false, away_for: 0.0 });
+        self.screens.push(Screen { id: self.next_id, c, at, aspect: 0.5625, live: false, fit: false, fade: 0.0, off: 0.0, beside: false, away: false, away_for: 0.0 });
         self.next_id
     }
 

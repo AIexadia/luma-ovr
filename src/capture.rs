@@ -1,7 +1,7 @@
 //! Reads what is on a monitor. Windows can take this away at any time (a UAC
 //! prompt, a resolution change, a full screen game), so it always tries again.
 
-use crate::gfx::{Gfx, Source, Target};
+use crate::gfx::{Gfx, Patch, Source, Target};
 use std::time::{Duration, Instant};
 use vr_overlay::cursor;
 use windows::core::{Interface, Result};
@@ -25,7 +25,6 @@ pub fn monitors(adapter: &IDXGIAdapter1) -> Vec<IDXGIOutput1> {
 
 struct Live {
     dup: IDXGIOutputDuplication,
-    screen: Source,
     turn: u32,
 }
 
@@ -36,6 +35,9 @@ pub struct Capture {
     cursor: Option<Source>,
     cursor_at: POINT,
     cursor_visible: bool,
+    /// What is behind the cursor in `target`, to move it without drawing
+    /// the whole monitor again.
+    under: Option<Patch>,
     has_picture: bool,
     /// Left, top, width, height on the virtual desktop.
     pub area: [i32; 4],
@@ -54,6 +56,7 @@ impl Capture {
             cursor: None,
             cursor_at: POINT::default(),
             cursor_visible: false,
+            under: None,
             has_picture: false,
         })
     }
@@ -96,6 +99,7 @@ impl Capture {
             self.target = gfx.target((now[2] as u32, now[3] as u32))?;
             self.area = now;
             self.has_picture = false;
+            self.under = None;
         }
         unsafe {
             let dup = self.output.DuplicateOutput(&gfx.device)?;
@@ -106,9 +110,7 @@ impl Capture {
                 DXGI_MODE_ROTATION_ROTATE270 => 3,
                 _ => 0,
             };
-            let (w, h) = (self.area[2] as u32, self.area[3] as u32);
-            let size = if turn % 2 == 1 { (h, w) } else { (w, h) };
-            Ok(Live { dup, screen: gfx.source(size, DXGI_FORMAT_B8G8R8A8_UNORM, None)?, turn })
+            Ok(Live { dup, turn })
         }
     }
 
@@ -118,21 +120,16 @@ impl Capture {
         let mut resource = None;
         unsafe {
             live.dup.AcquireNextFrame(0, &mut info, &mut resource)?;
-            let copied = (|| -> Result<()> {
-                if info.LastPresentTime != 0 {
-                    if let Some(r) = &resource {
-                        let frame: ID3D11Texture2D = r.cast()?;
-                        gfx.ctx.CopyResource(&live.screen.texture, &frame);
-                        self.has_picture = true;
-                    }
-                }
+            let drawn = (|| -> Result<bool> {
+                let before = self.cursor_visible.then_some((self.cursor_at.x, self.cursor_at.y));
                 if info.LastMouseUpdateTime != 0 {
                     self.cursor_visible = info.PointerPosition.Visible.as_bool();
                     if self.cursor_visible {
                         self.cursor_at = info.PointerPosition.Position;
                     }
                 }
-                if info.PointerShapeBufferSize > 0 {
+                let reshaped = info.PointerShapeBufferSize > 0;
+                if reshaped {
                     let mut data = vec![0u8; info.PointerShapeBufferSize as usize];
                     let (mut used, mut shape) = (0, DXGI_OUTDUPL_POINTER_SHAPE_INFO::default());
                     live.dup.GetFramePointerShape(data.len() as u32, data.as_mut_ptr() as _, &mut used, &mut shape)?;
@@ -143,18 +140,33 @@ impl Capture {
                     };
                     self.cursor = Some(gfx.cursor(&make(&data, shape.Width, shape.Height, shape.Pitch))?);
                 }
-                Ok(())
+                let now = self.cursor_visible.then_some((self.cursor_at.x, self.cursor_at.y));
+                let picture = resource.filter(|_| info.LastPresentTime != 0);
+                // The mouse is often busy on another monitor.
+                if picture.is_none() && (!self.has_picture || before == now && !(reshaped && now.is_some())) {
+                    return Ok(false);
+                }
+                match picture {
+                    Some(p) => {
+                        self.under = None;
+                        gfx.compose(&self.target, &p.cast::<ID3D11Texture2D>()?, live.turn)?;
+                        self.has_picture = true;
+                    }
+                    None => {
+                        if let Some(p) = self.under.take() {
+                            gfx.restore(&self.target, &p);
+                        }
+                    }
+                }
+                if let (Some(image), Some(at)) = (&self.cursor, now) {
+                    self.under = gfx.stamp(&self.target, image, at)?;
+                }
+                gfx.finish();
+                Ok(true)
             })();
             live.dup.ReleaseFrame()?;
-            copied?;
+            drawn
         }
-        if !self.has_picture {
-            return Ok(false);
-        }
-        let at = (self.cursor_at.x, self.cursor_at.y);
-        let cursor = self.cursor.as_ref().filter(|_| self.cursor_visible).map(|c| (c, at));
-        gfx.compose(&self.target, &live.screen, live.turn, cursor);
-        Ok(true)
     }
 }
 

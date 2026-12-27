@@ -33,8 +33,9 @@ it. The settings hold size, curve, opacity, frame rate and:
   tracker.
 - **Snapping**: off unless you turn it on. Lines the screen up with its
   neighbours while you place it.
-- **Save power**: on unless you turn it off. A screen that is out of view is
-  only read twice a second, and is back at full speed before you see it again.
+- **Save power**: on unless you turn it off. A screen beside where you look gets
+  at most 15 pictures a second, and one out of view gets 2, which leaves more of
+  the PC to your game. It is back at full speed when you look at it or point at it.
 - **Auto-hide**: off unless you turn it on. The screen fades away a second after
   you look elsewhere and returns when you look back at its place.
 - **Hide toolbar**: off unless you turn it on. Keeps the toolbar under this

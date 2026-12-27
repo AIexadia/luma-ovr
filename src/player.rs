@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, IStream};
 use windows::Win32::System::WinRT::CreateStreamOverRandomAccessStream;
 
-const EVERY: Duration = Duration::from_millis(500);
+const EVERY: Duration = Duration::from_secs(1);
 /// How soon to look again after a press, for buttons that feel alive.
 const SOON: Duration = Duration::from_millis(120);
 /// Covers often turn up a little after the title.

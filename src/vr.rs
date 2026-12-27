@@ -2,6 +2,7 @@
 
 use crate::openvr_sys::{self as sys, EVRInputError, EVROverlayError, VROverlayFlags};
 use glam::{Vec2, Vec3};
+use std::cell::Cell;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::Path;
 use std::time::Instant;
@@ -249,7 +250,7 @@ impl Vr {
         let mut h = 0;
         let (key, name) = (c(key), c(name));
         check("CreateOverlay", unsafe { call!(self.overlay, CreateOverlay, key.as_ptr() as _, name.as_ptr() as _, &mut h) })?;
-        let o = Overlay { api: self.overlay, handle: h };
+        let o = Overlay { api: self.overlay, handle: h, visible: Cell::new(None) };
         o.flag(VROverlayFlags::VROverlayFlags_IsPremultiplied);
         o.flag(VROverlayFlags::VROverlayFlags_NoBackside);
         Ok(o)
@@ -262,8 +263,8 @@ impl Vr {
         check("CreateDashboardOverlay", unsafe {
             call!(self.overlay, CreateDashboardOverlay, key.as_ptr() as _, name.as_ptr() as _, &mut main, &mut thumb)
         })?;
-        let main = Overlay { api: self.overlay, handle: main };
-        let thumb = Overlay { api: self.overlay, handle: thumb };
+        let main = Overlay { api: self.overlay, handle: main, visible: Cell::new(None) };
+        let thumb = Overlay { api: self.overlay, handle: thumb, visible: Cell::new(None) };
         main.flag(VROverlayFlags::VROverlayFlags_IsPremultiplied);
         thumb.flag(VROverlayFlags::VROverlayFlags_IsPremultiplied);
         unsafe {
@@ -342,10 +343,12 @@ fn check_input(what: &str, e: EVRInputError::Type) -> Result<(), String> {
     if e == 0 { Ok(()) } else { Err(format!("{what} failed with SteamVR input error {e}")) }
 }
 
-#[derive(Clone, Copy)]
 pub struct Overlay {
     api: &'static sys::VR_IVROverlay_FnTable,
     handle: Handle,
+    /// What was last asked for. Every call takes time from SteamVR, and so
+    /// from the game, so nothing is asked twice.
+    visible: Cell<Option<bool>>,
 }
 
 impl Overlay {
@@ -375,6 +378,9 @@ impl Overlay {
     }
 
     pub fn show(&self, on: bool) {
+        if self.visible.replace(Some(on)) == Some(on) {
+            return;
+        }
         unsafe {
             if on {
                 call!(self.api, ShowOverlay, self.handle);
@@ -406,11 +412,13 @@ impl Overlay {
             self.place(s.pose);
         }
         if last.is_none() {
+            // Said again even if it should be showing already.
+            self.visible.set(None);
             self.show(true);
         }
     }
 
-    pub fn destroy(self) {
+    pub fn destroy(&self) {
         unsafe { call!(self.api, DestroyOverlay, self.handle) };
     }
 
@@ -639,6 +647,7 @@ mod tests {
 pub mod fake {
     use super::*;
     use std::collections::{HashMap, HashSet};
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -655,7 +664,11 @@ pub mod fake {
         f(SEEN.lock().unwrap().get_or_insert_default())
     }
 
+    /// Everything asked of SteamVR, which costs the game time.
+    pub static CALLS: AtomicU32 = AtomicU32::new(0);
+
     extern "C" fn nothing() -> usize {
+        CALLS.fetch_add(1, Relaxed);
         0
     }
 
@@ -687,14 +700,17 @@ pub mod fake {
         create(c"thumb".as_ptr() as _, name, thumb)
     }
     unsafe extern "C" fn show(h: Handle) -> i32 {
+        CALLS.fetch_add(1, Relaxed);
         seen(|s| s.visible.insert(h));
         0
     }
     unsafe extern "C" fn hide(h: Handle) -> i32 {
+        CALLS.fetch_add(1, Relaxed);
         seen(|s| s.visible.remove(&h));
         0
     }
     unsafe extern "C" fn texture(h: Handle, _: *mut sys::Texture_t) -> i32 {
+        CALLS.fetch_add(1, Relaxed);
         seen(|s| *s.textures.entry(h).or_default() += 1);
         0
     }

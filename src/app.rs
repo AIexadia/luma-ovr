@@ -92,6 +92,8 @@ struct Pc {
     sent: Option<(i32, i32)>,
     /// The first few clicks are noted, to check that aim and mouse agree.
     clicks_logged: u32,
+    /// New pictures of screens so far.
+    pictures: u32,
 }
 
 impl Pc {
@@ -115,23 +117,33 @@ impl Pc {
     fn update<'a>(&mut self, screens: impl Iterator<Item = (u64, &'a ScreenConfig, Option<u32>)>) {
         let screens: Vec<_> = screens.collect();
         self.feeds.retain(|id, f| screens.iter().any(|(i, c, _)| i == id && c.source == f.source));
-        for (id, c, rate) in screens {
-            let mut f = self.feeds.remove(&id).unwrap_or_else(|| Feed::new(c.source.clone()));
-            if let Some(fps) = rate {
-                self.refresh(&mut f, fps);
-            }
+        for (id, c, _) in &screens {
+            self.feeds.entry(*id).or_insert_with(|| Feed::new(c.source.clone()));
+        }
+        // One new picture a frame, the longest waiting first. Several at once
+        // would all land in the same frame of the game.
+        let mut waiting: Vec<_> = screens.iter().filter_map(|(id, _, rate)| Some((*id, (*rate)?))).collect();
+        waiting.sort_by_key(|(id, _)| self.feeds[id].pictured_at);
+        for (id, fps) in waiting {
+            let Some(mut f) = self.feeds.remove(&id) else { continue };
+            let new = self.refresh(&mut f, fps);
             self.feeds.insert(id, f);
+            if new {
+                self.pictures += 1;
+                break;
+            }
         }
     }
 
-    fn refresh(&self, f: &mut Feed, fps: u32) {
+    /// True if there is a new picture.
+    fn refresh(&self, f: &mut Feed, fps: u32) -> bool {
         let now = Instant::now();
         if matches!(&f.picture, Some(Picture::Window(w)) if !w.open()) {
             f.picture = None;
         }
         if f.picture.is_none() {
             if now < f.retry_at {
-                return;
+                return false;
             }
             f.retry_at = now + Duration::from_millis(1500);
             match self.connect(&f.source) {
@@ -141,7 +153,7 @@ impl Pc {
         }
         // A little early is fine: frames arrive in steps of the headset's rate.
         if fps != 0 && f.pictured_at.elapsed().as_secs_f32() < 0.9 / fps as f32 {
-            return;
+            return false;
         }
         let new = match &mut f.picture {
             Some(Picture::Monitor(c)) => c.update(&self.gfx),
@@ -159,6 +171,7 @@ impl Pc {
             f.pictured_at = now;
             f.fresh = true;
         }
+        new
     }
 
     /// Puts the mouse where the pointer is. False if another window is in the
@@ -275,6 +288,16 @@ struct Quad {
     target: Option<Target>,
     shown: Option<Shown>,
     ready: bool,
+    /// When SteamVR last got the texture, and when it was last told the rest.
+    sent_at: Instant,
+    told_at: Instant,
+}
+
+impl Quad {
+    fn new(overlay: Overlay) -> Quad {
+        let now = Instant::now();
+        Quad { overlay, target: None, shown: None, ready: false, sent_at: now, told_at: now }
+    }
 }
 
 pub struct App {
@@ -285,14 +308,48 @@ pub struct App {
     stage: Stage,
     config_path: PathBuf,
     last_tick: Instant,
-    renew_at: Instant,
     failures: u32,
+    load: Load,
     vr: Vr,
 }
 
-/// Once in a while everything is told to SteamVR again, so that nothing it
-/// forgets stays lost.
+/// Once in a while everything that shows is told to SteamVR again, so that
+/// nothing it forgets stays lost.
 const RENEW: Duration = Duration::from_secs(5);
+
+const SHORTEST: Duration = Duration::from_millis(4);
+
+/// Notes now and then in the log what the app costs, for when a game runs
+/// badly beside it.
+struct Load {
+    since: Instant,
+    frames: u32,
+    busy: Duration,
+    worst: Duration,
+    pictures: u32,
+    notes: u32,
+}
+
+impl Load {
+    fn new() -> Load {
+        Load { since: Instant::now(), frames: 0, busy: Duration::ZERO, worst: Duration::ZERO, pictures: 0, notes: 0 }
+    }
+
+    fn add(&mut self, took: Duration, pictures: u32) {
+        self.frames += 1;
+        self.busy += took;
+        self.worst = self.worst.max(took);
+        let after = if self.notes == 0 { 30 } else { 300 };
+        let seconds = self.since.elapsed().as_secs_f32();
+        if seconds > after as f32 && self.notes < 24 {
+            let each = self.busy.as_secs_f32() * 1000.0 / self.frames as f32;
+            let worst = self.worst.as_secs_f32() * 1000.0;
+            let (rate, new) = (self.frames as f32 / seconds, (pictures - self.pictures) as f32 / seconds);
+            crate::log(&format!("load over {seconds:.0} s: {rate:.0} frames a second at {each:.2} ms, worst {worst:.1} ms, {new:.0} screen pictures a second"));
+            *self = Load { pictures, notes: self.notes + 1, ..Load::new() };
+        }
+    }
+}
 
 impl App {
     pub fn new(mut vr: Vr, folder: &Path, inbox: SharedInbox, deck: SharedDeck) -> Res<App> {
@@ -316,7 +373,7 @@ impl App {
         }
         let (dashboard, thumb) = vr.create_dashboard("vr-overlay.dashboard", "VR Overlay", Dashboard::SIZE)?;
         thumb.picture(&ui::app_icon(config.accent))?;
-        let quads = HashMap::from([(Layer::Dashboard, Quad { overlay: dashboard, target: None, shown: None, ready: false })]);
+        let quads = HashMap::from([(Layer::Dashboard, Quad::new(dashboard))]);
         // The wrist menu writes the song here, and the keyboard tells VRChat.
         let caption = Caption::default();
         let widgets: Vec<Box<dyn Widget>> = vec![
@@ -339,12 +396,13 @@ impl App {
                 pointed: None,
                 sent: None,
                 clicks_logged: 0,
+                pictures: 0,
             },
             stage: Stage::new(config, widgets, starts),
             config_path,
             last_tick: Instant::now(),
-            renew_at: Instant::now() + RENEW,
             failures: 0,
+            load: Load::new(),
             vr,
         })
     }
@@ -365,10 +423,16 @@ impl App {
             if !self.vr.wait_frame() {
                 std::thread::sleep(Duration::from_millis(8));
             }
+            // Never faster than any headset, should SteamVR not make it wait.
+            if let Some(early) = SHORTEST.checked_sub(self.last_tick.elapsed()) {
+                std::thread::sleep(early);
+            }
             if self.vr.should_quit() {
                 break;
             }
+            let start = Instant::now();
             self.tick()?;
+            self.load.add(start.elapsed(), self.pc.pictures);
         }
         Ok(())
     }
@@ -403,6 +467,10 @@ impl App {
         if std::mem::take(&mut self.pc.picture_wanted) {
             self.camera.arm();
         }
+        let tab_sent = self.quads[&Layer::Dashboard].sent_at;
+        if dashboard_open && tab_sent.elapsed() > RENEW {
+            self.submit(Layer::Dashboard)?;
+        }
         self.show()?;
         if let Some(c) = self.stage.save_due() {
             self.save(&c);
@@ -423,7 +491,7 @@ impl App {
             Entry::Vacant(v) => {
                 let key = format!("vr-overlay.{layer:?}").to_lowercase().replace(['(', ')'], "-");
                 let overlay = self.vr.create_overlay(&key, "VR Overlay")?;
-                v.insert(Quad { overlay, target: None, shown: None, ready: false })
+                v.insert(Quad::new(overlay))
             }
         })
     }
@@ -451,6 +519,7 @@ impl App {
         match q.overlay.texture(t.raw()) {
             Ok(()) => {
                 q.ready = true;
+                q.sent_at = Instant::now();
                 self.failures = 0;
             }
             // SteamVR is sometimes busy for a moment. Only a lasting refusal
@@ -471,14 +540,14 @@ impl App {
             self.draw(layer, &picture)?;
         }
         let layers = self.stage.layers();
-        if Instant::now() >= self.renew_at {
-            self.renew_at = Instant::now() + RENEW;
-            let all: Vec<_> = self.quads.keys().copied().collect();
-            for l in all {
+        // One at a time: all at once is a hitch in the game.
+        let due = |l: &Layer| self.quads.get(l).filter(|q| q.shown.is_some() && q.told_at.elapsed() > RENEW).map(|q| q.told_at);
+        if let Some(l) = layers.iter().map(|s| s.layer).filter(|l| due(l).is_some()).min_by_key(|l| due(l)) {
+            if self.quads[&l].sent_at.elapsed() > RENEW {
                 self.submit(l)?;
-                if let Some(q) = self.quads.get_mut(&l).filter(|_| layers.iter().any(|s| s.layer == l)) {
-                    q.shown = None;
-                }
+            }
+            if let Some(q) = self.quads.get_mut(&l) {
+                q.shown = None;
             }
         }
         // Screens that were closed take their overlay with them.
@@ -499,10 +568,19 @@ impl App {
                     self.submit(s.layer)?;
                 }
             }
+            let q = &self.quads[&s.layer];
+            let back = q.shown.is_none() && q.sent_at.elapsed() > RENEW;
+            if back || !q.ready && q.target.is_some() {
+                // Back after being away, or refused before.
+                self.submit(s.layer)?;
+            }
             let q = self.quad(s.layer)?;
             if q.ready {
                 let pixels = q.target.as_ref().map_or((1, 1), |t| t.size);
                 q.overlay.present(s, q.shown.as_ref(), pixels);
+                if q.shown.is_none() {
+                    q.told_at = Instant::now();
+                }
                 q.shown = Some(*s);
             }
         }
@@ -565,6 +643,21 @@ mod tests {
         seen(|s| s.hand = None);
         (0..5).for_each(|_| app.tick().unwrap());
         assert!(!has(&shown(), "vr-overlay.beam"));
+
+        // What it costs while someone just plays, with the screens up.
+        std::thread::sleep(Duration::from_millis(300));
+        (0..100).for_each(|_| app.tick().unwrap());
+        fake::CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
+        let (mut busy, mut worst) = (Duration::ZERO, Duration::ZERO);
+        for _ in 0..600 {
+            let t = Instant::now();
+            app.tick().unwrap();
+            busy += t.elapsed();
+            worst = worst.max(t.elapsed());
+            std::thread::sleep(Duration::from_millis(9));
+        }
+        let calls = fake::CALLS.load(std::sync::atomic::Ordering::Relaxed) as f32 / 600.0;
+        println!("captured (cost): {calls:.1} calls to SteamVR a frame, {:?} a frame, at most {worst:?}", busy / 600);
 
         let last = Frame { dt: 0.0, head: None, hands: Default::default(), devices: Vec::new(), dashboard_open: false, framing: false, tab: Vec::new() };
         app.stage.tick(last, &mut app.pc);
