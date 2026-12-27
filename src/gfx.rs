@@ -1,6 +1,7 @@
 //! Direct3D: turns a captured monitor and the app's own drawings into textures
 //! SteamVR can show.
 
+use std::cell::RefCell;
 use std::ffi::c_void;
 use tiny_skia::Pixmap;
 use windows::core::{s, Interface, Result, PCSTR};
@@ -80,6 +81,8 @@ pub struct Target {
     pub texture: ID3D11Texture2D,
     rtv: ID3D11RenderTargetView,
     pub size: (u32, u32),
+    /// Where drawings are sent to first, kept so that a redraw is only a copy.
+    upload: RefCell<Option<Source>>,
 }
 
 impl Target {
@@ -213,7 +216,7 @@ impl Gfx {
             let texture = texture.expect("a texture");
             let mut rtv = None;
             self.device.CreateRenderTargetView(&texture, None, Some(&mut rtv))?;
-            Ok(Target { texture, rtv: rtv.expect("a view"), size })
+            Ok(Target { texture, rtv: rtv.expect("a view"), size, upload: RefCell::default() })
         }
     }
 
@@ -277,7 +280,15 @@ impl Gfx {
 
     /// Copies one of the app's own drawings into a texture SteamVR can read.
     pub fn show(&self, to: &Target, p: &Pixmap) -> Result<()> {
-        let from = self.source((p.width(), p.height()), DXGI_FORMAT_R8G8B8A8_UNORM, Some(p.data()))?;
+        let size = (p.width(), p.height());
+        let mut upload = to.upload.borrow_mut();
+        let from = match &*upload {
+            Some(s) if s.size == size => {
+                unsafe { self.ctx.UpdateSubresource(&s.texture, 0, None, p.data().as_ptr() as _, size.0 * 4, 0) };
+                s
+            }
+            _ => upload.insert(self.source(size, DXGI_FORMAT_R8G8B8A8_UNORM, Some(p.data()))?),
+        };
         let view = D3D11_VIEWPORT { Width: to.size.0 as f32, Height: to.size.1 as f32, MaxDepth: 1.0, ..Default::default() };
         let k = Constants::default();
         self.draw(to, &self.picture, &from.view, view, k, false);
@@ -426,5 +437,8 @@ mod tests {
         let t = g.target((8, 8)).unwrap();
         g.show(&t, &p).unwrap();
         assert_eq!(read(&g, &t)[27], [0, 0, 255, 255]);
+        p.fill(tiny_skia::Color::from_rgba8(0, 255, 0, 255));
+        g.show(&t, &p).unwrap();
+        assert_eq!(read(&g, &t)[27], [0, 255, 0, 255], "a second drawing replaces the first");
     }
 }
