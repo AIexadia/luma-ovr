@@ -7,6 +7,8 @@ mod camera;
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
+mod ears;
+#[cfg(windows)]
 mod game;
 #[cfg(windows)]
 mod gfx;
@@ -98,10 +100,11 @@ mod start {
         }
         let inbox = crate::notify::watch();
         let deck = crate::player::watch();
+        let voice = crate::ears::open(&folder);
         let mut recent = Vec::new();
         loop {
             let result = match Vr::start(&folder.join("openvr_api.dll")) {
-                Ok(vr) => std::panic::catch_unwind(AssertUnwindSafe(|| crate::app::App::new(vr, &folder, inbox.clone(), deck.clone()).and_then(|mut a| a.run())))
+                Ok(vr) => std::panic::catch_unwind(AssertUnwindSafe(|| crate::app::App::new(vr, &folder, inbox.clone(), deck.clone(), voice.clone()).and_then(|mut a| a.run())))
                     .unwrap_or_else(|_| Err("the app crashed".into())),
                 Err(StartError::NotRunning) => {
                     if say("Start SteamVR, then press Retry.", MB_RETRYCANCEL | MB_ICONINFORMATION) == IDRETRY {

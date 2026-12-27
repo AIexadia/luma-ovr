@@ -21,6 +21,8 @@ pub enum Sticky {
     Win,
     /// Shows the F keys and other extras.
     Fn,
+    /// The third character of a key, in layouts that have those.
+    AltGr,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -33,7 +35,7 @@ pub enum Latch {
     Locked,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KeyDef {
     pub row: usize,
     /// Left edge and width, in units of one ordinary key. A row is 15 wide.
@@ -42,76 +44,12 @@ pub struct KeyDef {
     pub cap: Cap,
     /// What it is while Fn is on, if that differs.
     pub extra: Option<Cap>,
+    /// The character it gives while AltGr is on, if any.
+    pub third: Option<char>,
 }
 
 pub const ROW_UNITS: f32 = 15.0;
 pub const ROWS: usize = 5;
-
-/// The whole keyboard, row by row. A number after a colon is the key's width.
-pub fn layout() -> Vec<KeyDef> {
-    const TABLE: [&str; ROWS] = [
-        "Esc 1! 2@ 3# 4$ 5% 6^ 7& 8* 9( 0) -_ =+ Back:2",
-        "Tab:1.5 q w e r t y u i o p [{ ]} \\|:1.5",
-        "Caps:1.75 a s d f g h j k l ;: '\" Enter:2.25",
-        "Shift:2 z x c v b n m ,< .> /? Shift Up Del",
-        "Ctrl:1.25 Win:1.25 Alt:1.25 Space:7 Fn:1.25 Left Down Right",
-    ];
-    let mut out = Vec::new();
-    for (row, line) in TABLE.iter().enumerate() {
-        let mut x = 0.0;
-        for (i, item) in line.split(' ').enumerate() {
-            let (name, w) = match item.rsplit_once(':') {
-                Some((n, w)) if w.parse::<f32>().is_ok() => (n, w.parse().unwrap_or(1.0)),
-                _ => (item, 1.0),
-            };
-            let mut extra = None;
-            let cap = match name {
-                "Esc" => {
-                    extra = Some(Cap::Char('`', '~'));
-                    Cap::Key(Key::Escape)
-                }
-                "Back" => Cap::Key(Key::Backspace),
-                "Tab" => Cap::Key(Key::Tab),
-                "Caps" => Cap::Caps,
-                "Enter" => Cap::Key(Key::Enter),
-                "Del" => Cap::Key(Key::Delete),
-                "Shift" => Cap::Mod(Sticky::Shift),
-                "Ctrl" => Cap::Mod(Sticky::Ctrl),
-                "Alt" => Cap::Mod(Sticky::Alt),
-                "Win" => Cap::Mod(Sticky::Win),
-                "Fn" => Cap::Mod(Sticky::Fn),
-                "Space" => Cap::Char(' ', ' '),
-                "Up" => {
-                    extra = Some(Cap::Key(Key::PageUp));
-                    Cap::Key(Key::Up)
-                }
-                "Down" => {
-                    extra = Some(Cap::Key(Key::PageDown));
-                    Cap::Key(Key::Down)
-                }
-                "Left" => {
-                    extra = Some(Cap::Key(Key::Home));
-                    Cap::Key(Key::Left)
-                }
-                "Right" => {
-                    extra = Some(Cap::Key(Key::End));
-                    Cap::Key(Key::Right)
-                }
-                _ => {
-                    let mut c = name.chars();
-                    let low = c.next().unwrap_or(' ');
-                    if row == 0 {
-                        extra = Some(Cap::Key(Key::F(i as u8)));
-                    }
-                    Cap::Char(low, c.next().unwrap_or(low.to_ascii_uppercase()))
-                }
-            };
-            out.push(KeyDef { row, x, w, cap, extra });
-            x += w;
-        }
-    }
-    out
-}
 
 /// Something typed, after shift and the rest have been worked out.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -154,9 +92,9 @@ enum Held {
 /// Which keys are down and which modifiers are on. Each hand presses on its own.
 #[derive(Default)]
 pub struct Typing {
-    latches: [Latch; 5],
+    latches: [Latch; 6],
     /// Seconds since each sticky key was turned on.
-    age: [f32; 5],
+    age: [f32; 6],
     pub caps: bool,
     held: [Option<Held>; 2],
 }
@@ -172,6 +110,9 @@ impl Typing {
 
     /// The meaning a key has right now.
     pub fn cap(&self, k: &KeyDef) -> Cap {
+        if let Some(c) = k.third.filter(|_| self.on(Sticky::AltGr)) {
+            return Cap::Char(c, c);
+        }
         k.extra.filter(|_| self.on(Sticky::Fn)).unwrap_or(k.cap)
     }
 
@@ -228,7 +169,7 @@ impl Typing {
     /// Turns off what was only meant for one key, except while a hand is
     /// still holding it down.
     fn spend(&mut self) {
-        for s in [Sticky::Shift, Sticky::Ctrl, Sticky::Alt, Sticky::Win, Sticky::Fn] {
+        for s in [Sticky::Shift, Sticky::Ctrl, Sticky::Alt, Sticky::Win, Sticky::Fn, Sticky::AltGr] {
             let mut down = false;
             for h in self.held.iter_mut().flatten() {
                 if let Held::Sticky { which, used } = h {
@@ -357,6 +298,11 @@ impl Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::Layout;
+
+    fn layout() -> Vec<KeyDef> {
+        Layout::default().keys()
+    }
 
     fn key(cap: Cap) -> KeyDef {
         layout().into_iter().find(|k| k.cap == cap).unwrap()
@@ -457,6 +403,17 @@ mod tests {
         typed(&mut t, sticky(Sticky::Fn));
         assert_eq!(typed(&mut t, letter('=')), Some(Stroke::Key { key: Key::F(12), mods: Mods::default() }));
         assert_eq!(typed(&mut t, letter('=')), plain('='));
+    }
+
+    #[test]
+    fn altgr_gives_the_third_character_once() {
+        let keys = Layout::ready("German").unwrap().keys();
+        let find = |c: Cap| *keys.iter().find(|k| k.cap == c).unwrap();
+        let (altgr, q) = (find(Cap::Mod(Sticky::AltGr)), find(Cap::Char('q', 'Q')));
+        let mut t = Typing::default();
+        typed(&mut t, altgr);
+        assert_eq!(typed(&mut t, q), plain('@'));
+        assert_eq!(typed(&mut t, q), plain('q'));
     }
 
     #[test]

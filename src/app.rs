@@ -24,6 +24,7 @@ use vr_overlay::gesture::Gesture;
 use vr_overlay::keyboard::Keyboard;
 use vr_overlay::messages::SharedInbox;
 use vr_overlay::wrist::Wrist;
+use vr_overlay::voice::SharedVoice;
 use vr_overlay::widget::{Key, Mods, Widget};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1};
@@ -394,7 +395,7 @@ impl Load {
 }
 
 impl App {
-    pub fn new(mut vr: Vr, folder: &Path, inbox: SharedInbox, deck: SharedDeck) -> Res<App> {
+    pub fn new(mut vr: Vr, folder: &Path, inbox: SharedInbox, deck: SharedDeck, voice: SharedVoice) -> Res<App> {
         let config_path = folder.join("settings.json");
         let config = Config::load(&config_path);
         let input = vr.load_input(&folder.join("input").join("actions.json"))?;
@@ -419,7 +420,7 @@ impl App {
         // The wrist menu writes the song here, and the keyboard tells VRChat.
         let caption = Caption::default();
         let widgets: Vec<Box<dyn Widget>> = vec![
-            Box::new(Keyboard::new(&saved(&config, "keyboard")).captioned(caption.clone())),
+            Box::new(Keyboard::new(&saved(&config, "keyboard")).captioned(caption.clone()).hearing(voice)),
             Box::new(Wrist::new(&saved(&config, "wrist"), inbox, crate::notify::clock).playing(deck, caption)),
             Box::new(Gesture::new(&saved(&config, "gesture"))),
         ];
@@ -667,7 +668,7 @@ mod tests {
         config.widgets.insert("keyboard".into(), serde_json::json!({ "open": true }));
         config.save(&folder.join("settings.json")).unwrap();
 
-        let mut app = App::new(fake::vr(), &folder, Default::default(), Default::default()).unwrap();
+        let mut app = App::new(fake::vr(), &folder, Default::default(), Default::default(), Default::default()).unwrap();
         // Points at the keyboard, away from the screens: this must not move
         // the mouse of whoever runs the test.
         let down = Quat::from_rotation_x(-1.0);

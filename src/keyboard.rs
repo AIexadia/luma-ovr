@@ -2,12 +2,14 @@
 //! is put, and can hold on to a hand or tracker.
 
 use crate::chatbox::{Caption, Chatbox, LIMIT};
-use crate::keys::{self, KeyDef, Line, Stroke, Typing};
+use crate::keys::{KeyDef, Line, Stroke, Typing};
+use crate::layout::{Layout, MINE, STEP};
 use crate::osc::{Link, VRCHAT};
 use crate::place::{Anchor, Leash, Placement};
 use crate::space::Pose;
-use crate::ui::keyboard::{hit, Board, Mode, Scene, Spot, SIZE};
-use crate::widget::{Command, Key, Pointer, Widget, World};
+use crate::ui::keyboard::{hit, Board, Mic, Mode, Page, Scene, Spot, SIZE};
+use crate::voice::{Heard, Phase, SharedVoice, Wish};
+use crate::widget::{Command, Key, Mods, Pointer, Widget, World};
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use tiny_skia::Pixmap;
@@ -23,6 +25,11 @@ const LOST: f32 = 2.5;
 const TYPING: f32 = 1.5;
 /// How much of the line is remembered when it is not for VRChat.
 const ECHO: usize = 200;
+/// Seconds of silence after which what was said goes out by itself, on top of
+/// the pause that ends a phrase.
+const SEND_AFTER: f32 = 1.4;
+/// Seconds a problem with voice typing is shown.
+const COMPLAIN: f32 = 12.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -39,6 +46,12 @@ struct Saved {
     turns: bool,
     /// Where VRChat listens.
     osc: String,
+    /// The name of the layout in use.
+    layout: String,
+    /// The one someone made, row by row.
+    mine: Option<Vec<String>>,
+    /// What was said to VRChat goes out after a pause, without Enter.
+    speech_sends: bool,
 }
 
 impl Default for Saved {
@@ -53,6 +66,9 @@ impl Default for Saved {
             leash: Leash { metres: 0.15, degrees: 25.0 },
             turns: false,
             osc: VRCHAT.into(),
+            layout: Layout::names().next().unwrap_or_default().into(),
+            mine: None,
+            speech_sends: true,
         }
     }
 }
@@ -67,6 +83,10 @@ impl Saved {
         if !self.turns {
             self.leash.degrees = or.leash.degrees;
         }
+        self.mine = self.mine.filter(|m| Layout::read(m).is_some());
+        if self.layout().is_none() {
+            self.layout = or.layout;
+        }
         self.place = self.place.filter(|p| p.is_sane());
         if let Anchor::Locked { offset, .. } | Anchor::Follow { offset, .. } = &self.anchor {
             if !offset.is_sane() || offset.pos.length() > 3.0 {
@@ -74,6 +94,12 @@ impl Saved {
             }
         }
         self
+    }
+}
+
+impl Saved {
+    fn layout(&self) -> Option<Layout> {
+        if self.layout == MINE { Layout::read(self.mine.as_ref()?) } else { Layout::ready(&self.layout) }
     }
 }
 
@@ -94,7 +120,13 @@ pub struct Keyboard {
     grip: Option<Grip>,
     /// Not looked at yet whether the saved place is still any good.
     unchecked: bool,
+    layout: Layout,
+    /// What stands where the keys are.
+    page: Page,
+    /// The keys shown: the layout's, or those to choose from.
     keys: Vec<KeyDef>,
+    /// The key being changed, and which page of choices is open.
+    changing: (usize, usize),
     typing: Typing,
     line: Line,
     /// Hands that point at the keyboard.
@@ -107,6 +139,18 @@ pub struct Keyboard {
     chatbox: Chatbox,
     caption: Caption,
     link: Link,
+    voice: SharedVoice,
+    phase: Phase,
+    /// The question whether to download the speech model is on show.
+    asked: bool,
+    /// Characters before the caret that are the unfinished phrase.
+    spoken: usize,
+    /// Someone typed into the phrase, so the rest of it is left out.
+    cut: bool,
+    /// Seconds since the last phrase, while it waits to be sent.
+    pause: Option<f32>,
+    /// Seconds a problem with voice typing has been on show.
+    complained: f32,
     /// Seconds until VRChat is looked for again.
     knock: f32,
     accent: [u8; 3],
@@ -140,12 +184,18 @@ impl Keyboard {
         let stale = !std::mem::replace(&mut saved.turns, true) && matches!(saved.anchor, Anchor::Follow { .. });
         let mut placement = Placement::new(saved.place, saved.anchor.clone());
         placement.leash = saved.leash;
+        let layout = saved.layout().unwrap_or_default();
+        let keys = layout.keys();
         let mut k = Keyboard {
             known: saved.anchor.clone(),
             grip: stale.then_some(Grip::Fetch),
             unchecked: true,
             placement,
-            keys: keys::layout(),
+            board: Board::new(&keys),
+            layout,
+            page: Page::Keys,
+            keys,
+            changing: (0, 0),
             typing: Typing::default(),
             line: Line::default(),
             over: [false; 2],
@@ -156,11 +206,17 @@ impl Keyboard {
             chatbox: Chatbox::default(),
             caption: Caption::default(),
             link: Link::new(&saved.osc),
+            voice: SharedVoice::default(),
+            phase: Phase::default(),
+            asked: false,
+            spoken: 0,
+            cut: false,
+            pause: None,
+            complained: 0.0,
             knock: 0.0,
             accent: [0xff, 0x6a, 0x45],
             hint: String::new(),
             warn: false,
-            board: Board::new(&keys::layout()),
             saved,
         };
         // Paint the capitals once now, so that shift is quick later.
@@ -178,6 +234,8 @@ impl Keyboard {
             line: &self.line,
             limit: self.chat.then_some(LIMIT),
             mode: self.mode(),
+            page: self.page,
+            mic: Mic { on: self.listens(), speech: self.phase == Phase::Listening { speech: true } },
             device: &self.saved.device_label,
             slack: self.saved.leash.metres,
             hint: &self.hint,
@@ -283,6 +341,7 @@ impl Keyboard {
     fn press(&mut self, hand: usize, spot: Spot, world: &mut World) {
         world.out.push(Command::Buzz { hand, strength: 0.4 });
         match spot {
+            Spot::Key(i) if self.page != Page::Keys => self.pick(hand, i, world.out),
             Spot::Key(i) => {
                 self.typed = 0.0;
                 if let Some(s) = self.typing.press(hand, &self.keys[i]) {
@@ -305,8 +364,249 @@ impl Keyboard {
                 self.placement.leash = self.saved.leash;
                 world.out.push(Command::Save);
             }
+            Spot::Mic => self.press_mic(),
+            Spot::Setup => match self.page {
+                Page::Edit { .. } | Page::Choose | Page::Settings { .. } => self.show(Page::Keys),
+                Page::Keys => self.show(self.settings_page()),
+            },
+            Spot::Layout(_) | Spot::ChangeKeys | Spot::Change | Spot::Swap | Spot::Narrower | Spot::Wider | Spot::Split | Spot::Remove | Spot::More | Spot::Back => {
+                if !self.rearrange(spot, world.out) {
+                    world.out.push(Command::Buzz { hand, strength: 0.9 });
+                }
+            }
+            Spot::Sends => {
+                self.saved.speech_sends = !self.saved.speech_sends;
+                self.page = self.settings_page();
+                world.out.push(Command::Save);
+            }
+            Spot::DeleteModel => {
+                self.keep_spoken(world.out);
+                self.voice.want(Wish::Remove);
+            }
             Spot::Mode(_) | Spot::Handle => {}
         }
+    }
+
+    fn settings_page(&self) -> Page {
+        let model = matches!(self.phase, Phase::Off | Phase::Starting | Phase::Listening { .. });
+        let layout = Layout::names().position(|n| n == self.saved.layout).unwrap_or(Layout::names().count());
+        Page::Settings { layout, mine: self.saved.mine.is_some(), sends: self.saved.speech_sends, model }
+    }
+
+    /// Turns to another page, or shows the keys of this one afresh.
+    fn show(&mut self, page: Page) {
+        let keys = match page {
+            Page::Keys | Page::Edit { .. } => self.layout.keys(),
+            Page::Settings { .. } => Vec::new(),
+            Page::Choose => Layout::choices(self.changing.1).keys(),
+        };
+        if keys != self.keys {
+            self.board = Board::new(&keys);
+            self.keys = keys;
+        }
+        self.typing.clear();
+        self.page = page;
+    }
+
+    /// A key was pressed on a page where keys do not type.
+    fn pick(&mut self, hand: usize, key: usize, out: &mut Vec<Command>) {
+        match self.page {
+            Page::Edit { picked: Some(from), swapping: true } => {
+                self.layout.swap(from, key);
+                self.changed(key, out);
+            }
+            Page::Edit { .. } => self.page = Page::Edit { picked: Some(key), swapping: false },
+            Page::Choose => {
+                let (which, page) = self.changing;
+                if let Some(name) = Layout::choices(page).name(key) {
+                    self.layout.change(which, name);
+                }
+                self.changed(which, out);
+            }
+            _ => out.push(Command::Buzz { hand, strength: 0.9 }),
+        }
+    }
+
+    /// Keeps a change to the layout and picks this key.
+    fn changed(&mut self, key: usize, out: &mut Vec<Command>) {
+        self.saved.layout = MINE.into();
+        self.saved.mine = Some(self.layout.lines());
+        self.show(Page::Edit { picked: Some(key), swapping: false });
+        out.push(Command::Save);
+    }
+
+    /// Choosing and changing layouts. False if that is not possible.
+    fn rearrange(&mut self, spot: Spot, out: &mut Vec<Command>) -> bool {
+        let picked = if let Page::Edit { picked, .. } = self.page { picked } else { None };
+        let done = match (spot, picked) {
+            (Spot::Layout(i), _) => {
+                self.saved.layout = Layout::names().nth(i).unwrap_or(MINE).into();
+                self.layout = self.saved.layout().unwrap_or_default();
+                self.page = self.settings_page();
+                out.push(Command::Save);
+                return true;
+            }
+            (Spot::ChangeKeys, _) => {
+                self.show(Page::Edit { picked: None, swapping: false });
+                return true;
+            }
+            (Spot::More, _) => {
+                self.changing.1 += 1;
+                self.show(Page::Choose);
+                return true;
+            }
+            (Spot::Back, _) => {
+                self.show(Page::Edit { picked: Some(self.changing.0), swapping: false });
+                return true;
+            }
+            (Spot::Change, Some(key)) => {
+                self.changing = (key, 0);
+                self.show(Page::Choose);
+                return true;
+            }
+            (Spot::Swap, Some(_)) => {
+                let swapping = matches!(self.page, Page::Edit { swapping: true, .. });
+                self.page = Page::Edit { picked, swapping: !swapping };
+                return true;
+            }
+            (Spot::Narrower, Some(key)) => self.layout.widen(key, -STEP),
+            (Spot::Wider, Some(key)) => self.layout.widen(key, STEP),
+            (Spot::Split, Some(key)) => self.layout.split(key),
+            (Spot::Remove, Some(key)) => {
+                let gone = self.layout.remove(key);
+                if gone {
+                    self.changed(key.saturating_sub(1), out);
+                    self.page = Page::Edit { picked: None, swapping: false };
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        };
+        if let (true, Some(key)) = (done, picked) {
+            self.changed(key, out);
+        }
+        done
+    }
+
+    fn listens(&self) -> bool {
+        self.voice.wish() == Wish::Listen
+    }
+
+    fn press_mic(&mut self) {
+        self.complained = 0.0;
+        if self.listens() {
+            // What was said so far is kept by the next tick.
+            self.voice.want(Wish::Rest);
+        } else if self.phase == Phase::Missing && !self.asked {
+            self.asked = true;
+        } else if self.phase != Phase::Nowhere {
+            self.asked = false;
+            self.cut = false;
+            self.voice.want(Wish::Listen);
+        }
+    }
+
+    /// Types what was heard since the last frame.
+    fn listen(&mut self, dt: f32, out: &mut Vec<Command>) {
+        let phase = self.voice.phase();
+        if phase != self.phase {
+            self.phase = phase;
+            self.complained = 0.0;
+            if matches!(self.page, Page::Settings { .. }) {
+                self.page = self.settings_page();
+            }
+        }
+        self.complained += dt;
+        for heard in self.voice.take() {
+            self.hear(heard, out);
+        }
+        if !self.listens() {
+            self.keep_spoken(out);
+        }
+        let speech = self.phase == Phase::Listening { speech: true };
+        let Some(pause) = &mut self.pause else { return };
+        *pause = if speech || self.spoken > 0 { 0.0 } else { *pause + dt };
+        if *pause > SEND_AFTER {
+            self.pause = None;
+            self.finish_line();
+        }
+    }
+
+    fn hear(&mut self, heard: Heard, out: &mut Vec<Command>) {
+        let (words, done) = match heard {
+            Heard::Sofar(w) => (w, false),
+            Heard::Phrase(w) => (w, true),
+        };
+        if self.cut {
+            self.cut = !done;
+            return;
+        }
+        // The new words replace the ones from the last time.
+        let from = self.line.caret - self.spoken.min(self.line.caret);
+        self.line.chars.drain(from..self.line.caret);
+        self.line.caret = from;
+        self.spoken = 0;
+        let mut words: Vec<char> = words.chars().collect();
+        if self.chat && self.line.chars.len() + 1 + words.len() > LIMIT {
+            // No room beside what is there: that goes first.
+            self.finish_line();
+            while words.len() > LIMIT {
+                // More than one message holds. Unfinished, its end shows.
+                let start = if done { LIMIT } else { words.len() - LIMIT };
+                let cut = if done { words[..start].iter().rposition(|c| *c == ' ') } else { words[start..].iter().position(|c| *c == ' ').map(|i| i + start) };
+                let rest = words.split_off(cut.unwrap_or(start));
+                let first = std::mem::replace(&mut words, rest);
+                words.drain(..words.iter().take_while(|c| **c == ' ').count());
+                if done && self.link.heard() != Some(false) {
+                    self.chatbox.finish(first.into_iter().collect());
+                }
+            }
+            // Not sent, for want of VRChat: what is there stays.
+            words.truncate(LIMIT.saturating_sub(self.line.chars.len() + 1));
+        }
+        if !words.is_empty() {
+            let before = self.line.caret.checked_sub(1).map(|i| self.line.chars[i]);
+            if before.is_some_and(|c| c != ' ') {
+                words.insert(0, ' ');
+            }
+            self.spoken = words.len();
+            words.into_iter().for_each(|c| self.line.insert(c));
+        }
+        if self.chat {
+            self.chatbox.edit(self.line.text());
+        }
+        if done {
+            self.keep_spoken(out);
+        }
+    }
+
+    /// The words of the phrase on show are final now.
+    fn keep_spoken(&mut self, out: &mut Vec<Command>) {
+        let n = std::mem::take(&mut self.spoken);
+        if n == 0 {
+            return;
+        }
+        if self.chat {
+            self.pause = self.saved.speech_sends.then_some(0.0);
+        } else {
+            let said = &self.line.chars[self.line.caret - n..self.line.caret];
+            out.extend(said.iter().map(|c| Command::Char { c: *c, mods: Mods::default() }));
+            self.line.trim_front(ECHO);
+        }
+    }
+
+    /// Sends the line to VRChat. False if nobody is there to get it, which
+    /// keeps the text.
+    fn finish_line(&mut self) -> bool {
+        if self.link.heard() == Some(false) {
+            return false;
+        }
+        if !self.line.text().trim().is_empty() {
+            self.chatbox.finish(self.line.text());
+        }
+        self.line.clear();
+        true
     }
 
     /// Also shows this in VRChat's chatbox while nobody types, open or not.
@@ -315,7 +615,18 @@ impl Keyboard {
         self
     }
 
+    /// Types what this hears.
+    pub fn hearing(mut self, voice: SharedVoice) -> Keyboard {
+        // Never listens unasked, also not after the app had to start over.
+        voice.want(Wish::Rest);
+        self.phase = voice.phase();
+        self.voice = voice;
+        self
+    }
+
     fn set_chat(&mut self, on: bool) {
+        self.cut |= std::mem::take(&mut self.spoken) > 0;
+        self.pause = None;
         self.chat = on;
         self.line.clear();
         self.chatbox.stop();
@@ -324,6 +635,12 @@ impl Keyboard {
 
     /// Carries out one key. False if there was no room for it.
     fn stroke(&mut self, s: Stroke, out: &mut Vec<Command>) -> bool {
+        if self.spoken > 0 {
+            self.keep_spoken(out);
+            self.cut = true;
+        }
+        // Whoever types also decides when to send.
+        self.pause = None;
         let mods = s.mods();
         let words = mods.ctrl && !mods.alt && !mods.win;
         let shortcut = mods.ctrl || mods.alt || mods.win;
@@ -347,15 +664,7 @@ impl Keyboard {
                     }
                     match key {
                         Key::Enter => {
-                            if self.link.heard() == Some(false) {
-                                // Nobody is there to get it. Keep the text.
-                                return false;
-                            }
-                            if !self.line.text().trim().is_empty() {
-                                self.chatbox.finish(self.line.text());
-                                self.line.clear();
-                            }
-                            return true;
+                            return self.finish_line();
                         }
                         Key::Escape => {
                             if !self.line.chars.is_empty() {
@@ -442,9 +751,36 @@ impl Keyboard {
             }
             .into()
         };
+        if let Some((words, bad)) = self.about_voice().filter(|_| !unheard) {
+            (self.hint, self.warn) = (words, bad);
+        }
+        match self.page {
+            Page::Edit { picked: None, .. } => (self.hint, self.warn) = ("Pick a key to change. Everything is kept as you go.".into(), false),
+            Page::Edit { swapping: true, .. } => (self.hint, self.warn) = ("Now pick the key to trade places with.".into(), false),
+            Page::Edit { .. } => (self.hint, self.warn) = ("Change this key with the buttons on the right.".into(), false),
+            Page::Choose => (self.hint, self.warn) = ("Pick what the key should type or do.".into(), false),
+            _ => {}
+        }
         if let Some((words, bad)) = world.status.paste.words() {
             (self.hint, self.warn) = (words.into(), bad);
         }
+    }
+}
+
+impl Keyboard {
+    /// What to say about voice typing, and whether that is a problem.
+    fn about_voice(&self) -> Option<(String, bool)> {
+        let words = match &self.phase {
+            Phase::Missing if self.asked => "Voice typing needs a 140 MB download, once. Press the microphone again to get it.".into(),
+            Phase::Fetching(part) if self.listens() => format!("Downloading the speech model: {:.0}%. Press the microphone to stop.", part * 100.0),
+            Phase::Failed(why) if self.complained < COMPLAIN => return Some((why.clone(), true)),
+            _ if !self.listens() => return None,
+            Phase::Listening { .. } if !self.chat => "Listening. What you say is typed where the PC's cursor is.".into(),
+            Phase::Listening { .. } if self.saved.speech_sends => "Listening. Pause for a moment to send what you said.".into(),
+            Phase::Listening { .. } => "Listening. Press Enter to send what you said.".into(),
+            _ => "Getting ready to listen.".into(),
+        };
+        Some((words, false))
     }
 }
 
@@ -482,7 +818,7 @@ impl Widget for Keyboard {
     }
 
     fn is_handle(&self, x: f32, y: f32) -> bool {
-        hit(&self.keys, self.mode(), x, y) == Some(Spot::Handle)
+        hit(&self.keys, self.mode(), self.page, x, y) == Some(Spot::Handle)
     }
 
     fn open(&mut self, head: Pose) {
@@ -500,7 +836,13 @@ impl Widget for Keyboard {
 
     fn close(&mut self) {
         self.saved.open = false;
-        self.typing.clear();
+        if self.listens() {
+            self.voice.want(Wish::Rest);
+        }
+        self.asked = false;
+        self.spoken = 0;
+        self.pause = None;
+        self.show(Page::Keys);
         self.line.clear();
         self.chatbox.stop();
         self.over = [false; 2];
@@ -519,6 +861,7 @@ impl Widget for Keyboard {
         for s in self.typing.tick(world.dt) {
             self.stroke(s, world.out);
         }
+        self.listen(world.dt, world.out);
         self.explain(world);
     }
 
@@ -528,14 +871,14 @@ impl Widget for Keyboard {
             Pointer::Hover(x, y) => {
                 self.typing.release(hand);
                 self.pressed[hand] = None;
-                let spot = hit(&self.keys, self.mode(), x, y);
+                let spot = hit(&self.keys, self.mode(), self.page, x, y);
                 if spot != self.hover[hand] && spot.is_some() {
                     world.out.push(Command::Buzz { hand, strength: 0.1 });
                 }
                 self.hover[hand] = spot;
             }
             Pointer::Down(x, y) => {
-                let spot = hit(&self.keys, self.mode(), x, y);
+                let spot = hit(&self.keys, self.mode(), self.page, x, y);
                 self.hover[hand] = spot;
                 self.pressed[hand] = spot;
                 if let Some(s) = spot {
@@ -573,7 +916,8 @@ mod tests {
     use super::*;
     use crate::paste::News;
     use crate::ui::{self, keyboard::targets};
-    use crate::widget::{Device, Mods, Status};
+    use crate::keys;
+    use crate::widget::{Device, Status};
     use std::net::UdpSocket;
 
     const DT: f32 = 1.0 / 90.0;
@@ -619,7 +963,7 @@ mod tests {
         }
 
         fn tap(&mut self, spot: Spot) {
-            let r = targets(&self.k.keys, self.k.mode()).into_iter().find(|(s, _)| *s == spot).expect("it is on screen").1;
+            let r = targets(&self.k.keys, self.k.mode(), self.k.page).into_iter().find(|(s, _)| *s == spot).expect("it is on screen").1;
             let (x, y) = r.center();
             self.with(|k, w| {
                 k.pointer(1, Pointer::Down(x, y), w);
@@ -833,6 +1177,217 @@ mod tests {
         r.k.chat = true;
         r.run(1);
         assert!(ui::keyboard::hint_fits(&r.k.hint), "{}", r.k.hint);
+    }
+
+    /// A keyboard that listens, with this pretending to be the ears.
+    fn listening(chat: bool) -> (Rig, SharedVoice, UdpSocket) {
+        let vrchat = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let osc = serde_json::json!({ "osc": vrchat.local_addr().unwrap().to_string() });
+        let voice = SharedVoice::default();
+        voice.set(Phase::Off);
+        let mut r = Rig::new(serde_json::Value::Null);
+        r.k = Keyboard::new(&osc).hearing(voice.clone());
+        r.k.open(r.head);
+        if chat {
+            r.tap(Spot::VrChat);
+        }
+        r.run(1);
+        r.tap(Spot::Mic);
+        assert_eq!(voice.wish(), Wish::Listen);
+        voice.set(Phase::Listening { speech: true });
+        (r, voice, vrchat)
+    }
+
+    fn sofar(t: &str) -> Heard {
+        Heard::Sofar(t.into())
+    }
+
+    fn phrase(t: &str) -> Heard {
+        Heard::Phrase(t.into())
+    }
+
+    #[test]
+    fn what_is_said_to_vrchat_shows_as_it_is_said_and_goes_after_a_pause() {
+        let (mut r, v, _vrchat) = listening(true);
+        v.tell(sofar("Hello their"));
+        r.run(1);
+        assert_eq!(r.k.line.text(), "Hello their");
+        v.tell(sofar("Hello there, how"));
+        r.run(1);
+        v.tell(phrase("Hello there, how are you?"));
+        r.run(1);
+        v.tell(sofar("Good"));
+        r.run(1);
+        assert_eq!(r.k.line.text(), "Hello there, how are you? Good", "mistakes are put right, and phrases join up");
+        v.tell(phrase("Good to see you."));
+        r.run(300);
+        assert!(!r.k.line.chars.is_empty(), "still speaking");
+        v.set(Phase::Listening { speech: false });
+        r.run((SEND_AFTER / DT) as usize - 5);
+        assert!(!r.k.line.chars.is_empty());
+        r.run(10);
+        assert!(r.k.line.chars.is_empty(), "sent");
+        assert!(r.typed().is_empty(), "nothing goes to the PC");
+        // Without that setting it waits for Enter.
+        r.k.saved.speech_sends = false;
+        v.tell(phrase("And now?"));
+        r.run(1000);
+        assert_eq!(r.k.line.text(), "And now?");
+        r.key(keys::Cap::Key(Key::Enter));
+        assert!(r.k.line.chars.is_empty());
+    }
+
+    #[test]
+    fn typing_into_a_phrase_keeps_it_as_it_is() {
+        let (mut r, v, _vrchat) = listening(true);
+        v.tell(sofar("so bet"));
+        r.run(1);
+        r.key(keys::Cap::Key(Key::Backspace));
+        v.tell(sofar("so bet it"));
+        v.tell(phrase("So be it."));
+        r.run(1);
+        assert_eq!(r.k.line.text(), "so be");
+        v.set(Phase::Listening { speech: false });
+        r.run(1000);
+        assert_eq!(r.k.line.text(), "so be", "whoever types decides when to send");
+        v.tell(phrase("Next."));
+        r.run(1);
+        assert_eq!(r.k.line.text(), "so be Next.");
+    }
+
+    #[test]
+    fn long_speech_is_cut_between_words() {
+        let (mut r, v, _vrchat) = listening(true);
+        let long = "word ".repeat(70).trim().to_string();
+        v.tell(sofar(&long));
+        r.run(1);
+        assert!(r.k.line.chars.len() <= LIMIT && r.k.line.text().starts_with("word word"), "{}", r.k.line.text());
+        v.tell(phrase(&long));
+        r.run(1);
+        let left = r.k.line.text();
+        assert!(left.starts_with("word") && left.ends_with("word") && left.len() < LIMIT, "{left}");
+        v.tell(phrase(&"more ".repeat(28)));
+        r.run(1);
+        assert!(r.k.line.text().starts_with("more"));
+    }
+
+    #[test]
+    fn speech_for_the_pc_is_typed_once_it_is_certain() {
+        let (mut r, v, _vrchat) = listening(false);
+        v.tell(sofar("Open"));
+        r.run(1);
+        assert_eq!((r.k.line.text().as_str(), r.typed().as_str()), ("Open", ""));
+        v.tell(phrase("Open the door."));
+        v.tell(phrase("Now."));
+        v.tell(sofar("Please"));
+        r.run(1);
+        assert_eq!(r.typed(), "Open the door. Now.");
+        // Switching off keeps what was on show.
+        r.tap(Spot::Mic);
+        r.run(1);
+        assert_eq!(r.typed(), " Please");
+        r.k.close();
+        assert_eq!(v.wish(), Wish::Rest);
+    }
+
+    #[test]
+    fn the_model_is_only_downloaded_after_asking() {
+        let (mut r, v, _vrchat) = listening(false);
+        r.k.close();
+        r.k.open(r.head);
+        v.set(Phase::Missing);
+        r.run(1);
+        r.tap(Spot::Mic);
+        r.run(1);
+        assert!(v.wish() == Wish::Rest && r.k.hint.contains("140 MB"));
+        r.tap(Spot::Mic);
+        assert_eq!(v.wish(), Wish::Listen);
+        v.set(Phase::Fetching(0.42));
+        r.run(1);
+        assert!(r.k.hint.contains("42%"));
+        r.tap(Spot::Mic);
+        assert_eq!(v.wish(), Wish::Rest);
+        v.set(Phase::Off);
+        r.run(1);
+        r.tap(Spot::Setup);
+        r.tap(Spot::DeleteModel);
+        assert_eq!(v.wish(), Wish::Remove);
+    }
+
+    #[test]
+    fn voice_hints_fit() {
+        let (mut r, v, _vrchat) = listening(false);
+        for chat in [false, true] {
+            r.k.chat = chat;
+            for sends in [true, false] {
+                r.k.saved.speech_sends = sends;
+                for p in [Phase::Fetching(1.0), Phase::Starting, Phase::Listening { speech: false }] {
+                    v.set(p);
+                    r.run(1);
+                    assert!(ui::keyboard::hint_fits(&r.k.hint), "{}", r.k.hint);
+                }
+            }
+        }
+        r.k.asked = true;
+        v.want(Wish::Rest);
+        for p in [Phase::Missing, Phase::Nowhere] {
+            v.set(p);
+            r.run(1);
+            assert!(ui::keyboard::hint_fits(&r.k.hint), "{}", r.k.hint);
+        }
+        // Written where Windows is, so out of reach here.
+        for text in include_str!("ears.rs").split("Err(\"").skip(1).chain(include_str!("ears.rs").split("            \"").skip(1)) {
+            let text = text.split('"').next().unwrap();
+            assert!(text.is_empty() || ui::keyboard::hint_fits(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_layout_can_be_chosen_and_changed_and_is_kept() {
+        let mut r = Rig::new(serde_json::Value::Null);
+        r.k.open(r.head);
+        r.run(1);
+        r.tap(Spot::Setup);
+        let dvorak = Layout::names().position(|n| n == "Dvorak").unwrap();
+        r.tap(Spot::Layout(dvorak));
+        r.tap(Spot::Setup);
+        assert_eq!(r.k.page, Page::Keys);
+        r.write("aoeu");
+        assert_eq!(r.typed(), "aoeu");
+        // Turn the first key of its middle row into another one.
+        r.tap(Spot::Setup);
+        r.tap(Spot::ChangeKeys);
+        let i = r.k.keys.iter().position(|k| k.cap == keys::Cap::Char('a', 'A')).unwrap();
+        r.tap(Spot::Key(i));
+        assert!(r.typed().is_empty(), "keys do not type here");
+        r.tap(Spot::Change);
+        r.tap(Spot::More);
+        r.key(keys::Cap::Char('é', 'É'));
+        assert_eq!(r.k.page, Page::Edit { picked: Some(i), swapping: false });
+        r.tap(Spot::Swap);
+        r.tap(Spot::Key(i + 1));
+        let space = r.k.keys.iter().position(|k| k.w > 6.0).unwrap();
+        r.tap(Spot::Key(space));
+        for s in [Spot::Split, Spot::Wider, Spot::Narrower] {
+            r.tap(s);
+        }
+        let n = r.k.keys.len();
+        r.tap(Spot::Key(space + 1));
+        r.tap(Spot::Remove);
+        assert_eq!(r.k.keys.len(), n - 1);
+        assert!(r.out.contains(&Command::Save));
+        r.tap(Spot::Setup);
+        r.out.clear();
+        r.write("oé");
+        assert_eq!(r.typed(), "oé");
+        assert!(r.k.redraw().is_some());
+
+        let saved = r.k.save();
+        let k = Keyboard::new(&saved);
+        assert_eq!((k.keys.clone(), k.saved.layout.as_str()), (r.k.keys.clone(), MINE));
+        let mut broken = saved;
+        broken["mine"][2] = "Caps:99".into();
+        assert_eq!(Keyboard::new(&broken).keys, Layout::default().keys());
     }
 
     #[test]

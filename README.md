@@ -140,6 +140,22 @@ copied on the desktop. Select the game's text box first.
 **VRChat** types into the VRChat chatbox instead of Windows and shows the text
 as you write. Turn on OSC in VRChat's action menu first (Options, OSC).
 
+The **microphone** types what you say, in English. With VRChat on, the words
+show above your head while you speak and are sent when you pause; otherwise they
+are typed wherever the PC's cursor is. It uses the microphone chosen in Windows.
+Everything happens on your PC: nothing you say is recorded or sent anywhere,
+except the text that you see. The first time, it asks to download a speech model
+(140 MB, 170 MB on the disk, in the `voice` folder beside the app). While it is
+off it costs nothing. While you speak it uses up to about a sixth of one
+processor core, and about 250 MB of memory until a minute after you stop.
+
+**Settings**, at the bottom right, holds the rest: whether speech is sent after
+a pause, a button to delete the speech model, and which keys there are. Choose
+US, UK, Dvorak, Colemak, German, French or Spanish, or press **Change the keys**
+to make your own: pick a key, then change what it types, swap it with another,
+make it wider or narrower, split it in two or remove it. AltGr gives the third
+character of a key, as on real keyboards of those layouts.
+
 ## Build it
 
 `cargo build --release` on Windows. `cargo run --example preview` draws the
@@ -149,4 +165,8 @@ SteamVR bindings in `src/openvr_sys.rs` are generated from `openvr_capi.h` with
 `bindgen`. The default controller bindings come from `assets/input/gen.py`.
 
 MIT licensed. OpenVR is © Valve (BSD 3-Clause); the Figtree and Sora fonts are
-under the SIL Open Font License.
+under the SIL Open Font License. Voice typing downloads
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0), ONNX Runtime
+and the Silero speech detector (MIT), and
+[Parakeet TDT-CTC 110M](https://huggingface.co/nvidia/parakeet-tdt_ctc-110m) by
+NVIDIA (CC BY 4.0), in a version made smaller by the authors of sherpa-onnx.

@@ -76,38 +76,46 @@ fn main() {
 }
 
 fn keyboard() {
-    use vr_overlay::keys::{layout, Line, Typing};
-    use vr_overlay::ui::keyboard::{Board, Mode, Scene, Spot};
-    let (keys, mut typing, mut line) = (layout(), Typing::default(), Line::default());
+    use vr_overlay::keys::{Line, Typing};
+    use vr_overlay::layout::Layout;
+    use vr_overlay::ui::keyboard::{Board, Mic, Mode, Page, Scene, Spot};
+    let (keys, mut line) = (Layout::default().keys(), Line::default());
+    let (typing, mut shifted, mut extras) = (Typing::default(), Typing::default(), Typing::default());
     let key = |x: f32, row: usize| keys.iter().position(|k| k.row == row && k.x <= x && x < k.x + k.w).unwrap();
     "meet you on the rooftop".chars().for_each(|c| line.insert(c));
-    let scene = |name: &str, mode, limit, hint, warn, typing: &Typing| {
-        let mut board = Board::new(&keys);
-        let s = Scene {
-            accent: ui::ACCENTS[0],
-            keys: &keys,
-            typing,
-            line: &line,
-            limit,
-            mode,
-            device: "Left hand",
-            slack: 0.15,
-            hint,
-            warn,
-            hover: [None, Some(Spot::Key(key(6.0, 1)))],
-            pressed: [None; 2],
-        };
-        board.draw(&s).unwrap().save_png(format!("preview/{name}.png")).unwrap();
+    let base = |typing| Scene {
+        accent: ui::ACCENTS[0],
+        keys: &keys,
+        typing,
+        line: &line,
+        limit: Some(144),
+        mode: Mode::Free,
+        page: Page::Keys,
+        mic: Mic::default(),
+        device: "Left hand",
+        slack: 0.15,
+        hint: "",
+        warn: false,
+        hover: [None, Some(Spot::Key(key(6.0, 1)))],
+        pressed: [None; 2],
     };
-    scene("keyboard", Mode::Free, None, "Stays where you put it. Grab the bar at the bottom to move it.", false, &typing);
+    let save = |name: &str, s: Scene| Board::new(s.keys).draw(&s).unwrap().save_png(format!("preview/{name}.png")).unwrap();
+    save("keyboard", Scene { limit: None, hint: "Stays where you put it. Grab the bar at the bottom to move it.", ..base(&typing) });
     let shift = key(0.0, 3);
     for _ in 0..2 {
-        typing.press(0, &keys[shift]);
+        shifted.press(0, &keys[shift]);
     }
-    scene("keyboard-chat", Mode::Follow, Some(144), "Shows above your head in VRChat as you type. Enter finishes the message.", false, &typing);
-    typing.clear();
-    typing.press(0, &keys[key(11.5, 4)]);
-    scene("keyboard-fn", Mode::Locked, Some(144), "VRChat isn't listening. In its action menu, open Options, then OSC, and turn it on.", true, &typing);
+    save("keyboard-chat", Scene { mode: Mode::Follow, hint: "Shows above your head in VRChat as you type. Enter finishes the message.", ..base(&shifted) });
+    save("keyboard-voice", Scene { mic: Mic { on: true, speech: true }, hint: "Listening. Pause for a moment to send what you said.", ..base(&typing) });
+    let settings = Page::Settings { layout: 0, mine: true, sends: true, model: true };
+    save("keyboard-settings", Scene { keys: &[], page: settings, hover: [None; 2], hint: "Stays where you put it. Grab the bar at the bottom to move it.", ..base(&typing) });
+    let french = Layout::ready("French").unwrap().keys();
+    let edit = Page::Edit { picked: Some(20), swapping: false };
+    save("keyboard-edit", Scene { keys: &french, page: edit, hint: "Change this key with the buttons on the right.", ..base(&typing) });
+    let choices = Layout::choices(1).keys();
+    save("keyboard-choose", Scene { keys: &choices, page: Page::Choose, hint: "Pick what the key should type or do.", ..base(&typing) });
+    extras.press(0, &keys[key(11.5, 4)]);
+    save("keyboard-fn", Scene { mode: Mode::Locked, hint: "VRChat isn't listening. In its action menu, open Options, then OSC, and turn it on.", warn: true, ..base(&extras) });
 }
 
 fn gesture() {

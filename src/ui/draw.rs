@@ -48,6 +48,8 @@ pub enum Key {
 }
 
 pub mod icon {
+    pub const MIC: &str = "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3M6 11a6 6 0 0 0 12 0M12 17v4";
+    pub const MIC_LOUD: &str = "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3M6 11a6 6 0 0 0 12 0M12 17v4M2.5 7v6M21.5 7v6";
     pub const MINUS: &str = "M5 12h14";
     pub const PLUS: &str = "M12 5v14M5 12h14";
     pub const SLIDERS: &str = "M4 8h9M19 8h1M4 16h1M11 16h9M16 5.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5M8 13.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5";

@@ -2,6 +2,7 @@
 //! again, because sixty keys with shadows are too slow for every frame.
 
 use super::draw::*;
+use crate::layout::{Layout, MINE};
 use crate::keys::{self, Cap, KeyDef, Latch, Line, Typing};
 use crate::widget;
 use tiny_skia::Pixmap;
@@ -13,7 +14,7 @@ const GAP: f32 = 12.0;
 const KEYS_TOP: f32 = 178.0;
 const KEY_H: f32 = 84.0;
 const PLATE: Rect = Rect::new(20.0, 14.0, 1400.0, 700.0);
-const TEXT: Rect = Rect::new(LEFT, 42.0, 642.0, 60.0);
+const TEXT: Rect = Rect::new(LEFT, 42.0, 570.0, 60.0);
 const MODES: Rect = Rect::new(880.0, 42.0, 432.0, 60.0);
 const HINT: Rect = Rect::new(LEFT, 114.0, 690.0, 52.0);
 const SLACK: Rect = Rect::new(1230.0, 116.0, 100.0, 48.0);
@@ -26,6 +27,34 @@ pub enum Mode {
     Follow,
 }
 
+/// What takes up the space of the keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Page {
+    #[default]
+    Keys,
+    Settings {
+        /// The place of the layout in use, in the row of buttons.
+        layout: usize,
+        /// Someone made a layout of their own.
+        mine: bool,
+        /// What was said is sent after a pause.
+        sends: bool,
+        /// The speech model is installed.
+        model: bool,
+    },
+    /// The keys, to pick one to change.
+    Edit { picked: Option<usize>, swapping: bool },
+    /// What the picked key can become.
+    Choose,
+}
+
+/// How the microphone button looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mic {
+    pub on: bool,
+    pub speech: bool,
+}
+
 /// Whether a hint is shown whole.
 pub fn hint_fits(text: &str) -> bool {
     Canvas::text_width(Face::Body(400.0), 21.0, text) <= HINT.w - 8.0
@@ -34,7 +63,7 @@ pub fn hint_fits(text: &str) -> bool {
 /// Everything on the keyboard that reacts to a pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spot {
-    /// An index into `keys::layout()`.
+    /// An index into the keys shown.
     Key(usize),
     VrChat,
     Mode(Mode),
@@ -46,6 +75,24 @@ pub enum Spot {
     Handle,
     /// Pastes the clipboard into the running game.
     Paste,
+    Mic,
+    /// Opens the settings page, and leads back to the keys.
+    Setup,
+    // On the settings page.
+    Layout(usize),
+    ChangeKeys,
+    Sends,
+    DeleteModel,
+    // For the picked key.
+    Change,
+    Swap,
+    Narrower,
+    Wider,
+    Split,
+    Remove,
+    // While choosing.
+    More,
+    Back,
 }
 
 /// What the keyboard shows.
@@ -57,6 +104,8 @@ pub struct Scene<'a> {
     /// The most characters the line can hold, while typing into VRChat.
     pub limit: Option<usize>,
     pub mode: Mode,
+    pub page: Page,
+    pub mic: Mic,
     pub device: &'a str,
     /// How far it may be left behind while following, in metres.
     pub slack: f32,
@@ -72,37 +121,97 @@ fn key_rect(k: &KeyDef) -> Rect {
     Rect::new(LEFT + k.x * unit, KEYS_TOP + k.row as f32 * (KEY_H + GAP), k.w * unit - GAP, KEY_H)
 }
 
-pub fn targets(keys: &[KeyDef], mode: Mode) -> Vec<(Spot, Rect)> {
+/// The buttons on the settings page start here, one row for each subject.
+const LAYOUTS_Y: f32 = 226.0;
+const CHANGE_Y: f32 = 314.0;
+const VOICE_Y: f32 = 462.0;
+
+pub fn targets(keys: &[KeyDef], mode: Mode, page: Page) -> Vec<(Spot, Rect)> {
     let mut t: Vec<_> = keys.iter().enumerate().map(|(i, k)| (Spot::Key(i), key_rect(k))).collect();
+    t.push((Spot::Mic, Rect::new(630.0, 42.0, 64.0, 60.0)));
     t.push((Spot::VrChat, Rect::new(710.0, 42.0, 150.0, 60.0)));
     t.push((Spot::Hide, Rect::new(1332.0, 42.0, 60.0, 60.0)));
-    t.push((Spot::Paste, Rect::new(748.0, 116.0, 172.0, 48.0)));
     let y = MODES.y + 6.0;
     t.push((Spot::Mode(Mode::Free), Rect::new(MODES.x + 6.0, y, 80.0, 48.0)));
     t.push((Spot::Mode(Mode::Locked), Rect::new(MODES.x + 92.0, y, 172.0, 48.0)));
     t.push((Spot::Mode(Mode::Follow), Rect::new(MODES.x + 270.0, y, 156.0, 48.0)));
-    match mode {
-        Mode::Free => {}
-        Mode::Locked => t.push((Spot::Device, Rect::new(1172.0, 116.0, 220.0, 48.0))),
-        Mode::Follow => {
-            t.push((Spot::Device, Rect::new(932.0, 116.0, 220.0, 48.0)));
-            t.push((Spot::Tighter, Rect::new(1168.0, 116.0, 56.0, 48.0)));
-            t.push((Spot::Looser, Rect::new(1336.0, 116.0, 56.0, 48.0)));
+    match page {
+        Page::Edit { .. } => {
+            let mut x = 1392.0;
+            for (spot, w) in [(Spot::Remove, 118.0), (Spot::Split, 90.0), (Spot::Wider, 56.0), (Spot::Narrower, 56.0), (Spot::Swap, 96.0), (Spot::Change, 118.0)] {
+                x -= w;
+                t.push((spot, Rect::new(x, 116.0, w, 48.0)));
+                x -= 12.0;
+            }
+        }
+        Page::Choose => {
+            t.push((Spot::More, Rect::new(1086.0, 116.0, 147.0, 48.0)));
+            t.push((Spot::Back, Rect::new(1245.0, 116.0, 147.0, 48.0)));
+        }
+        Page::Keys | Page::Settings { .. } => {
+            t.push((Spot::Paste, Rect::new(748.0, 116.0, 172.0, 48.0)));
+            match mode {
+                Mode::Free => {}
+                Mode::Locked => t.push((Spot::Device, Rect::new(1172.0, 116.0, 220.0, 48.0))),
+                Mode::Follow => {
+                    t.push((Spot::Device, Rect::new(932.0, 116.0, 220.0, 48.0)));
+                    t.push((Spot::Tighter, Rect::new(1168.0, 116.0, 56.0, 48.0)));
+                    t.push((Spot::Looser, Rect::new(1336.0, 116.0, 56.0, 48.0)));
+                }
+            }
+        }
+    }
+    if let Page::Settings { mine, model, .. } = page {
+        for i in 0..Layout::names().count() + mine as usize {
+            t.push((Spot::Layout(i), Rect::new(LEFT + i as f32 * 169.5, LAYOUTS_Y, 157.5, 64.0)));
+        }
+        t.push((Spot::ChangeKeys, Rect::new(LEFT, CHANGE_Y, 327.0, 64.0)));
+        t.push((Spot::Sends, Rect::new(LEFT, VOICE_Y, 327.0, 64.0)));
+        if model {
+            t.push((Spot::DeleteModel, Rect::new(LEFT, VOICE_Y + 88.0, 327.0, 64.0)));
         }
     }
     t.push((Spot::Handle, Rect::new(520.0, 650.0, 400.0, 64.0)));
+    t.push((Spot::Setup, Rect::new(1242.0, 656.0, 150.0, 46.0)));
     t
 }
 
-pub fn hit(keys: &[KeyDef], mode: Mode, x: f32, y: f32) -> Option<Spot> {
-    targets(keys, mode).into_iter().find(|(_, r)| r.contains(x, y)).map(|(s, _)| s)
+/// The words on the settings page. `strong` ones are headings.
+fn notes(page: Page) -> Vec<(Rect, Look)> {
+    let Page::Settings { layout, mine, model, .. } = page else { return Vec::new() };
+    let beside = |y: f32| Rect::new(400.0, y, 992.0, 64.0);
+    let note = |r: Rect, text: &str, strong: bool| (r, Look::Note { text: text.into(), strong });
+    let ready = layout < Layout::names().count();
+    let mut out = vec![
+        note(Rect::new(LEFT, 180.0, 800.0, 40.0), "Keys", true),
+        note(
+            beside(CHANGE_Y),
+            match (ready, mine) {
+                (true, true) => "Starts your own layout over from the one chosen above. The old one is lost.",
+                (true, false) => "Changes the layout chosen above and keeps the result as your own.",
+                _ => "Pick any key to change it, move it, make it wider or remove it.",
+            },
+            false,
+        ),
+        note(Rect::new(LEFT, 416.0, 800.0, 40.0), "Voice typing", true),
+        note(beside(VOICE_Y), "In VRChat, sends what you said when you pause. Otherwise Enter sends it.", false),
+    ];
+    if model {
+        out.push(note(beside(VOICE_Y + 88.0), "Frees about 170 MB. The microphone button can download it again.", false));
+    }
+    out
+}
+
+pub fn hit(keys: &[KeyDef], mode: Mode, page: Page, x: f32, y: f32) -> Option<Spot> {
+    targets(keys, mode, page).into_iter().find(|(_, r)| r.contains(x, y)).map(|(s, _)| s)
 }
 
 /// How something looks. Two equal looks are the same pixels.
 #[derive(Clone, Debug, PartialEq)]
 enum Look {
     Key { cap: Cap, letter: char, state: State, dark: bool, latch: Latch, accent: [u8; 3] },
-    Icon { path: &'static str, state: State },
+    Icon { path: &'static str, state: State, accent: [u8; 3] },
+    Note { text: String, strong: bool },
     Label { text: String, state: State, accent: [u8; 3] },
     Segment { text: &'static str, on: bool, hover: bool },
     Handle { live: bool, accent: [u8; 3] },
@@ -161,22 +270,44 @@ fn window(line: &Line, room: f32) -> (String, String) {
 
 fn cells(s: &Scene) -> Vec<Cell> {
     let state = |spot, lit| State { lit, hover: s.hover.contains(&Some(spot)), down: s.pressed.contains(&Some(spot)) };
-    let mut out: Vec<Cell> = targets(s.keys, s.mode)
+    let mut out: Vec<Cell> = targets(s.keys, s.mode, s.page)
         .into_iter()
         .map(|(spot, r)| {
+            let label = |text: &str, lit: bool| Look::Label { text: text.into(), state: state(spot, lit), accent: s.accent };
+            let sign = |path, lit| Look::Icon { path, state: state(spot, lit), accent: if lit { s.accent } else { [0; 3] } };
             let look = match spot {
                 Spot::Key(i) => {
-                    let cap = s.typing.cap(&s.keys[i]);
+                    let picked = matches!(s.page, Page::Edit { picked: Some(p), .. } if p == i);
+                    // To be changed, a key shows what it is, not what it does now.
+                    let cap = if matches!(s.page, Page::Keys) { s.typing.cap(&s.keys[i]) } else { s.keys[i].cap };
                     let latch = if let Cap::Mod(m) = cap { s.typing.latch(m) } else { Latch::Off };
-                    let lit = latch != Latch::Off
-                        || cap == Cap::Caps && s.typing.caps
-                        || cap == Cap::Key(widget::Key::Enter);
+                    let lit = match s.page {
+                        Page::Keys => latch != Latch::Off || cap == Cap::Caps && s.typing.caps || cap == Cap::Key(widget::Key::Enter),
+                        _ => picked,
+                    };
                     let letter = if let Cap::Char(a, b) = cap { s.typing.letter(a, b) } else { ' ' };
                     Look::Key { cap, letter, state: state(spot, lit), dark: !matches!(cap, Cap::Char(..)), latch, accent: if lit { s.accent } else { [0; 3] } }
                 }
-                Spot::VrChat => Look::Label { text: "VRChat".into(), state: state(spot, s.limit.is_some()), accent: s.accent },
-                Spot::Paste => Look::Label { text: "Paste to game".into(), state: state(spot, false), accent: s.accent },
-                Spot::Device => Look::Label { text: Canvas::fit(BOLD, 22.0, r.w - 28.0, s.device), state: state(spot, false), accent: s.accent },
+                Spot::VrChat => label("VRChat", s.limit.is_some()),
+                Spot::Paste => label("Paste to game", false),
+                Spot::Device => label(&Canvas::fit(BOLD, 22.0, r.w - 28.0, s.device), false),
+                Spot::Mic => sign(if s.mic.speech { icon::MIC_LOUD } else { icon::MIC }, s.mic.on),
+                Spot::Setup => label(if s.page == Page::Keys { "Settings" } else { "Done" }, s.page != Page::Keys),
+                Spot::Layout(i) => label(Layout::names().nth(i).unwrap_or(MINE), matches!(s.page, Page::Settings { layout, .. } if layout == i)),
+                Spot::ChangeKeys => {
+                    let over = matches!(s.page, Page::Settings { layout, mine: true, .. } if layout < Layout::names().count());
+                    label(if over { "Start over from this" } else { "Change the keys" }, false)
+                }
+                Spot::Sends => label("Send after a pause", matches!(s.page, Page::Settings { sends: true, .. })),
+                Spot::DeleteModel => label("Delete the speech model", false),
+                Spot::Change => label("Change", false),
+                Spot::Swap => label("Swap", matches!(s.page, Page::Edit { swapping: true, .. })),
+                Spot::Split => label("Split", false),
+                Spot::Remove => label("Remove", false),
+                Spot::More => label("More keys", false),
+                Spot::Back => label("Back", false),
+                Spot::Narrower => sign(icon::MINUS, false),
+                Spot::Wider => sign(icon::PLUS, false),
                 Spot::Mode(m) => {
                     let text = match m {
                         Mode::Free => "Free",
@@ -185,9 +316,9 @@ fn cells(s: &Scene) -> Vec<Cell> {
                     };
                     Look::Segment { text, on: m == s.mode, hover: state(spot, false).hover }
                 }
-                Spot::Hide => Look::Icon { path: icon::CLOSE, state: state(spot, false) },
-                Spot::Tighter => Look::Icon { path: icon::MINUS, state: state(spot, false) },
-                Spot::Looser => Look::Icon { path: icon::PLUS, state: state(spot, false) },
+                Spot::Hide => sign(icon::CLOSE, false),
+                Spot::Tighter => sign(icon::MINUS, false),
+                Spot::Looser => sign(icon::PLUS, false),
                 Spot::Handle => {
                     let st = state(spot, false);
                     Look::Handle { live: st.hover || st.down, accent: s.accent }
@@ -200,7 +331,8 @@ fn cells(s: &Scene) -> Vec<Cell> {
     let (before, after) = window(s.line, TEXT.w - if count.is_some() { 150.0 } else { 50.0 });
     out.push((TEXT, Look::Text { before, after, count, accent: s.accent }));
     out.push((HINT, Look::Hint { text: s.hint.to_string(), warn: s.warn }));
-    if s.mode == Mode::Follow {
+    out.extend(notes(s.page));
+    if s.mode == Mode::Follow && matches!(s.page, Page::Keys | Page::Settings { .. }) {
         out.push((SLACK, Look::Slack(format!("{:.0} cm", s.slack * 100.0))));
     }
     out
@@ -217,7 +349,7 @@ fn paint(c: &mut Canvas, r: Rect, look: &Look) {
                 Cap::Char(low, high) => {
                     let mut b = [0; 4];
                     c.text_centered(BODY, 31.0, (cx, cy), ink, letter.encode_utf8(&mut b));
-                    if !low.is_alphabetic() {
+                    if low != high && !(low.is_alphabetic() && low.to_uppercase().eq([high])) {
                         let other = if *letter == low { high } else { low };
                         c.text_centered(BODY, 19.0, (face.x + face.w - 17.0, face.y + 20.0), [0xb4, 0xb7, 0xbc, 255], other.encode_utf8(&mut b));
                     }
@@ -253,9 +385,13 @@ fn paint(c: &mut Canvas, r: Rect, look: &Look) {
                 }
             }
         }
-        Look::Icon { path, state } => {
-            let face = c.key_face(r, 20.0, colors(*state, false, [0; 3]), state.down);
-            c.icon(path, face.center(), 30.0, INK);
+        Look::Note { text, strong } => {
+            let (face, size, ink) = if *strong { (Face::Title(600.0), 26.0, INK) } else { (Face::Body(400.0), 23.0, SOFT) };
+            c.text(face, size, (r.x + 4.0, r.y + r.h / 2.0), ink, text);
+        }
+        Look::Icon { path, state, accent } => {
+            let face = c.key_face(r, 20.0, colors(*state, false, *accent), state.down);
+            c.icon(path, face.center(), 30.0, if state.lit { ink_on(*accent) } else { INK });
         }
         Look::Label { text, state, accent } => {
             let face = c.key_face(r, 20.0, colors(*state, false, *accent), state.down);
@@ -299,8 +435,8 @@ fn paint(c: &mut Canvas, r: Rect, look: &Look) {
 pub struct Board {
     /// The glass, the wells and the shadows of the keys that never move.
     base: Pixmap,
-    /// The same with the shadows of this mode's buttons.
-    bed: Option<(Mode, Pixmap)>,
+    /// The same with the shadows of the buttons that are there now.
+    bed: Option<(Vec<Rect>, Pixmap)>,
     map: Pixmap,
     drawn: Vec<Cell>,
     /// Finished pictures of each key: shift changes most of them at once.
@@ -341,15 +477,16 @@ impl Board {
             return None;
         }
         let mut c = Canvas::over(std::mem::replace(&mut self.map, Pixmap::new(1, 1)?));
-        if self.bed.as_ref().is_none_or(|(m, _)| *m != s.mode) {
+        let buttons: Vec<Rect> = targets(s.keys, s.mode, s.page).into_iter().filter(|(t, _)| is_button(*t)).map(|(_, r)| r).collect();
+        if self.bed.as_ref().is_none_or(|(b, _)| *b != buttons) {
             let mut bed = Canvas::over(self.base.clone());
-            targets(s.keys, s.mode).into_iter().filter(|(t, _)| is_button(*t)).for_each(|(_, r)| bed.key_shadow(r, 20.0));
+            buttons.iter().for_each(|r| bed.key_shadow(*r, 20.0));
             let bed = bed.finish();
-            // Buttons came or went above the keys; the keys, first in the
-            // list, are still good.
-            c.restore(Rect::new(0.0, 0.0, SIZE.0 as f32, KEYS_TOP - 1.0), &bed);
-            self.drawn.truncate(s.keys.len());
-            self.bed = Some((s.mode, bed));
+            // Buttons came or went. Putting the keys back is quick, as their
+            // pictures are remembered.
+            c.restore(Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32), &bed);
+            self.drawn.clear();
+            self.bed = Some((buttons, bed));
         }
         let (_, bed) = self.bed.as_ref()?;
         for (i, (r, look)) in cells.iter().enumerate() {
@@ -384,26 +521,47 @@ mod tests {
 
     #[test]
     fn nothing_overlaps_or_leaves_the_plate() {
-        let keys = keys::layout();
+        let settings = Page::Settings { layout: 0, mine: true, sends: true, model: true };
+        let edit = Page::Edit { picked: None, swapping: false };
+        let mut looks = Vec::new();
         for mode in [Mode::Free, Mode::Locked, Mode::Follow] {
-            let mut all: Vec<Rect> = targets(&keys, mode).into_iter().map(|(_, r)| r).collect();
+            looks.extend([(Layout::default(), mode, Page::Keys), (Layout::choices(1), mode, Page::Choose), (Layout::ready("French").unwrap(), mode, edit)]);
+        }
+        let mut all: Vec<(Vec<KeyDef>, Mode, Page)> = looks.into_iter().map(|(l, m, p)| (l.keys(), m, p)).collect();
+        all.push((Vec::new(), Mode::Follow, settings));
+        for (keys, mode, page) in all {
+            let mut all: Vec<Rect> = targets(&keys, mode, page).into_iter().map(|(_, r)| r).collect();
             all.extend([TEXT, HINT]);
-            if mode == Mode::Follow {
+            all.extend(notes(page).into_iter().map(|(r, _)| r));
+            if mode == Mode::Follow && matches!(page, Page::Keys | Page::Settings { .. }) {
                 all.push(SLACK);
             }
             for (i, r) in all.iter().enumerate() {
-                assert!(r.x >= PLATE.x && r.x + r.w <= PLATE.x + PLATE.w && r.y >= PLATE.y && r.y + r.h <= PLATE.y + PLATE.h, "{r:?}");
+                assert!(r.x >= PLATE.x && r.x + r.w <= PLATE.x + PLATE.w + 1e-3 && r.y >= PLATE.y && r.y + r.h <= PLATE.y + PLATE.h, "{r:?}");
                 for s in &all[i + 1..] {
                     let apart = r.x + r.w <= s.x + 1e-3 || s.x + s.w <= r.x + 1e-3 || r.y + r.h <= s.y || s.y + s.h <= r.y;
-                    assert!(apart, "{r:?} and {s:?} in {mode:?}");
+                    assert!(apart, "{r:?} and {s:?} in {mode:?}, {page:?}");
                 }
             }
         }
     }
 
     #[test]
+    fn words_fit_where_they_are() {
+        for (layout, mine) in [(0, true), (0, false), (7, true)] {
+            for (r, look) in notes(Page::Settings { layout, mine, sends: true, model: true }) {
+                let Look::Note { text, strong } = look else { unreachable!() };
+                assert!(Canvas::text_width(if strong { Face::Title(600.0) } else { Face::Body(400.0) }, 26.0, &text) < r.w, "{text}");
+            }
+        }
+        for name in Layout::names() {
+            assert!(Canvas::text_width(BOLD, 22.0, name) < 140.0);
+        }
+    }
+
+    #[test]
     fn repainting_a_few_keys_gives_the_same_picture_as_starting_over() {
-        let keys = keys::layout();
+        let keys = Layout::default().keys();
         let mut typing = Typing::default();
         let mut line = Line::default();
         let shift = keys.iter().position(|k| k.cap == Cap::Mod(Sticky::Shift)).unwrap();
@@ -422,6 +580,8 @@ mod tests {
                 line: &line,
                 limit: (step == 2).then_some(144),
                 mode: if step < 3 { Mode::Free } else { Mode::Follow },
+                page: if step == 1 { Page::Edit { picked: Some(20), swapping: false } } else { Page::Keys },
+                mic: Mic { on: step == 2, speech: step == 2 },
                 device: "Left hand",
                 slack: 0.15,
                 hint: "Hint",
@@ -438,7 +598,7 @@ mod tests {
     #[test]
     #[ignore = "a stopwatch, not a check"]
     fn how_long_it_takes() {
-        let keys = keys::layout();
+        let keys = Layout::default().keys();
         let clock = std::time::Instant::now();
         let mut board = Board::new(&keys);
         println!("new {:?}", clock.elapsed());
@@ -448,7 +608,7 @@ mod tests {
             if shift {
                 typing.press(0, keys.iter().find(|k| k.cap == Cap::Mod(Sticky::Shift)).unwrap());
             }
-            let scene = Scene { accent: [255; 3], keys: &keys, typing: &typing, line: &Line::default(), limit: None, mode, device: "", slack: 0.1, hint: "", warn: false, hover: [Some(Spot::Key(hover)), None], pressed: [None; 2] };
+            let scene = Scene { accent: [255; 3], keys: &keys, typing: &typing, line: &Line::default(), limit: None, mode, page: Page::Keys, mic: Mic::default(), device: "", slack: 0.1, hint: "", warn: false, hover: [Some(Spot::Key(hover)), None], pressed: [None; 2] };
             let clock = std::time::Instant::now();
             board.draw(&scene);
             println!("{name} {:?}", clock.elapsed());
