@@ -113,19 +113,18 @@ does not match. **Loose**, **Close** and **Exact** set how strict it is.
 ### Zoom
 
 Hold both controllers up to your eyes like binoculars and tap them together
-twice: a window opens that shows the middle of your view enlarged. Do it again to
-close it. While your hands are up, push a stick up or down to zoom from 1.5 to 10
+twice: a window opens that shows what is ahead of you enlarged. Do it again to
+close it. While your hands are up, push a stick up or down to zoom from 2 to 10
 times. It only knows your own tap: press **Zoom** in the dashboard tab and record
 it as you did the wrist tap. How the controllers are held to each other and to
 your headset both count, so it only works at your eyes, and the wrist tap only
 works away from them.
 
-It works like a telescope: one eye looks through it. SteamVR only shares the
-finished view of each eye with every overlay already in it, so a window in front
-of both eyes would only show itself. The picture comes from the other eye, which
-sees the window's place darkened, with a clear spot in the middle. In the menu you
-can choose the eye, the size of the window, whether to darken the other eye,
-whether to steady the picture, and whether lowering your hands closes it.
+Four corners mark the spot that is enlarged, and the window hangs just below it.
+SteamVR only shares the finished view with every overlay already in it, so a
+window right over that spot would only show itself. In the menu you can put the
+window above the spot instead, change its size, hide the corners, steady the
+picture, and have it close when you lower your hands.
 
 The zoom enlarges what the game already drew, so it cannot bring out detail that
 was not there. A higher render resolution in SteamVR makes it sharper.

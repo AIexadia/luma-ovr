@@ -293,8 +293,8 @@ impl Gesture {
             _ => {
                 let Some(s) = &mut self.scope else { return };
                 match a {
-                    Act::LeftEye(left) => s.look.left_eye = left,
-                    Act::Cover => s.look.cover = !s.look.cover,
+                    Act::Above(above) => s.look.above = above,
+                    Act::Frame => s.look.frame = !s.look.frame,
                     Act::Steady => s.look.steady = !s.look.steady,
                     Act::Lower => s.lower = !s.lower,
                     Act::Look => return s.show(!s.open),

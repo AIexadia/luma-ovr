@@ -376,12 +376,6 @@ impl Overlay {
         unsafe { call!(self.api, SetOverlayTransformTrackedDeviceRelative, self.handle, 0, &mut rows(p)) };
     }
 
-    /// The left half of the picture is for the left eye and the right half for
-    /// the right eye. The width is that of one half.
-    pub fn each_eye_its_half(&self) {
-        self.flag(VROverlayFlags::VROverlayFlags_SideBySide_Parallel);
-    }
-
     pub fn opacity(&self, amount: f32) {
         unsafe { call!(self.api, SetOverlayAlpha, self.handle, amount) };
     }

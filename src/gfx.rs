@@ -11,10 +11,9 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::IDXGIAdapter1;
 use luma_ovr::cursor::CursorImage;
-use luma_ovr::scope::{Lens, Look};
 
 const SHADER: &str = r#"
-cbuffer C : register(b0) { float2 size; float radius; uint turn; float4 photo[3]; float4 hole; float4 lens; };
+cbuffer C : register(b0) { float2 size; float radius; uint turn; float4 photo[3]; float4 lens; };
 Texture2D tex : register(t0);
 SamplerState smp : register(s0);
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD; };
@@ -54,24 +53,13 @@ float4 photograph(V v) : SV_Target {
     return float4(c, 1);
 }
 
-// The zoom: a picture twice as wide as one eye's, half for each. lens.x is 1
-// if the right half looks through it, lens.y how dark the other half is, and
-// lens.zw the size of the view the enlarged part comes from.
+// The zoom's window. lens.xy is the size of the view the enlarged part comes from.
 float4 scope(V v) : SV_Target {
-    float right = v.uv.x < 0.5 ? 0 : 1;
-    float2 uv = float2(v.uv.x * 2 - right, v.uv.y);
-    // A little smaller than its half, so that nothing runs over into the other.
-    float2 q = abs(uv - 0.5) * size - size * 0.5 + 2 + radius;
+    float2 q = abs(v.uv - 0.5) * size - size * 0.5 + 1 + radius;
     float d = length(max(q, 0)) + min(max(q.x, q.y), 0) - radius;
     float inside = saturate(0.5 - d);
-    if (right != lens.x) {
-        // hole is the middle and half the size of what must stay clear.
-        float2 h = (abs(uv - hole.xy) - hole.zw) * size;
-        float beyond = length(max(h, 0)) + min(max(h.x, h.y), 0);
-        return float4(0, 0, 0, lens.y * inside * saturate(beyond / 24));
-    }
-    float3 p = photo[0].xyz * uv.x + photo[1].xyz * uv.y + photo[2].xyz;
-    float2 at = p.xy / p.z * lens.zw;
+    float3 p = photo[0].xyz * v.uv.x + photo[1].xyz * v.uv.y + photo[2].xyz;
+    float2 at = p.xy / p.z * lens.xy;
     // Catmull-Rom: smoother than straight lines between pixels, and sharper.
     float2 mid = floor(at - 0.5) + 0.5;
     float2 f = at - mid;
@@ -80,7 +68,7 @@ float4 scope(V v) : SV_Target {
     float2 w2 = f * (0.5 + f * (2 - 1.5 * f));
     float2 w3 = f * f * (-0.5 + 0.5 * f);
     float2 w12 = w1 + w2;
-    float2 x[3] = { (mid - 1) / lens.zw, (mid + w2 / w12) / lens.zw, (mid + 2) / lens.zw };
+    float2 x[3] = { (mid - 1) / lens.xy, (mid + w2 / w12) / lens.xy, (mid + 2) / lens.xy };
     float2 w[3] = { w0, w12, w3 };
     float3 c = 0;
     [unroll] for (int i = 0; i < 3; i++)
@@ -102,7 +90,6 @@ struct Constants {
     radius: f32,
     turn: u32,
     photo: [[f32; 4]; 3],
-    hole: [f32; 4],
     lens: [f32; 4],
 }
 
@@ -383,16 +370,15 @@ const CUTOUT: (f32, f32) = (168.0, 112.0);
 
 /// Taking pictures of the headset's view.
 impl Gfx {
-    /// Draws the zoom for both eyes from one eye's view of `size` pixels.
-    pub fn magnify(&self, to: &Target, eye: &ID3D11ShaderResourceView, size: (u32, u32), light: bool, l: &Lens, look: &Look) {
-        let half = [to.size.0 as f32 / 2.0, to.size.1 as f32];
+    /// Draws the zoom's window from one eye's view of `size` pixels.
+    pub fn magnify(&self, to: &Target, eye: &ID3D11ShaderResourceView, size: (u32, u32), light: bool, part: &glam::Mat3) {
+        let whole = [to.size.0 as f32, to.size.1 as f32];
         let row = |v: glam::Vec3, w: f32| [v.x, v.y, v.z, w];
         let k = Constants {
-            size: half,
-            radius: half[1] * 0.06,
-            photo: [row(l.part.x_axis, light as u32 as f32), row(l.part.y_axis, 0.0), row(l.part.z_axis, 0.0)],
-            hole: [l.hole[0].x, l.hole[0].y, l.hole[1].x, l.hole[1].y],
-            lens: [!look.left_eye as u32 as f32, if look.cover { 0.97 } else { 0.0 }, size.0 as f32, size.1 as f32],
+            size: whole,
+            radius: whole[1] * 0.06,
+            photo: [row(part.x_axis, light as u32 as f32), row(part.y_axis, 0.0), row(part.z_axis, 0.0)],
+            lens: [size.0 as f32, size.1 as f32, 0.0, 0.0],
             ..Default::default()
         };
         self.draw(to, &self.scope, eye, full(to.size), k, false);
