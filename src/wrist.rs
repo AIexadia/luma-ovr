@@ -410,6 +410,8 @@ impl Wrist {
             Act::HideAll => return out.push(Command::ToggleHideAll),
             Act::MenuBar => return out.push(Command::ToggleWristBar),
             Act::WindowBars => return out.push(Command::ToggleWindowBars),
+            Act::Recenter => return out.push(Command::Recenter),
+            Act::AutoRecenter => return out.push(Command::ToggleAutoRecenter),
             Act::Media(p) => return self.deck.press(p),
             Act::Close => return self.page = Page::Messages,
             Act::Settings => {
@@ -822,6 +824,7 @@ mod tests {
             (Act::Paste, Command::PasteToGame),
             (Act::LockAll, Command::ToggleLockAll),
             (Act::HideAll, Command::ToggleHideAll),
+            (Act::Recenter, Command::Recenter),
         ] {
             r.press(a);
             assert_eq!(r.out.pop(), Some(c));
@@ -830,6 +833,8 @@ mod tests {
         assert_eq!((r.wrist.view.time.as_str(), r.wrist.view.half), ("9:47", "PM"));
         r.press(Act::Settings);
         r.press(Act::Hand(1));
+        r.press(Act::AutoRecenter);
+        assert_eq!(r.out.pop(), Some(Command::ToggleAutoRecenter));
         r.press(Act::Always(true));
         assert_eq!(r.wrist.worn_on(), Some(1));
         assert_eq!(r.out.last(), Some(&Command::Save));
@@ -1115,7 +1120,7 @@ mod tests {
             r.devices.push(device(l, l, Some(0.4), None));
         }
         shot(&mut r, "settings");
-        r.with(|w, world| w.pointer(1, Pointer::Hover(1100.0, 460.0), world));
+        r.with(|w, world| w.pointer(1, Pointer::Hover(1100.0, 530.0), world));
         shot(&mut r, "settings-hover");
         r.wrist.inbox.lock().unwrap().apps = ["Steam", "Discord", "Telegram Desktop", "Outlook", "Xbox", "Calendar", "Snipping Tool"].map(String::from).into();
         r.run(0.1);

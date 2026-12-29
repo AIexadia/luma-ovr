@@ -61,6 +61,12 @@ impl Pose {
         self.pos.is_finite() && self.rot.is_finite() && (self.rot.length() - 1.0).abs() < 0.01
     }
 
+    /// The same spot and heading, but standing upright, as if looking straight
+    /// ahead.
+    pub fn level(self) -> Pose {
+        Pose { rot: Pose::in_front_of(self, 0.0).rot, ..self }
+    }
+
     /// An upright pose `distance` in front of a head, turned to face it.
     pub fn in_front_of(head: Pose, distance: f32) -> Pose {
         let look = head.rot * Vec3::NEG_Z;

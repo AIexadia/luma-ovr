@@ -13,7 +13,7 @@ use crate::update::{Now, Phase, SharedUpdates, Wish};
 use crate::ui::drag::{self, Label};
 use crate::ui::{self, mixing, Action, Mix, Mixer, Theme, Choice, Dashboard, Panel, Picker, Settings, Stays, Toolbar, Touch, View};
 use crate::widget::{Bars, Command, Device, Key, Mods, Pointer, Status, Widget, World};
-use glam::{Quat, Vec2, Vec3};
+use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
 use std::collections::HashMap;
 use tiny_skia::Pixmap;
 
@@ -28,6 +28,19 @@ const REACH: f32 = 12.0;
 const AWAY: f32 = 1.4;
 /// A screen saved further off than this is from another room or setup.
 const LOST: f32 = 6.0;
+/// Someone this far to the side of a screen's home, or this much higher or
+/// lower, is somewhere else, and places things for that spot instead.
+const ELSEWHERE: (f32, f32) = (0.75, 0.3);
+/// Degrees from straight ahead past which nothing is in front any more, and
+/// within which it is.
+const BESIDE_ME: f32 = 75.0;
+const BEFORE_ME: f32 = 60.0;
+/// Metres and degrees too small to recenter for.
+const SAME_SPOT: (f32, f32) = (0.05, 5.0);
+/// Seconds the remembered heading trails behind the head, and how many degrees
+/// off it may be. Someone who has turned further has really turned.
+const HEADING_LAG: f32 = 0.5;
+const GLANCE_ASIDE: f32 = 45.0;
 /// Seconds without pointing before the toolbar fades away.
 const BAR_STAYS: f32 = 1.5;
 /// Degrees off the middle of the view past which nothing can be seen, in any
@@ -325,6 +338,18 @@ fn ease(amount: &mut f32, up: bool, dt: f32) {
     *amount = (*amount + if up { step } else { -step }).clamp(0.0, 1.0);
 }
 
+/// Whether someone at `here` has left the spot `home`.
+fn left(home: Pose, here: Pose) -> bool {
+    let by = here.pos - home.pos;
+    by.xz().length() > ELSEWHERE.0 || by.y.abs() > ELSEWHERE.1
+}
+
+/// Degrees between where a level pose faces and a spot, seen from above.
+fn bearing(from: Pose, to: Vec3) -> f32 {
+    let to = (to - from.pos) * Vec3::new(1.0, 0.0, 1.0);
+    (from.rot * Vec3::NEG_Z).angle_between(to.normalize_or(Vec3::NEG_Z)).to_degrees()
+}
+
 fn panel_size<P: Panel>(width: f32) -> Vec2 {
     Vec2::new(width, width * P::SIZE.1 as f32 / P::SIZE.0 as f32)
 }
@@ -385,6 +410,8 @@ pub struct Stage {
     notice: Option<(String, f32)>,
     autostart: bool,
     head: Pose,
+    /// Which way the person faces, not counting glances at the wrist.
+    heading: Option<Quat>,
     /// SteamVR's dashboard or the camera has the hands.
     hands_taken: bool,
     /// A widget has them.
@@ -441,6 +468,7 @@ impl Stage {
             notice: None,
             autostart,
             head: Pose::IDENTITY,
+            heading: None,
             hands_taken: false,
             hands_held: false,
             sticks: [Vec2::ZERO; 2],
@@ -471,7 +499,8 @@ impl Stage {
 
     fn add(&mut self, c: ScreenConfig) -> u64 {
         self.next_id += 1;
-        let at = Placement::new(c.place, c.anchor.clone());
+        let mut at = Placement::new(c.place, c.anchor.clone());
+        at.home = c.home;
         self.screens.push(Screen { id: self.next_id, c, at, aspect: 0.5625, live: false, fit: false, fade: 0.0, off: 0.0, beside: false, away: false, away_for: 0.0 });
         self.next_id
     }
@@ -568,6 +597,7 @@ impl Stage {
             return;
         };
         self.head = head;
+        self.watch_heading();
         if !std::mem::replace(&mut self.started, true) {
             self.settle_in();
         }
@@ -591,6 +621,7 @@ impl Stage {
         self.show_carried(&*pc);
         self.follow_focus();
         self.glide();
+        self.note_widget_homes();
         self.draw(frame.dashboard_open);
     }
 
@@ -605,6 +636,111 @@ impl Stage {
                 }
             }
         }
+        self.guess_homes();
+    }
+
+    // Where the person is, and what was placed for where they were.
+
+    /// Follows the way the person faces, but not down to the wrist menu, where
+    /// everyone looks who presses a button on it.
+    fn watch_heading(&mut self) {
+        let look = self.head.rot * Vec3::NEG_Z;
+        let at = |p: Pose| look.angle_between(p.pos - self.head.pos).to_degrees() < 35.0;
+        let glancing = look.y < -0.5 || self.widgets.iter().any(|w| w.worn_on().is_some() && w.pose().is_some_and(at));
+        let now = self.head.level().rot;
+        self.heading = Some(match self.heading {
+            Some(h) if glancing => h,
+            Some(h) => h.slerp(now, 1.0 - (-self.dt / HEADING_LAG).exp()).normalize(),
+            None => now,
+        });
+    }
+
+    /// Where the person is, upright and facing the way their body most likely
+    /// does.
+    fn here(&self) -> Pose {
+        let now = self.head.level();
+        let rot = self.heading.filter(|h| h.angle_between(now.rot).to_degrees() < GLANCE_ASIDE);
+        Pose { rot: rot.unwrap_or(now.rot), ..now }
+    }
+
+    /// The spot that something now put at `at` is meant for. Usually that
+    /// stays what it was, so that turning to one screen to move it does not
+    /// make that side the front.
+    fn home_for(&self, old: Option<Pose>, at: Pose) -> Pose {
+        let here = self.here();
+        // From afar, a screen can still be put right for where it was.
+        let kept = |h: &Pose| !left(*h, here) || at.pos.distance(h.pos) < at.pos.distance(here.pos);
+        let shared = || {
+            let homes = self.screens.iter().filter(|s| s.at.anchor == Anchor::Room).filter_map(|s| s.at.home);
+            homes.filter(|h| !left(*h, here)).min_by(|a, b| a.pos.distance(here.pos).total_cmp(&b.pos.distance(here.pos)))
+        };
+        old.filter(kept).or_else(shared).unwrap_or(here)
+    }
+
+    /// Notes what spot a screen is meant for after it was put somewhere.
+    fn rehome(&mut self, i: usize) {
+        let at = &self.screens[i].at;
+        let Some(rest) = at.rest().filter(|_| at.anchor == Anchor::Room) else { return };
+        let (home, here) = (self.home_for(at.home, rest), self.here());
+        self.screens[i].at.home = Some(home);
+        if left(home, here) {
+            return;
+        }
+        // Once nothing is left ahead of the old front and all of it is ahead
+        // now, the person has turned for good.
+        let same: Vec<_> = self.screens.iter_mut().map(|s| &mut s.at).filter(|p| p.anchor == Anchor::Room && p.home == Some(home)).collect();
+        let turned = |p: Pose| bearing(home, p.pos) > BESIDE_ME && bearing(here, p.pos) < BEFORE_ME;
+        if same.iter().all(|p| p.rest().is_some_and(turned)) {
+            same.into_iter().for_each(|p| p.home = Some(here));
+        }
+    }
+
+    /// Screens saved by older versions do not say what spot they are meant
+    /// for. Most likely the first one was in front.
+    fn guess_homes(&mut self) {
+        let mut lost: Vec<_> = self.screens.iter_mut().filter(|s| s.at.anchor == Anchor::Room && s.at.home.is_none()).collect();
+        let Some((p, width)) = lost.iter().find_map(|s| Some((s.at.rest()?, s.c.width))) else { return };
+        let home = p.level().offset(Vec3::new(0.0, -0.15, AWAY.max(width * 0.75)));
+        lost.iter_mut().for_each(|s| s.at.home = Some(home));
+    }
+
+    /// Menus and the keyboard, once they have been opened within reach.
+    fn note_widget_homes(&mut self) {
+        for i in 0..self.widgets.len() {
+            let reach = self.head.pos;
+            let open = self.widgets[i].is_open();
+            let place = self.widgets[i].placement().filter(|p| open && p.anchor == Anchor::Room && p.home.is_none() && !p.carried());
+            let Some(at) = place.and_then(|p| p.rest()).filter(|p| p.pos.distance(reach) < 1.2) else { continue };
+            let home = self.home_for(None, at);
+            if let Some(p) = self.widgets[i].placement() {
+                p.home = Some(home);
+            }
+        }
+    }
+
+    /// Moves everything in the room along to where the person is and faces
+    /// now, so that each thing is again where they had it around them.
+    fn recenter(&mut self) {
+        let here = self.here();
+        let there = |h: Pose| h.pos.distance(here.pos) < SAME_SPOT.0 && h.rot.angle_between(here.rot).to_degrees() < SAME_SPOT.1;
+        let moves = |p: &Placement| p.anchor == Anchor::Room && !p.carried() && p.rest().is_some();
+        let away = &self.put_away;
+        let open = self.widgets.iter_mut().enumerate().filter(|(i, w)| w.is_open() || away.contains(i));
+        let mut others: Vec<&mut Placement> = open.filter_map(|(_, w)| w.placement()).collect();
+        others.extend(self.picker.open.then_some(&mut self.picker_at));
+        others.retain(|p| moves(p));
+        let screens = || self.screens.iter().map(|s| &s.at).filter(|p| moves(p));
+        // Pressing it twice must not make anything twitch.
+        if screens().chain(others.iter().map(|p| &**p)).all(|p| p.home.is_some_and(there)) {
+            return;
+        }
+        others.into_iter().for_each(|p| p.recenter(here));
+        for s in self.screens.iter_mut().filter(|s| moves(&s.at)) {
+            s.at.recenter(here);
+            // It fades in there, rather than flying past the face.
+            s.fade = 0.0;
+        }
+        self.changed();
     }
 
     /// Puts a screen in front of the person, beside others already there.
@@ -614,6 +750,7 @@ impl Stage {
         s.at.put(spot);
         s.at.attach(Anchor::Room, |_| None);
         s.c.anchor = Anchor::Room;
+        self.rehome(i);
         self.changed();
     }
 
@@ -625,8 +762,9 @@ impl Stage {
             Some((p.pos, s.c.width))
         });
         let others: Vec<_> = others.collect();
+        let here = self.here();
         let spots = [0.0f32, 65.0, -65.0, 130.0, -130.0].map(|turn| {
-            let head = Pose { rot: Quat::from_rotation_y(turn.to_radians()) * self.head.rot, ..self.head };
+            let head = Pose { rot: Quat::from_rotation_y(turn.to_radians()) * here.rot, ..here };
             // A little high, so that a hand can point at the toolbar over the keyboard.
             Pose::in_front_of(head, away).offset(Vec3::Y * 0.15)
         });
@@ -673,7 +811,7 @@ impl Stage {
             hands_busy: self.hands_taken || !self.idle(),
             sticks: self.sticks,
             bars: self.config.bars(),
-            status: Status { paste: pc.paste_news(), ..status(&self.screens, self.hidden, &self.widgets) },
+            status: Status { paste: pc.paste_news(), ..self.status() },
             out: &mut out,
         };
         let r = f(&mut self.widgets, &mut world);
@@ -712,6 +850,16 @@ impl Stage {
             Command::TakePicture => self.act(Action::TakePicture, None, pc),
             Command::ToggleLockAll => self.act(Action::ToggleLockAll, None, pc),
             Command::ToggleHideAll => self.act(Action::ToggleHideAll, None, pc),
+            Command::Recenter => {
+                self.recenter();
+                if self.hidden {
+                    self.toggle_hidden();
+                }
+            }
+            Command::ToggleAutoRecenter => {
+                self.config.auto_recenter = !self.config.auto_recenter;
+                self.changed();
+            }
         }
     }
 
@@ -1346,14 +1494,20 @@ impl Stage {
                 let devices = &self.devices;
                 match thing {
                     Thing::Screen(id) => {
-                        if let Some(s) = self.screens.iter_mut().find(|s| s.id == id) {
-                            s.at.drop_it(seen(devices));
+                        if let Some(i) = self.screens.iter().position(|s| s.id == id) {
+                            self.screens[i].at.drop_it(seen(devices));
+                            self.rehome(i);
                         }
                     }
                     Thing::Picker => self.picker_at.drop_it(seen(devices)),
                     Thing::Widget(w) => {
-                        if let Some(p) = self.widgets[w].placement() {
+                        let dropped = self.widgets[w].placement().and_then(|p| {
                             p.drop_it(seen(devices));
+                            Some((p.home, p.rest()?))
+                        });
+                        let home = dropped.map(|(old, at)| self.home_for(old, at));
+                        if let Some(p) = self.widgets[w].placement() {
+                            p.home = home;
                         }
                     }
                     _ => {}
@@ -1558,7 +1712,7 @@ impl Stage {
             Action::BringHere => self.bring_all(),
             Action::ToggleHideAll => self.toggle_hidden(),
             Action::ToggleLockAll => {
-                let on = !status(&self.screens, self.hidden, &self.widgets).all_locked;
+                let on = !self.status().all_locked;
                 self.screens.iter_mut().for_each(|s| s.c.locked = on);
             }
             Action::AddScreen => return self.open_picker(None, None, pc),
@@ -1670,6 +1824,9 @@ impl Stage {
                 self.put_away.push(i);
             }
         } else {
+            if self.config.auto_recenter {
+                self.recenter();
+            }
             for i in std::mem::take(&mut self.put_away) {
                 self.widgets[i].open(self.head);
             }
@@ -1686,12 +1843,15 @@ impl Stage {
         self.replacing = replacing;
         self.picker.open = true;
         self.picker_at.put(at.unwrap_or_else(|| Pose::in_front_of(self.head, 0.9).offset(Vec3::Y * -0.1)));
+        self.picker_at.home = Some(self.here());
     }
 
     fn pick(&mut self, n: usize) {
         let Some((source, _)) = self.choices.get(n).cloned() else { return };
         self.picker.open = false;
-        self.hidden = false;
+        if std::mem::take(&mut self.hidden) && self.config.auto_recenter {
+            self.recenter();
+        }
         if let Some(i) = self.screens.iter().position(|s| s.c.source.same(&source)) {
             self.fetch(i);
             return self.set_focus(self.screens[i].id);
@@ -1751,6 +1911,17 @@ impl Stage {
         self.settle_in();
     }
 
+    fn status(&self) -> Status {
+        Status {
+            screens: self.screens.len(),
+            all_locked: !self.screens.is_empty() && self.screens.iter().all(|s| s.c.locked),
+            all_hidden: self.hidden,
+            keyboard_open: self.menu_open("keyboard"),
+            auto_recenter: self.config.auto_recenter,
+            paste: News::Nothing,
+        }
+    }
+
     fn stay(&mut self, how: Stays, hand: Option<usize>) {
         let Some(s) = self.screens.iter_mut().find(|s| Some(s.id) == self.focus) else { return };
         let device = s.at.anchor.device().map(String::from).unwrap_or_else(|| {
@@ -1767,6 +1938,10 @@ impl Stage {
             return self.say("That controller is off. Turn it on first.");
         }
         s.at.attach(anchor, seen(&self.devices));
+        s.at.home = None;
+        if let Some(i) = self.screens.iter().position(|s| Some(s.id) == self.focus) {
+            self.rehome(i);
+        }
     }
 
     fn next_device(&mut self) {
@@ -1789,7 +1964,7 @@ impl Stage {
         let round = |v: f32, step: f32| (v / step).round() * step;
         let focus = self.focus.and_then(|id| self.screen(id));
         let mut screen = focus.map(|s| s.c.clone()).unwrap_or_default();
-        screen.place = None;
+        (screen.place, screen.home) = (None, None);
         screen.anchor = Anchor::Room;
         screen.width = round(screen.width, 0.01);
         screen.curve = round(screen.curve, 0.001);
@@ -1836,7 +2011,7 @@ impl Stage {
                 .collect(),
             page: self.page,
             replacing: self.replacing.is_some(),
-            status: status(&self.screens, self.hidden, &self.widgets),
+            status: self.status(),
             gesture_open: self.menu_open("gesture"),
             zoom_open: self.menu_open("zoom"),
             layouts: std::array::from_fn(|i| self.config.layouts[i].is_some()),
@@ -1989,15 +2164,5 @@ fn waiting(s: &Screen) -> bool {
 
 /// How a screen is written down.
 fn kept(s: &Screen) -> ScreenConfig {
-    ScreenConfig { place: s.at.rest().or(s.c.place), anchor: s.at.anchor.clone(), ..s.c.clone() }
-}
-
-fn status(screens: &[Screen], hidden: bool, widgets: &[Box<dyn Widget>]) -> Status {
-    Status {
-        screens: screens.len(),
-        all_locked: !screens.is_empty() && screens.iter().all(|s| s.c.locked),
-        all_hidden: hidden,
-        keyboard_open: widgets.iter().any(|w| w.name() == "keyboard" && w.is_open()),
-        paste: News::Nothing,
-    }
+    ScreenConfig { place: s.at.rest().or(s.c.place), home: s.at.home, anchor: s.at.anchor.clone(), ..s.c.clone() }
 }

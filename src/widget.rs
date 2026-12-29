@@ -87,6 +87,8 @@ pub struct Status {
     pub all_locked: bool,
     pub all_hidden: bool,
     pub keyboard_open: bool,
+    /// Showing everything again also recenters it.
+    pub auto_recenter: bool,
     /// How pasting into the game is going.
     pub paste: News,
 }
@@ -104,6 +106,9 @@ pub enum Command {
     ToggleWristBar,
     /// The drag bars of everything else.
     ToggleWindowBars,
+    /// Brings everything around to where the person is and faces now.
+    Recenter,
+    ToggleAutoRecenter,
     /// Opens a picture frame between the hands.
     TakePicture,
     /// Pastes the clipboard's text into the running VR game.

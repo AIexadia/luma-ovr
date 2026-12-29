@@ -74,6 +74,8 @@ pub struct ScreenConfig {
     pub hide_bar: bool,
     /// Where the screen was left, in room coordinates.
     pub place: Option<Pose>,
+    /// Where the person was when that was the right place for it.
+    pub home: Option<Pose>,
     pub anchor: Anchor,
 }
 
@@ -91,6 +93,7 @@ impl Default for ScreenConfig {
             auto_hide: false,
             hide_bar: false,
             place: None,
+            home: None,
             anchor: Anchor::Room,
         }
     }
@@ -106,6 +109,7 @@ impl ScreenConfig {
         self.curve = within(self.curve, 0.0, MAX_CURVE, 0.11);
         self.opacity = within(self.opacity, MIN_OPACITY, 1.0, 1.0);
         self.place = self.place.filter(|p| p.is_sane());
+        self.home = self.home.filter(|p| p.is_sane()).map(Pose::level);
         if let Anchor::Locked { offset, .. } | Anchor::Follow { offset, .. } = &self.anchor {
             if !offset.is_sane() {
                 self.anchor = Anchor::Room;
@@ -152,6 +156,9 @@ pub struct Config {
     pub wrist_bar: bool,
     /// Show the bars that drag screens, the keyboard and other menus.
     pub window_bars: bool,
+    /// Bring the screens around to the person whenever they are shown again
+    /// after everything was hidden.
+    pub auto_recenter: bool,
     /// Open a picture frame when both hands make the framing gesture.
     pub photo_gesture: bool,
     /// Take pictures from the left eye instead of the right.
@@ -174,6 +181,7 @@ impl Default for Config {
             glide: 0.16,
             wrist_bar: true,
             window_bars: true,
+            auto_recenter: false,
             photo_gesture: true,
             photo_left_eye: false,
             photo_folder: String::new(),
@@ -220,6 +228,7 @@ impl Config {
             glide: within(get("glide").as_f64().map_or(f32::NAN, |v| v as f32), 0.0, 1.0, fresh.glide),
             wrist_bar: get("wrist_bar").as_bool().unwrap_or(fresh.wrist_bar),
             window_bars: get("window_bars").as_bool().unwrap_or(fresh.window_bars),
+            auto_recenter: get("auto_recenter").as_bool().unwrap_or(fresh.auto_recenter),
             photo_gesture: get("photo_gesture").as_bool().unwrap_or(fresh.photo_gesture),
             photo_left_eye: get("photo_left_eye").as_bool().unwrap_or(fresh.photo_left_eye),
             photo_folder: get("photo_folder").as_str().map(String::from).unwrap_or_default(),
@@ -278,7 +287,9 @@ mod tests {
             assert_eq!((c.screens[0].width, c.screens[0].locked), (MAX_WIDTH, true));
             assert_eq!(c.layouts, vec![Some(vec![]), None, None]);
             let mut c = Config::default();
+            c.auto_recenter = true;
             c.screens[0].place = Some(Pose::IDENTITY);
+            c.screens[0].home = Some(Pose::IDENTITY);
             c.screens[0].anchor = Anchor::Follow { device: "left".into(), offset: Pose::IDENTITY };
             c.screens[0].source = Source::Window { exe: "a.exe".into(), class: "b".into(), title: "c".into() };
             c.window_bars = false;
