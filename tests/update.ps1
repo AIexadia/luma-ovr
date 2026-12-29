@@ -13,13 +13,16 @@ function Stop-App { Running | Stop-Process -Force; Until 'the app is gone' { -no
 function Check($what, $ok) { if (-not $ok) { Get-Content "$app/log.txt" -ErrorAction SilentlyContinue; throw "Not so: $what" }; Write-Host "ok: $what" }
 function Until($what, $test) {
     $end = (Get-Date).AddSeconds(30)
-    while (-not (& $test)) { if ((Get-Date) -gt $end) { Check $what $false }; Start-Sleep -Milliseconds 200 }
+    # Files may be on the move while they are looked at.
+    while (-not $(try { & $test } catch { $false })) { if ((Get-Date) -gt $end) { Check $what $false }; Start-Sleep -Milliseconds 200 }
     Write-Host "ok: $what"
 }
 # Every file of the app, without what is the person's or temporary.
 function State($folder) {
-    (Get-ChildItem $folder -Recurse -File | Where-Object { $_.FullName -notmatch '[\\/](update[\\/]|voice[\\/]|log\.txt|settings\.json)' } | Sort-Object FullName |
-        ForEach-Object { $_.FullName.Substring((Get-Item $folder).FullName.Length) + (Get-FileHash $_.FullName).Hash }) -join "`n"
+    $start = (Get-Item $folder).FullName.Length + 1
+    (Get-ChildItem $folder -Recurse -File | ForEach-Object { @{ Name = $_.FullName.Substring($start); Path = $_.FullName } } |
+        Where-Object { $_.Name -notmatch '^(update[\\/]|voice[\\/]|log\.txt|settings\.json)' } | Sort-Object { $_.Name } |
+        ForEach-Object { "$($_.Name) $((Get-FileHash -LiteralPath $_.Path).Hash)" }) -join "`n"
 }
 function Fresh {
     if (Test-Path $top) { Remove-Item $top -Recurse -Force }
@@ -37,6 +40,7 @@ function Stage {
     Set-Content "$new/licenses/New.txt" 'new'
     Set-Content "$app/update/version" '99.0.0' -NoNewline
     $script:after = State $new
+    if (-not $after) { throw 'Nothing to compare with' }
 }
 function Check-Mine { Check 'settings and the speech model are untouched' ((Get-Content "$app/settings.json") -match '0\.6' -and (Get-Content "$app/voice/model") -eq 'mine') }
 
