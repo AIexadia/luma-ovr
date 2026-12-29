@@ -1,6 +1,6 @@
 # Changelog
 
-## Next
+## 0.12.0
 
 - **Icon:** the app has a new one, a glowing curved screen. In the SteamVR dashboard it comes in your theme's colors.
 
