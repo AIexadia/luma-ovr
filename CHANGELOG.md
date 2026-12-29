@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.0
+
+- **Zoom:** both eyes now see the same enlarged window. It sits just below the spot it enlarges, which four corners mark. You can put it above instead, or hide the corners.
+
 ## 0.14.0
 
 - **Discord:** open a message in the wrist menu and press **Reply** to answer it with the app's keyboard. Enter sends it. Discord comes to the front for a moment while your reply is typed into the right chat, then your game gets the focus back. What was on your clipboard, and any message you had begun to write in Discord, come back too. It needs **Connect to Discord** to be on, under **Alerts** in the wrist menu's settings.
