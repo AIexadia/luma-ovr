@@ -562,7 +562,7 @@ impl App {
         let caption = Caption::default();
         let zoom = SharedWish::default();
         let widgets: Vec<Box<dyn Widget>> = vec![
-            Box::new(Keyboard::new(&saved(&config, "keyboard")).captioned(caption.clone()).hearing(voice)),
+            Box::new(Keyboard::new(&saved(&config, "keyboard")).captioned(caption.clone()).hearing(voice).replying(inbox.clone())),
             Box::new(Wrist::new(&saved(&config, "wrist"), inbox, crate::notify::clock).playing(deck, caption).measured_by(gauge)),
             Box::new(Gesture::new(&saved(&config, "gesture"))),
             Box::new(Gesture::zoom(&saved(&config, "zoom"), zoom.clone())),

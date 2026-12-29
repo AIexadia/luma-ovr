@@ -17,6 +17,8 @@ mod gauge;
 #[cfg(windows)]
 mod direct;
 #[cfg(windows)]
+mod desk;
+#[cfg(windows)]
 mod drag;
 #[cfg(windows)]
 mod gfx;

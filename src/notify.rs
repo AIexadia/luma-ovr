@@ -98,7 +98,7 @@ fn look(kept: &mut Option<UserNotificationListener>, others: &mut HashMap<(u32, 
         }
         if let Ok((title, text)) = read {
             let from = if is_discord(&app) { sender(&title) } else { title };
-            new.push(Message { id, from, app, text, at });
+            new.push(Message { id, from, app, text, at, chat: 0 });
         }
     }
     *others = still;

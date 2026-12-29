@@ -1,9 +1,11 @@
 //! The connection to the Discord app on this PC. What is said over it is in
 //! the library.
 
+use crate::desk::DiscordDesk;
 use crate::fetch;
 use luma_ovr::discord::{form, frame, talk, End, Frames, Host, Keys, Line};
 use luma_ovr::messages::{Direct, SharedInbox};
+use luma_ovr::reply::Desk;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::io::AsRawHandle;
@@ -16,7 +18,7 @@ use windows::Win32::Foundation::{LocalFree, HANDLE, HLOCAL};
 use windows::Win32::Security::Cryptography::{
     BCryptGenRandom, CryptProtectData, CryptUnprotectData, BCRYPT_USE_SYSTEM_PREFERRED_RNG, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
 };
-use windows::Win32::System::Pipes::PeekNamedPipe;
+use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, PeekNamedPipe};
 
 /// For finding out why a message did not show. It says when things happened,
 /// and never what a message says or who it is from.
@@ -32,7 +34,7 @@ pub fn note(what: &str) {
 /// Keeps the connection for as long as the person wants it.
 pub fn watch(inbox: &SharedInbox, folder: &Path) {
     let theirs = std::sync::Arc::downgrade(inbox);
-    let mut pc = Pc { file: folder.join("discord.key") };
+    let mut pc = Pc { file: folder.join("discord.key"), desk: DiscordDesk::new() };
     let spawned = std::thread::Builder::new().name("discord".into()).spawn(move || {
         let mut keys = pc.kept();
         while let Some(inbox) = theirs.upgrade() {
@@ -72,6 +74,7 @@ fn once(pc: &mut Pc, keys: &mut Keys, inbox: &SharedInbox) -> Duration {
         set(Direct::Closed);
         return Duration::from_secs(3);
     };
+    pc.desk.is_for(pipe.owner());
     match talk(&mut pipe, pc, keys, inbox) {
         End::Unwanted => SOON,
         End::Lost(why) => {
@@ -100,6 +103,13 @@ struct Pipe {
 impl Pipe {
     fn open(path: &str) -> io::Result<Pipe> {
         Ok(Pipe { file: OpenOptions::new().read(true).write(true).open(path)?, frames: Frames::default() })
+    }
+
+    /// The process at the other end, 0 if Windows does not say.
+    fn owner(&self) -> u32 {
+        let mut id = 0;
+        let _ = unsafe { GetNamedPipeServerProcessId(HANDLE(self.file.as_raw_handle()), &mut id) };
+        id
     }
 }
 
@@ -133,6 +143,7 @@ impl Line for Pipe {
 
 struct Pc {
     file: PathBuf,
+    desk: DiscordDesk,
 }
 
 impl Pc {
@@ -163,6 +174,10 @@ impl Host for Pc {
 
     fn note(&mut self, what: &str) {
         note(what);
+    }
+
+    fn desk(&mut self) -> &mut dyn Desk {
+        &mut self.desk
     }
 }
 
@@ -206,6 +221,7 @@ mod tests {
         assert!(!server.is_invalid());
         let mut line = Pipe::open(&path).unwrap();
         let mut app = unsafe { <File as std::os::windows::io::FromRawHandle>::from_raw_handle(server.0) };
+        assert_eq!(line.owner(), std::process::id());
         assert_eq!(line.receive(Duration::from_millis(50)).unwrap(), None);
         line.send(1, "hello").unwrap();
         let mut got = [0; 13];
@@ -225,7 +241,7 @@ mod tests {
     #[ignore]
     fn the_website_refuses_a_wrong_code() {
         let fields = [("grant_type", "refresh_token"), ("client_id", luma_ovr::discord::APP), ("refresh_token", "wrong")];
-        let (status, answer) = Pc { file: PathBuf::new() }.post("oauth2/token", &fields).unwrap();
+        let (status, answer) = Pc { file: PathBuf::new(), desk: DiscordDesk::new() }.post("oauth2/token", &fields).unwrap();
         println!("{status} {answer}");
         assert!((400..404).contains(&status) && answer.contains("invalid_grant"));
     }

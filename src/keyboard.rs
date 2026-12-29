@@ -4,6 +4,7 @@
 use crate::chatbox::{Caption, Chatbox, LIMIT};
 use crate::keys::{KeyDef, Line, Stroke, Typing};
 use crate::layout::{Layout, MINE, STEP};
+use crate::messages::{Chat, Post, SharedInbox};
 use crate::osc::{Link, VRCHAT};
 use crate::place::{Anchor, Leash, Placement};
 use crate::space::Pose;
@@ -31,6 +32,8 @@ const ECHO: usize = 200;
 const SEND_AFTER: f32 = 1.4;
 /// Seconds a problem with voice typing is shown.
 const COMPLAIN: f32 = 12.0;
+/// The most characters Discord takes in one message.
+const LONGEST: usize = 2000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -140,6 +143,14 @@ pub struct Keyboard {
     hover: [Option<Spot>; 2],
     pressed: [Option<Spot>; 2],
     chat: bool,
+    /// Writes a reply in this Discord chat. Never together with `chat`.
+    reply: Option<Chat>,
+    /// It typed for VRChat before that.
+    was_chat: bool,
+    /// What became of the last reply, and whether it is still on its way.
+    outcome: Option<(&'static str, bool)>,
+    sending: bool,
+    inbox: SharedInbox,
     chatbox: Chatbox,
     caption: Caption,
     link: Link,
@@ -209,6 +220,11 @@ impl Keyboard {
             hover: [None; 2],
             pressed: [None; 2],
             chat: false,
+            reply: None,
+            was_chat: false,
+            outcome: None,
+            sending: false,
+            inbox: SharedInbox::default(),
             chatbox: Chatbox::default(),
             caption: Caption::default(),
             link: Link::new(&saved.osc),
@@ -245,7 +261,8 @@ impl Keyboard {
             keys: &self.keys,
             typing: &self.typing,
             line: &self.line,
-            limit: self.chat.then_some(LIMIT),
+            limit: self.limit(),
+            vrchat: self.chat,
             mode: self.mode(),
             page: self.page,
             mic: Mic { on: self.listens(), speech: self.phase == Phase::Listening { speech: true } },
@@ -256,6 +273,11 @@ impl Keyboard {
             hover: self.hover,
             pressed: self.pressed,
         })
+    }
+
+    /// How much fits, where the line is kept until Enter.
+    fn limit(&self) -> Option<usize> {
+        if self.reply.is_some() { Some(LONGEST) } else { self.chat.then_some(LIMIT) }
     }
 
     fn mode(&self) -> Mode {
@@ -560,6 +582,9 @@ impl Keyboard {
             self.cut = !done;
             return;
         }
+        if self.sending {
+            return;
+        }
         // The new words replace the ones from the last time.
         let from = self.line.caret - self.spoken.min(self.line.caret);
         self.line.chars.drain(from..self.line.caret);
@@ -605,7 +630,11 @@ impl Keyboard {
         if n == 0 {
             return;
         }
-        if self.chat {
+        if self.reply.is_some() {
+            // Only Enter sends to a person.
+            self.line.chars.truncate(LONGEST);
+            self.line.caret = self.line.caret.min(LONGEST);
+        } else if self.chat {
             self.pause = self.saved.speech_sends.then_some(0.0);
         } else {
             let said = &self.line.chars[self.line.caret - n..self.line.caret];
@@ -642,7 +671,75 @@ impl Keyboard {
         self
     }
 
+    /// Writes the replies that the wrist menu asks for in here.
+    pub fn replying(mut self, inbox: SharedInbox) -> Keyboard {
+        self.inbox = inbox;
+        self
+    }
+
+    /// Starts a reply if one is asked for, and follows one on its way.
+    fn answer(&mut self, world: &World) {
+        let Ok(mut b) = self.inbox.lock() else { return };
+        let (wanted, post) = (b.reply_to.take(), if self.sending { b.posted() } else { Post::None });
+        drop(b);
+        if self.sending {
+            self.sending = matches!(post, Post::Waiting { .. } | Post::Sending);
+            self.outcome = match post {
+                Post::Sent(words) => {
+                    self.line.clear();
+                    Some((words, false))
+                }
+                Post::Unsent(words) => Some((words, true)),
+                _ => None,
+            };
+        }
+        let Some(chat) = wanted.filter(|_| !self.sending) else { return };
+        self.show(Page::Keys);
+        if self.reply.as_ref().is_none_or(|r| r.id != chat.id) {
+            let was = self.chat || self.reply.is_some() && self.was_chat;
+            self.set_chat(false);
+            self.was_chat = was;
+        }
+        self.reply = Some(chat);
+        self.outcome = None;
+        if self.saved.open && self.mode() == Mode::Free && !self.is_near(world.head) {
+            self.placement.put(in_front(world.head));
+        }
+    }
+
+    /// Hands the reply over. False if there is nothing to send.
+    fn send_reply(&mut self) -> bool {
+        let text = self.line.text().trim().to_string();
+        let (Some(chat), false) = (&self.reply, text.is_empty()) else { return false };
+        let Ok(mut b) = self.inbox.lock() else { return false };
+        b.send(chat.id, text);
+        self.sending = true;
+        self.outcome = None;
+        true
+    }
+
+    /// Goes back to what the keyboard did before the reply.
+    fn end_reply(&mut self) {
+        if self.reply.is_some() {
+            self.set_chat(self.was_chat);
+        }
+    }
+
+    fn is_near(&self, head: Pose) -> bool {
+        self.placement.pose().is_some_and(|p| {
+            let to = p.pos - head.pos;
+            to.length() < 1.2 && to.normalize_or_zero().dot(head.rot * Vec3::NEG_Z) > 0.3
+        })
+    }
+
     fn set_chat(&mut self, on: bool) {
+        if std::mem::take(&mut self.sending) {
+            if let Ok(mut b) = self.inbox.lock() {
+                b.call_back();
+            }
+        }
+        self.reply = None;
+        self.outcome = None;
         self.cut |= std::mem::take(&mut self.spoken) > 0;
         self.pause = None;
         self.chat = on;
@@ -662,7 +759,42 @@ impl Keyboard {
         let mods = s.mods();
         let words = mods.ctrl && !mods.alt && !mods.win;
         let shortcut = mods.ctrl || mods.alt || mods.win;
-        if self.chat {
+        if self.reply.is_some() {
+            if self.sending {
+                return false;
+            }
+            match s {
+                Stroke::Char { c, .. } if !shortcut => {
+                    if self.line.chars.len() >= LONGEST {
+                        return false;
+                    }
+                    self.line.insert(c);
+                    self.outcome = None;
+                    return true;
+                }
+                Stroke::Key { key, .. } if !shortcut || words => {
+                    if self.line.edit(key, words) {
+                        self.outcome = None;
+                        return true;
+                    }
+                    match key {
+                        Key::Enter => return self.send_reply(),
+                        Key::Escape if self.line.chars.is_empty() => {
+                            self.end_reply();
+                            return true;
+                        }
+                        Key::Escape => {
+                            self.line.clear();
+                            self.outcome = None;
+                            return true;
+                        }
+                        Key::Tab | Key::Up | Key::Down => return true,
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        } else if self.chat {
             match s {
                 Stroke::Char { c, .. } if !shortcut => {
                     if self.line.chars.len() >= LIMIT {
@@ -755,7 +887,17 @@ impl Keyboard {
         let missing = device.is_some_and(|d| world.find()(d).is_none());
         let unheard = self.chat && self.link.heard() == Some(false);
         self.warn = missing || unheard;
-        self.hint = if unheard {
+        self.hint = if let Some(chat) = &self.reply {
+            // Long names would push the rest out of sight.
+            let name: String = if chat.name.chars().count() > 28 { chat.name.chars().take(27).chain(['\u{2026}']).collect() } else { chat.name.clone() };
+            self.warn = self.outcome.is_some_and(|o| o.1);
+            match self.outcome {
+                Some((words, true)) => words.into(),
+                Some((words, false)) => format!("{words} Keep writing to {name}, or press Esc to stop."),
+                None if self.sending => format!("Sending to {name}. Discord comes to the front for a moment\u{2026}"),
+                None => format!("Replying to {name}. Enter sends it, Esc stops."),
+            }
+        } else if unheard {
             "VRChat isn't listening. In its action menu, open Options, then OSC, and turn it on.".into()
         } else if missing {
             format!("{} is off or can't be seen, so the keyboard waits here.", self.saved.device_label)
@@ -774,7 +916,7 @@ impl Keyboard {
             }
             .into()
         };
-        if let Some((words, bad)) = self.about_voice().filter(|_| !unheard) {
+        if let Some((words, bad)) = self.about_voice().filter(|_| !unheard && !self.sending && self.outcome.is_none()) {
             (self.hint, self.warn) = (words, bad);
         }
         match self.page {
@@ -798,6 +940,7 @@ impl Keyboard {
             Phase::Fetching(part) if self.listens() => format!("Downloading the speech model: {:.0}%. Press the microphone to stop.", part * 100.0),
             Phase::Failed(why) if self.complained < COMPLAIN => return Some((why.clone(), true)),
             _ if !self.listens() => return None,
+            Phase::Listening { .. } if self.reply.is_some() => "Listening. Press Enter to send your reply.".into(),
             Phase::Listening { .. } if !self.chat => "Listening. What you say is typed where the PC's cursor is.".into(),
             Phase::Listening { .. } if self.saved.speech_sends => "Listening. Pause for a moment to send what you said.".into(),
             Phase::Listening { .. } => "Listening. Press Enter to send what you said.".into(),
@@ -846,10 +989,7 @@ impl Widget for Keyboard {
 
     fn open(&mut self, head: Pose) {
         let again = std::mem::replace(&mut self.saved.open, true);
-        let near = self.placement.pose().is_some_and(|p| {
-            let to = p.pos - head.pos;
-            to.length() < 1.2 && to.normalize_or_zero().dot(head.rot * Vec3::NEG_Z) > 0.3
-        });
+        let near = self.is_near(head);
         if again || self.mode() == Mode::Free && !near {
             self.placement.put(in_front(head));
             self.grip = (self.mode() != Mode::Free).then_some(Grip::Here);
@@ -866,6 +1006,7 @@ impl Widget for Keyboard {
         self.spoken = 0;
         self.pause = None;
         self.show(Page::Keys);
+        self.end_reply();
         self.line.clear();
         self.chatbox.stop();
         self.over = [false; 2];
@@ -883,6 +1024,7 @@ impl Widget for Keyboard {
             self.warm_up();
         }
         self.talk(world.dt);
+        self.answer(world);
         self.move_along(world);
         for s in self.typing.tick(world.dt) {
             self.stroke(s, world.out);
@@ -1052,6 +1194,49 @@ mod tests {
         assert!(r.k.redraw().is_some());
         r.tap(Spot::Hide);
         assert!(!r.k.is_open() && r.k.pose().is_none());
+    }
+
+    #[test]
+    fn a_reply_waits_for_enter_and_is_kept_if_it_fails() {
+        let mut r = Rig::new(serde_json::Value::Null);
+        let inbox = r.k.inbox.clone();
+        let ask = |id| {
+            let mut b = inbox.lock().unwrap();
+            b.direct = crate::messages::Direct::On;
+            b.reply_to = Some(Chat { id, name: "Mika".into() });
+        };
+        r.k.open(r.head);
+        r.tap(Spot::VrChat);
+        ask(5);
+        r.run(1);
+        assert!(!r.k.chat && r.k.hint.contains("Mika"));
+        r.write("on my way");
+        assert_eq!((r.typed().as_str(), &inbox.lock().unwrap().post), ("", &Post::None), "nothing goes anywhere yet");
+        r.key(keys::Cap::Key(Key::Enter));
+        assert_eq!(inbox.lock().unwrap().take_post(), Some((5, "on my way".to_string())));
+        r.write("x");
+        r.run(1);
+        assert_eq!(r.k.line.text(), "on my way");
+        inbox.lock().unwrap().post = Post::Unsent("Not sent.");
+        r.run(1);
+        assert_eq!((r.k.line.text().as_str(), r.k.warn), ("on my way", true));
+        r.key(keys::Cap::Key(Key::Enter));
+        inbox.lock().unwrap().post = Post::Sent("Sent.");
+        r.run(1);
+        assert_eq!((r.k.line.text().as_str(), r.k.warn), ("", false));
+        // Closing it, or leaving, goes back to typing for VRChat.
+        r.write("b");
+        r.key(keys::Cap::Key(Key::Escape));
+        assert!(r.k.reply.is_some());
+        r.key(keys::Cap::Key(Key::Escape));
+        assert!(r.k.reply.is_none() && r.k.chat);
+        ask(6);
+        r.run(1);
+        r.write("hi");
+        r.key(keys::Cap::Key(Key::Enter));
+        r.tap(Spot::Hide);
+        assert_eq!(inbox.lock().unwrap().take_post(), None, "closed before it was taken, it is called back");
+        assert!(r.k.reply.is_none() && r.k.line.chars.is_empty());
     }
 
     #[test]

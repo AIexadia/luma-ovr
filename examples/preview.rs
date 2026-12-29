@@ -115,6 +115,7 @@ fn keyboard() {
         typing,
         line: &line,
         limit: Some(144),
+        vrchat: true,
         mode: Mode::Free,
         page: Page::Keys,
         mic: Mic::default(),
@@ -126,7 +127,7 @@ fn keyboard() {
         pressed: [None; 2],
     };
     let save = |name: &str, s: Scene| Board::new(s.keys, &s.theme).draw(&s).unwrap().save_png(format!("preview/{name}.png")).unwrap();
-    save("keyboard", Scene { limit: None, hint: "Stays where you put it. Grab the bar at the bottom to move it.", ..base(&typing) });
+    save("keyboard", Scene { limit: None, vrchat: false, hint: "Stays where you put it. Grab the bar at the bottom to move it.", ..base(&typing) });
     let shift = key(0.0, 3);
     for _ in 0..2 {
         shifted.press(0, &keys[shift]);

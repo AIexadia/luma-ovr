@@ -27,6 +27,9 @@ pub const ROWS: usize = 3;
 /// Messages and settings share this area.
 const LIST: Rect = Rect::new(RIGHT_X, ROWS_Y, RIGHT_W, 3.0 * ROW + 2.0 * 12.0);
 
+/// The button on an open message.
+const REPLY: Rect = Rect::new(LIST.x + LIST.w - 14.0 - 104.0, LIST.y + 12.0, 104.0, 46.0);
+
 const LOW: Rgba = [0xff, 0xb4, 0x54, 255];
 const FAINT: Rgba = [0xb4, 0xb7, 0xbc, 255];
 const DARK: Rgba = [0x12, 0x13, 0x16, 255];
@@ -64,6 +67,8 @@ pub enum Act {
     /// A visible message, counted from the top.
     Open(usize),
     Close,
+    /// Writes back to whoever sent the message that is open.
+    Reply,
     /// Opens Windows' page for notification access.
     Allow,
     Turn(Tab),
@@ -123,6 +128,8 @@ pub struct Row {
     pub from: String,
     pub text: String,
     pub age: String,
+    /// It can be answered.
+    pub reply: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -341,7 +348,12 @@ fn side_targets(v: &View, t: &mut Vec<(Act, Rect)>) {
     let page = match &v.side {
         Side::Messages { rows, .. } if rows.is_empty() && v.access == Access::Denied => return t.push((Act::Allow, LIST)),
         Side::Messages { rows, .. } => return t.extend((0..rows.len()).map(|i| (Act::Open(i), row(i)))),
-        Side::Message(_) => return t.push((Act::Close, LIST)),
+        Side::Message(m) => {
+            if m.reply {
+                t.push((Act::Reply, REPLY));
+            }
+            return t.push((Act::Close, LIST));
+        }
         Side::Paste(_) => return,
         Side::Settings(page) => page,
     };
@@ -584,7 +596,8 @@ impl Pen<'_> {
         self.c.circle(at(cx, cy).0, at(cx, cy).1, 23.0 * S, color);
         self.c.text_centered(Face::Body(700.0), 19.0 * S, at(cx, cy), DARK, &letter);
         let x = r.x + 74.0;
-        let room = r.x + r.w - 14.0 - x;
+        let reply = m.reply && matches!(self.v.side, Side::Message(_));
+        let room = if reply { REPLY.x } else { r.x + r.w } - 14.0 - x;
         let top = r.y + 23.0;
         let aw = self.text_right(Face::Body(400.0), 16.0, x + room, top, FAINT, &m.age);
         let from = Canvas::fit(Face::Body(600.0), 18.0 * S, (room - aw - 10.0) * S, &m.from);
@@ -594,6 +607,12 @@ impl Pen<'_> {
                 self.text(Face::Body(400.0), 18.0, r.x + 18.0, r.y + 84.0 + i as f32 * 26.0, SOFT, l);
             }
             self.text(Face::Body(400.0), 15.0, x, r.y + 47.0, FAINT, "Press to go back");
+            if reply {
+                let light = if self.hover(Act::Reply) { 72 } else { 38 };
+                self.c.flat(px(REPLY), 16.0 * S, [255, 255, 255, light]);
+                let (x, y) = REPLY.center();
+                self.c.text_centered(Face::Body(600.0), 18.0 * S, at(x, y), INK, "Reply");
+            }
         } else {
             let line = Canvas::fit(Face::Body(400.0), 18.0 * S, room * S, &m.text);
             self.text(Face::Body(400.0), 18.0, x, r.y + 47.0, SOFT, &line);
@@ -980,7 +999,7 @@ impl Part {
             Act::AddScreen | Act::Keyboard | Act::Paste | Act::Recenter | Act::LockAll | Act::HideAll => {
                 Part::Key(KEYS.iter().position(|k| *k == a).unwrap_or(0))
             }
-            Act::Mute | Act::Settings | Act::Open(_) | Act::Close | Act::Allow => Part::Side,
+            Act::Mute | Act::Settings | Act::Open(_) | Act::Close | Act::Reply | Act::Allow => Part::Side,
             Act::AllApps | Act::Direct | Act::App(_) | Act::MoreApps | Act::Edit(_) => Part::Side,
             Act::Turn(_) | Act::Hand(_) | Act::Always(_) | Act::Stats | Act::Reset => Part::Side,
             Act::AutoRecenter | Act::MenuBar | Act::WindowBars | Act::PlaceBar(_) | Act::PlaceWindowBars(_) => Part::Side,
@@ -1108,7 +1127,7 @@ mod tests {
     /// bits stay behind. Each step changes the view a little further.
     #[test]
     fn a_changed_part_looks_like_a_whole_new_picture() {
-        let row = |from: &str| Row { from: from.into(), text: "we moved to the rooftop map, come over ".repeat(6), age: "59 min".into() };
+        let row = |from: &str| Row { from: from.into(), text: "we moved to the rooftop map, come over ".repeat(6), age: "59 min".into(), reply: from == "Mika" };
         let bars = |n: usize| (0..n).map(|i| Bar { label: format!("A long tracker name {i}"), percent: 100 - 8 * i as u32, charging: i % 2 == 0 }).collect();
         let song = Song {
             title: "A song with a rather long title that needs cutting short".into(),

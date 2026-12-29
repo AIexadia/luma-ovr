@@ -110,8 +110,9 @@ pub struct Scene<'a> {
     pub keys: &'a [KeyDef],
     pub typing: &'a Typing,
     pub line: &'a Line,
-    /// The most characters the line can hold, while typing into VRChat.
+    /// The most characters the line can hold, if it waits for Enter.
     pub limit: Option<usize>,
+    pub vrchat: bool,
     pub mode: Mode,
     pub page: Page,
     pub mic: Mic,
@@ -314,7 +315,7 @@ fn cells(s: &Scene) -> Vec<Cell> {
                     let letter = if let Cap::Char(a, b) = cap { s.typing.letter(a, b) } else { ' ' };
                     Look::Key { cap, letter, state: state(spot, lit), dark: !matches!(cap, Cap::Char(..)), latch, accent: if lit { s.theme.accent } else { [0; 3] } }
                 }
-                Spot::VrChat => label("VRChat", s.limit.is_some()),
+                Spot::VrChat => label("VRChat", s.vrchat),
                 Spot::Paste => label("Paste to game", false),
                 Spot::Device => label(&Canvas::fit(BOLD, 22.0, r.w - 28.0, s.device), false),
                 Spot::Mic => sign(if s.mic.speech { icon::MIC_LOUD } else { icon::MIC }, s.mic.on),
@@ -618,6 +619,7 @@ mod tests {
                 typing: &typing,
                 line: &line,
                 limit: (step == 2).then_some(144),
+                vrchat: step == 2,
                 mode: if step < 3 { Mode::Free } else { Mode::Follow },
                 page: if step == 1 { Page::Edit { picked: Some(20), swapping: false } } else { Page::Keys },
                 mic: Mic { on: step == 2, speech: step == 2 },
@@ -647,7 +649,7 @@ mod tests {
             if shift {
                 typing.press(0, keys.iter().find(|k| k.cap == Cap::Mod(Sticky::Shift)).unwrap());
             }
-            let scene = Scene { theme: Theme::default(), bar: Some(Edge::Bottom), keys: &keys, typing: &typing, line: &Line::default(), limit: None, mode, page: Page::Keys, mic: Mic::default(), device: "", slack: 0.1, hint: "", warn: false, hover: [Some(Spot::Key(hover)), None], pressed: [None; 2] };
+            let scene = Scene { theme: Theme::default(), bar: Some(Edge::Bottom), keys: &keys, typing: &typing, line: &Line::default(), limit: None, vrchat: false, mode, page: Page::Keys, mic: Mic::default(), device: "", slack: 0.1, hint: "", warn: false, hover: [Some(Spot::Key(hover)), None], pressed: [None; 2] };
             let clock = std::time::Instant::now();
             board.draw(&scene);
             println!("{name} {:?}", clock.elapsed());

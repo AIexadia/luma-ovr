@@ -1,16 +1,19 @@
 //! Hears about new messages from the Discord app on this PC, over the local
 //! connection it offers to other programs. The person allows this once, in
-//! Discord. Nothing is sent to Discord except the wish to hear about messages.
+//! Discord. Nothing is sent to Discord except the wish to hear about messages,
+//! and to open the chat that the person replies in. The reply itself is typed
+//! into Discord as the person would.
 //!
 //! Discord tells about a message when it would notify, which it never does for
 //! the chat that is open. For single chats it can be asked to tell about every
 //! message, so the app asks that for each chat that has notified before.
 
-use crate::messages::{sender, Direct, Message, SharedInbox};
+use crate::messages::{sender, Direct, Message, Post, SharedInbox};
+use crate::reply::{same, write, Desk, Typed};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -107,6 +110,8 @@ pub trait Host {
     fn random(&mut self) -> [u8; 32];
     /// For the log: never a name, or what a message says.
     fn note(&mut self, what: &str);
+    /// For typing into the Discord app.
+    fn desk(&mut self) -> &mut dyn Desk;
 }
 
 /// Why it ended.
@@ -151,6 +156,8 @@ struct Talk<'a> {
     me: String,
     /// The chats it hears everything from.
     follows: HashMap<String, Place>,
+    /// Those of them where only messages to the person count.
+    quiet: HashSet<String>,
     /// Those to ask for next.
     next: VecDeque<String>,
     /// How people are called in private, by their numbers.
@@ -167,10 +174,18 @@ pub fn talk(line: &mut dyn Line, host: &mut dyn Host, keys: &mut Keys, inbox: &S
         events: VecDeque::new(),
         me: String::new(),
         follows: HashMap::new(),
+        quiet: HashSet::new(),
         next: VecDeque::new(),
         names: HashMap::new(),
     };
-    t.run(keys).err().unwrap_or(End::Unwanted)
+    let end = t.run(keys).err().unwrap_or(End::Unwanted);
+    if let Ok(mut b) = inbox.lock() {
+        // Nobody is left to send it.
+        if matches!(b.post, Post::Waiting { .. } | Post::Sending) {
+            b.post = Post::Unsent("Not sent: the connection to Discord ended. Press Enter to try again.");
+        }
+    }
+    end
 }
 
 fn seconds() -> u64 {
@@ -249,6 +264,7 @@ impl Talk<'_> {
             if let Ok(mut b) = self.inbox.lock() {
                 b.connected(SystemTime::now());
             }
+            self.reply(keys)?;
             if let Some(m) = self.events.pop_front() {
                 self.hear(&m, keys);
             } else if let Some(chat) = self.next.pop_front() {
@@ -332,6 +348,70 @@ impl Talk<'_> {
         Ok(())
     }
 
+    /// Sends the reply that waits, if there is one.
+    fn reply(&mut self, keys: &mut Keys) -> Result<(), End> {
+        let Some((chat, text)) = self.inbox.lock().ok().and_then(|mut b| b.take_post()) else { return Ok(()) };
+        let (post, note) = self.send(&chat.to_string(), &text, keys)?;
+        self.host.note(note);
+        if let Ok(mut b) = self.inbox.lock() {
+            b.post = post;
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, chat: &str, text: &str, keys: &mut Keys) -> Result<(Post, &'static str), End> {
+        const CLOSED: (Post, &str) = (Post::Unsent("Not sent: Discord didn't open that chat."), "a reply was not sent: Discord did not open the chat");
+        // Opening the chat may already bring Discord forward.
+        self.host.desk().remember();
+        // Discord stays silent about a chat that is open, which this one will
+        // be. Hearing from it also tells whether the reply arrived.
+        if !self.follows.contains_key(chat) {
+            let loud = self.next.iter().any(|c| c == chat);
+            self.follow(chat.into(), keys)?;
+            if !loud && matches!(self.follows.get(chat), Some(Place::Server(_))) {
+                self.quiet.insert(chat.into());
+            }
+        }
+        let Answer::Data(d) = self.quick("GET_CHANNEL", json!({ "channel_id": chat }), None)? else { return Ok(CLOSED) };
+        let link = format!("discord://-/channels/{}/{chat}", d["guild_id"].as_str().unwrap_or("@me"));
+        match self.quick("SELECT_TEXT_CHANNEL", json!({ "channel_id": chat, "timeout": 5 }), None)? {
+            Answer::Data(d) if d["id"] == chat => {}
+            _ => return Ok(CLOSED),
+        }
+        let (typed, left) = write(self.host.desk(), &link, text);
+        if left {
+            self.host.note("a draft in Discord could not be put back, and is on the clipboard");
+        }
+        Ok(match typed {
+            Typed::Gone | Typed::Unsure => match (self.arrives(chat, text)?, typed) {
+                (true, _) => (Post::Sent("Sent."), "a reply was sent, and Discord told about it"),
+                (_, Typed::Gone) => (Post::Sent("Handed to Discord, which hasn't confirmed it yet."), "a reply was typed into Discord, which did not tell about it"),
+                _ => (Post::Unsent("It may not have been sent. Look in Discord before you send it again."), "a reply may not have been sent: Discord lost the front"),
+            },
+            Typed::NoFront => (Post::Unsent("Not sent: Discord couldn't come to the front. Press Enter to try again."), "a reply was not sent: Discord did not get or keep the front"),
+            Typed::NotTaken => (Post::Unsent("Not sent: Discord didn't take it. Maybe you can't write in that chat right now."), "a reply was not sent: Discord's message box did not take it"),
+            Typed::NoClipboard => (Post::Unsent("Not sent: another app is using the clipboard. Press Enter to try again."), "a reply was not sent: the clipboard was in use"),
+        })
+    }
+
+    /// Waits for Discord to tell about the person's own message.
+    fn arrives(&mut self, chat: &str, text: &str) -> Result<bool, End> {
+        let (start, mut silent) = (Instant::now(), 0);
+        while silent < 16 && start.elapsed() < Duration::from_secs(6) {
+            let Some(m) = self.receive(Duration::from_millis(250))? else {
+                silent += 1;
+                continue;
+            };
+            let said = &m["data"]["message"];
+            let own = m["evt"] == "MESSAGE_CREATE" && m["data"]["channel_id"] == chat && said["author"]["id"] == self.me.as_str();
+            if own && same(said["content"].as_str().unwrap_or(""), text) {
+                return Ok(true);
+            }
+            self.events.push_back(m);
+        }
+        Ok(false)
+    }
+
     /// Asks to hear everything from a chat.
     fn follow(&mut self, chat: String, keys: &mut Keys) -> Result<(), End> {
         let Answer::Data(d) = self.quick("GET_CHANNEL", json!({ "channel_id": chat }), None)? else {
@@ -384,6 +464,12 @@ impl Talk<'_> {
             return;
         }
         let place = self.follows.get(chat).cloned();
+        if self.quiet.contains(chat) && !self.is_mention(m) {
+            if !notified {
+                return;
+            }
+            self.quiet.remove(chat);
+        }
         let from = if notified {
             let from = sender(d["title"].as_str().unwrap_or(""));
             if place == Some(Place::Private) {
@@ -405,7 +491,7 @@ impl Talk<'_> {
         // Discord's numbers begin with the time.
         let at = UNIX_EPOCH + Duration::from_millis((id >> 22) + 1_420_070_400_000);
         if let Ok(mut b) = self.inbox.lock() {
-            b.tell(Message { id: id as u32, app: "Discord".into(), from, text, at });
+            b.tell(Message { id: id as u32, app: "Discord".into(), from, text, at, chat: chat.parse().unwrap_or(0) });
         }
         self.host.note(if notified { "Discord told about a notification" } else { "Discord told about a message" });
         match place {
@@ -521,6 +607,7 @@ pub fn form(fields: &[(&str, &str)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reply::tests::Pretend;
 
     /// A pretend Discord app. Once nothing is left to tell, it is switched off.
     #[derive(Default)]
@@ -533,6 +620,7 @@ mod tests {
         not_a_tester: bool,
         expired: bool,
         pongs: u32,
+        keeps_shut: bool,
     }
 
     const FRIEND_CHAT: &str = "111111111111111111";
@@ -552,6 +640,8 @@ mod tests {
                         "AUTHORIZE" => yes(json!({ "code": "c0de" })),
                         "AUTHENTICATE" if std::mem::take(&mut self.expired) => no(4009, "Invalid token"),
                         "AUTHENTICATE" => yes(json!({ "user": { "id": "42" } })),
+                        "SELECT_TEXT_CHANNEL" if self.keeps_shut => no(4006, "no"),
+                        "SELECT_TEXT_CHANNEL" => yes(json!({ "id": m["args"]["channel_id"] })),
                         "GET_CHANNEL" if m["args"]["channel_id"] == FRIEND_CHAT => yes(json!({ "type": 1, "name": "" })),
                         "GET_CHANNEL" => yes(json!({ "type": 0, "name": "vr-night" })),
                         _ => yes(json!({})),
@@ -579,6 +669,7 @@ mod tests {
         kept: Option<Keys>,
         gone: bool,
         notes: Vec<String>,
+        desk: Pretend,
     }
 
     impl Host for Web {
@@ -598,6 +689,9 @@ mod tests {
         }
         fn note(&mut self, what: &str) {
             self.notes.push(what.into());
+        }
+        fn desk(&mut self) -> &mut dyn Desk {
+            &mut self.desk
         }
     }
 
@@ -681,6 +775,42 @@ mod tests {
         let mut app = App::default();
         assert_eq!(start(&mut app, &mut web, &mut keys, false), End::Unwanted);
         assert_eq!(app.heard[0]["cmd"], "AUTHENTICATE");
+    }
+
+    #[test]
+    fn a_reply_goes_into_the_chat_it_is_for() {
+        // Discord tells that it arrived, does not tell, or opens nothing.
+        for (tells, shut) in [(true, false), (false, false), (false, true)] {
+            let (mut app, mut web, mut keys) = (App { keeps_shut: shut, ..App::default() }, Web::default(), ready());
+            if tells {
+                app.news.push_back(event("MESSAGE_CREATE", "3", 9, "42", "", "on my way"));
+            }
+            app.news.push_back(event("MESSAGE_CREATE", "3", 10, "7", "", "chatter"));
+            let mut to_me = event("MESSAGE_CREATE", "3", 11, "7", "", "great");
+            to_me["data"]["message"]["mentions"] = json!([{ "id": "42" }]);
+            app.news.push_back(to_me);
+            {
+                let mut b = app.inbox.lock().unwrap();
+                b.direct = Direct::On;
+                b.send(3, "on my way".into());
+            }
+            start(&mut app, &mut web, &mut keys, false);
+            let opened: Vec<_> = app.heard.iter().filter(|m| m["cmd"] == "SELECT_TEXT_CHANNEL").map(|m| m["args"]["channel_id"].as_str().unwrap()).collect();
+            assert_eq!(opened, ["3"]);
+            let post = app.inbox.lock().unwrap().posted();
+            assert_eq!(web.desk.sent.len(), !shut as usize);
+            match (tells, shut) {
+                (true, _) => assert_eq!(post, Post::Sent("Sent.")),
+                (_, false) => assert!(matches!(post, Post::Sent(w) if w != "Sent.")),
+                _ => assert!(matches!(post, Post::Unsent(_))),
+            }
+            // In a busy channel only messages to the person count. (Waiting in
+            // vain ends the pretend news.)
+            if tells {
+                assert_eq!(told(&app), [("mika_01 in #vr-night".to_string(), "great".to_string())]);
+            }
+            assert!(web.notes.iter().all(|n| !n.contains("way")));
+        }
     }
 
     #[test]

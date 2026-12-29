@@ -388,7 +388,7 @@ impl Wrist {
         let row = |m: &crate::messages::Message| {
             let age = age(m.at, now);
             let age = if is_discord(&m.app) || m.from.is_empty() { age } else { format!("{} \u{b7} {age}", m.app) };
-            Row { from: if m.from.is_empty() { m.app.clone() } else { m.from.clone() }, text: m.text.clone(), age }
+            Row { from: if m.from.is_empty() { m.app.clone() } else { m.from.clone() }, text: m.text.clone(), age, reply: inbox.answers(m).is_some() }
         };
         if let Page::Message(id, at) = self.page {
             match inbox.messages.iter().find(|m| m.id == id && m.at == at) {
@@ -446,6 +446,17 @@ impl Wrist {
                 let n = self.scroll.round() as usize + i;
                 if let Some(m) = self.inbox.lock().ok().and_then(|b| b.messages.get(n).cloned()) {
                     self.page = Page::Message(m.id, m.at);
+                }
+                return;
+            }
+            Act::Reply => {
+                let Page::Message(id, at) = self.page else { return };
+                if let Ok(mut b) = self.inbox.lock() {
+                    let to = b.messages.iter().find(|m| m.id == id && m.at == at).and_then(|m| b.answers(m));
+                    if to.is_some() {
+                        b.reply_to = to;
+                        out.push(Command::OpenKeyboard);
+                    }
                 }
                 return;
             }
@@ -758,7 +769,7 @@ mod tests {
         fn mail(&mut self, ids: std::ops::Range<u32>) {
             let new = ids.map(|id| {
                 let at = SystemTime::UNIX_EPOCH + Duration::from_secs(id as u64);
-                Message { id, app: "Discord".into(), from: format!("p{id}"), text: "hello".into(), at }
+                Message { id, app: "Discord".into(), from: format!("p{id}"), text: "hello".into(), at, chat: 0 }
             });
             self.wrist.inbox.lock().unwrap().add(new.collect());
         }
@@ -830,6 +841,29 @@ mod tests {
         r.run(0.3);
         assert!(r.out.is_empty());
         assert_eq!(r.first_row(), "p4");
+    }
+
+    #[test]
+    fn a_message_from_discord_itself_can_be_answered() {
+        let mut r = Rig::new(serde_json::Value::Null);
+        r.mail(1..3);
+        {
+            let mut b = r.wrist.inbox.lock().unwrap();
+            b.messages[0].chat = 5;
+            b.connected(SystemTime::now());
+        }
+        r.run(0.5);
+        r.press(Act::Open(1));
+        assert!(matches!(&r.wrist.view.side, Side::Message(m) if !m.reply), "it came from Windows, which does not say where from");
+        r.press(Act::Close);
+        r.press(Act::Open(0));
+        r.out.clear();
+        r.press(Act::Reply);
+        assert!(r.out.contains(&Command::OpenKeyboard));
+        assert_eq!(r.wrist.inbox.lock().unwrap().reply_to.take(), Some(crate::messages::Chat { id: 5, name: "p2".into() }));
+        r.wrist.inbox.lock().unwrap().direct = Direct::Closed;
+        r.run(0.1);
+        assert!(matches!(&r.wrist.view.side, Side::Message(m) if !m.reply));
     }
 
     #[test]
@@ -920,7 +954,7 @@ mod tests {
     #[test]
     fn other_apps_are_listed_once_chosen() {
         let mut r = Rig::new(serde_json::Value::Null);
-        let steam = |id: u64| Message { id: id as u32, app: "Steam".into(), from: String::new(), text: "Ren is online".into(), at: SystemTime::now() };
+        let steam = |id: u64| Message { id: id as u32, app: "Steam".into(), from: String::new(), text: "Ren is online".into(), at: SystemTime::now(), chat: 0 };
         let look = |r: &Rig, id: u64| {
             // As the thread that asks Windows does.
             let mut b = r.wrist.inbox.lock().unwrap();
@@ -1135,6 +1169,7 @@ mod tests {
             from: from.into(),
             text: text.into(),
             at: now - Duration::from_secs(minutes * 60),
+            chat: 1,
         };
         let shot = |r: &mut Rig, name: &str| {
             r.run(0.3);
@@ -1176,6 +1211,8 @@ mod tests {
         r.wrist.deck.set_song(None);
         r.press(Act::Open(1));
         shot(&mut r, "message");
+        r.wrist.inbox.lock().unwrap().connected(SystemTime::now());
+        shot(&mut r, "message-reply");
         r.press(Act::Close);
         r.wrist.gauge.set(crate::stats::Stats { cpu: Some(23), gpu: Some(97), vram: Some(64), ram: Some(51) });
         r.press(Act::Settings);

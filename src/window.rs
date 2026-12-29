@@ -21,7 +21,7 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-fn process(w: HWND) -> u32 {
+pub fn process(w: HWND) -> u32 {
     let mut id = 0;
     unsafe { GetWindowThreadProcessId(w, Some(&mut id)) };
     id

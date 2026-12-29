@@ -146,6 +146,7 @@ pub enum Command {
     /// Opens the list of monitors and windows.
     AddScreen,
     ToggleKeyboard,
+    OpenKeyboard,
     ToggleLockAll,
     ToggleHideAll,
     /// The drag bar of the wrist menu.

@@ -4,10 +4,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Older messages are forgotten.
 const KEEP: usize = 30;
+/// A reply that Discord could not get by then is not sent anymore.
+const TOO_LATE: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
@@ -19,6 +21,29 @@ pub struct Message {
     pub from: String,
     pub text: String,
     pub at: SystemTime,
+    /// Discord's number for the chat it is in, 0 if not known.
+    pub chat: u64,
+}
+
+/// A chat to write in, and how to call it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chat {
+    pub id: u64,
+    pub name: String,
+}
+
+/// A reply on its way.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Post {
+    #[default]
+    None,
+    /// Nobody took it yet.
+    Waiting { chat: u64, text: String, since: Instant },
+    /// From here on it cannot be called back.
+    Sending,
+    Sent(&'static str),
+    /// Why not.
+    Unsent(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -84,6 +109,9 @@ pub struct Inbox {
     pub direct_wanted: bool,
     /// Set to have Discord ask the person for permission.
     pub direct_ask: bool,
+    /// Set to have the keyboard write a reply.
+    pub reply_to: Option<Chat>,
+    pub post: Post,
     /// From when to when it told about messages, so that Windows need not.
     told: Option<(SystemTime, SystemTime)>,
     /// Every app that had a notification, wanted or not.
@@ -102,6 +130,52 @@ impl Inbox {
             self.arrived += 1;
             self.messages.push_front(m);
             self.messages.truncate(KEEP);
+        }
+    }
+
+    /// Where the reply to a message goes. None if it cannot be answered.
+    pub fn answers(&self, m: &Message) -> Option<Chat> {
+        (self.direct == Direct::On && m.chat != 0).then(|| Chat { id: m.chat, name: m.from.clone() })
+    }
+
+    /// Hands a reply over to be sent.
+    pub fn send(&mut self, chat: u64, text: String) {
+        self.post = if self.direct == Direct::On {
+            Post::Waiting { chat, text, since: Instant::now() }
+        } else {
+            Post::Unsent("Not sent: the Discord app isn't connected right now.")
+        };
+    }
+
+    /// Takes the reply that is to be sent, if there is one.
+    pub fn take_post(&mut self) -> Option<(u64, String)> {
+        self.expire();
+        if !matches!(self.post, Post::Waiting { .. }) {
+            return None;
+        }
+        let Post::Waiting { chat, text, .. } = std::mem::replace(&mut self.post, Post::Sending) else { return None };
+        Some((chat, text))
+    }
+
+    fn expire(&mut self) {
+        if matches!(&self.post, Post::Waiting { since, .. } if since.elapsed() > TOO_LATE) {
+            self.post = Post::Unsent("Not sent: Discord didn't answer. Press Enter to try again.");
+        }
+    }
+
+    /// How it goes with the reply. The end of it is told once.
+    pub fn posted(&mut self) -> Post {
+        self.expire();
+        match &self.post {
+            Post::Sent(_) | Post::Unsent(_) => std::mem::take(&mut self.post),
+            other => other.clone(),
+        }
+    }
+
+    /// Calls the reply back, unless it is on its way already.
+    pub fn call_back(&mut self) {
+        if self.post != Post::Sending {
+            self.post = Post::None;
         }
     }
 
@@ -175,7 +249,7 @@ mod tests {
 
     fn message(id: u32, seconds: u64) -> Message {
         let at = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
-        Message { id, app: "Discord".into(), from: format!("p{id}"), text: String::new(), at }
+        Message { id, app: "Discord".into(), from: format!("p{id}"), text: String::new(), at, chat: 0 }
     }
 
     #[test]

@@ -856,6 +856,13 @@ impl Stage {
             }
             Command::AddScreen => self.act(Action::AddScreen, None, pc),
             Command::ToggleKeyboard => self.act(Action::ToggleKeyboard, None, pc),
+            Command::OpenKeyboard => {
+                let head = self.head;
+                if let Some(k) = self.widgets.iter_mut().find(|w| w.name() == "keyboard" && !w.is_open()) {
+                    k.open(head);
+                    self.put_away.clear();
+                }
+            }
             Command::TakePicture => self.act(Action::TakePicture, None, pc),
             Command::ToggleLockAll => self.act(Action::ToggleLockAll, None, pc),
             Command::ToggleHideAll => self.act(Action::ToggleHideAll, None, pc),

@@ -72,6 +72,11 @@ pub fn hold(vk: VIRTUAL_KEY, down: bool) {
     send(&[if down { press } else { release }]);
 }
 
+/// Taps a key, maybe with Ctrl, as one burst.
+pub fn chord(vk: VIRTUAL_KEY, ctrl: bool) {
+    send(&press(vk, Mods { ctrl, ..Mods::default() }));
+}
+
 pub fn char(c: char, mods: Mods) {
     send(&for_char(c, mods));
 }
