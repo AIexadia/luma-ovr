@@ -168,4 +168,5 @@ fn gesture() {
     v = View { theme: ui::READY[0].1, recorded: false, on: false, speeds: None, zoom: Some(ui::gesture::Zoom { open: true, lower: true, ..zoom }), ..v };
     save("zoom-open", &v);
     ui::gesture::tag(3.4, &v.theme).save_png("preview/zoom-tag.png").unwrap();
+    ui::gesture::spot(&v.theme).save_png("preview/zoom-spot.png").unwrap();
 }
