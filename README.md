@@ -126,6 +126,18 @@ window right over that spot would only show itself. In the menu you can put the
 window above the spot instead, change its size, hide the corners, steady the
 picture, and have it close when you lower your hands.
 
+Two more places cover the spot, so only one eye sees the window and the other
+one keeps the plain view:
+
+- **Center** is straight ahead. The right eye sees it, or the left if you switch
+  that on.
+- **Hand** floats above your right controller and enlarges what is behind it,
+  like a magnifying glass. The right eye sees it. One switch moves it to your
+  left hand and left eye.
+
+With both eyes open the two views can mix. Closing the other eye clears that up,
+and **Below** and **Above** never do it.
+
 The zoom enlarges what the game already drew, so it cannot bring out detail that
 was not there. A higher render resolution in SteamVR makes it sharper.
 

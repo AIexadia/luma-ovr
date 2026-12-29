@@ -2,7 +2,7 @@
 //! settings on a second half.
 use super::draw::*;
 use super::Theme;
-use crate::scope::{Look, FRAME_LINE, SHAPE};
+use crate::scope::{Look, Where, FRAME_LINE, SHAPE};
 use crate::tap::{Closeness, TAKES};
 use crate::widget::Edge;
 use tiny_skia::Pixmap;
@@ -16,9 +16,10 @@ const ASIDE: f32 = 620.0;
 const SLIDERS: [(Act, &str, f32); 2] = [(Act::Zoom, "Zoom", 188.0), (Act::Size, "Size of the window", 318.0)];
 /// Knob radius; its centre stays this far inside the track.
 const R: f32 = 24.0;
-const SIDES: [(bool, &str); 2] = [(false, "Below"), (true, "Above")];
+const PLACES: [(Where, &str); 4] = [(Where::Below, "Below"), (Where::Center, "Center"), (Where::Above, "Above"), (Where::Hand, "Hand")];
+/// What the first is called depends on where the window is.
 const SWITCHES: [(Act, &str); 3] =
-    [(Act::Frame, "Frame what is enlarged"), (Act::Steady, "Steady the picture"), (Act::Lower, "Close when I lower my hands")];
+    [(Act::Own, ""), (Act::Steady, "Steady the picture"), (Act::Lower, "Close when I lower my hands")];
 const CHOICES: [(Closeness, &str); 3] = [(Closeness::Loose, "Loose"), (Closeness::Close, "Close"), (Closeness::Exact, "Exact")];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,9 +34,9 @@ pub enum Act {
     // Only for the zoom.
     Zoom,
     Size,
-    /// Where the window is, seen from what it enlarges.
-    Above(bool),
-    Frame,
+    Where(Where),
+    /// The switch that goes with where the window is.
+    Own,
     Steady,
     Lower,
     /// Opens the zoom, or closes it.
@@ -122,8 +123,8 @@ fn targets(zoom: bool) -> Vec<(Act, Rect)> {
     t.extend((0..5).map(|i| (Act::PlaceBar(Edge::CHOICES[i]), Rect::new(well.x + 8.0 + i as f32 * w, well.y + 8.0, w, 74.0))));
     if zoom {
         t.extend(SLIDERS.map(|(a, _, y)| (a, Rect::new(RIGHT, y + 28.0, ASIDE, 60.0))));
-        let w = (ASIDE - 16.0) / 2.0;
-        t.extend((0..2).map(|i| (Act::Above(SIDES[i].0), Rect::new(RIGHT + 8.0 + i as f32 * w, 488.0, w, 74.0))));
+        let w = (ASIDE - 16.0) / 4.0;
+        t.extend((0..4).map(|i| (Act::Where(PLACES[i].0), Rect::new(RIGHT + 8.0 + i as f32 * w, 488.0, w, 74.0))));
         t.extend((0..3).map(|i| (SWITCHES[i].0, Rect::new(RIGHT, 594.0 + i as f32 * 104.0, ASIDE, 94.0))));
         t.push((Act::Look, Rect::new(RIGHT, 914.0, ASIDE, 108.0)));
     }
@@ -265,7 +266,7 @@ pub fn draw(v: &View) -> Pixmap {
                 c.text(Face::Body(600.0), 33.0, (x - w / 2.0 + 22.0, y), ink, text);
             }
             // Drawn with the rest of the zoom's half.
-            Act::Zoom | Act::Size | Act::Above(_) | Act::Frame | Act::Steady | Act::Lower => {}
+            Act::Zoom | Act::Size | Act::Where(_) | Act::Own | Act::Steady | Act::Lower => {}
         }
     }
     if let Some(edge) = v.bar {
@@ -293,23 +294,29 @@ fn draw_zoom(c: &mut Canvas, v: &View, z: &Zoom) {
     c.text(label, 31.0, (RIGHT, 444.0), INK, "Where the window is");
     c.well(Rect::new(RIGHT, 480.0, ASIDE, 90.0), 34.0);
     for (act, r) in targets(true) {
-        if let Act::Above(above) = act {
-            let on = z.look.above == above;
+        if let Act::Where(place) = act {
+            let on = z.look.place == place;
             if on {
                 c.flat(r, 26.0, INK);
             } else if live(act) {
                 c.flat(r, 26.0, [255, 255, 255, 26]);
             }
-            let name = if above { "Above" } else { "Below" };
+            let name = PLACES.iter().find(|p| p.0 == place).map_or("", |p| p.1);
             c.text_centered(strong, 29.0, r.center(), if on { [0x17, 0x18, 0x1b, 255] } else { SOFT }, name);
         }
         if let Some((_, name)) = SWITCHES.iter().find(|s| s.0 == act) {
             let on = match act {
-                Act::Frame => z.look.frame,
+                Act::Own => z.look.own(),
                 Act::Steady => z.look.steady,
                 _ => z.lower,
             };
             c.flat(r, 30.0, [255, 255, 255, if live(act) { 30 } else { 15 }]);
+            let name = match (act, z.look.place) {
+                (Act::Own, Where::Center) => "Show it to my left eye",
+                (Act::Own, Where::Hand) => "Use my left hand and eye",
+                (Act::Own, _) => "Frame what is enlarged",
+                _ => name,
+            };
             c.text(strong, 29.0, (r.x + 28.0, r.y + 47.0), INK, name);
             c.switch(r.x + r.w - 128.0, r.y + 17.0, on, v.theme.accent);
         }

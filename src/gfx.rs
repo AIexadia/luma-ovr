@@ -370,9 +370,20 @@ const CUTOUT: (f32, f32) = (168.0, 112.0);
 
 /// Taking pictures of the headset's view.
 impl Gfx {
-    /// Draws the zoom's window from one eye's view of `size` pixels.
-    pub fn magnify(&self, to: &Target, eye: &ID3D11ShaderResourceView, size: (u32, u32), light: bool, part: &glam::Mat3) {
-        let whole = [to.size.0 as f32, to.size.1 as f32];
+    pub fn clear(&self, to: &Target) {
+        unsafe { self.ctx.ClearRenderTargetView(&to.rtv, &[0.0; 4]) };
+    }
+
+    /// Draws the zoom's window from one eye's view of `size` pixels. `half`
+    /// draws in the left (true) or right half only, for one eye.
+    pub fn magnify(&self, to: &Target, half: Option<bool>, eye: &ID3D11ShaderResourceView, size: (u32, u32), light: bool, part: &glam::Mat3) {
+        let mut view = full(to.size);
+        if let Some(left) = half {
+            // Kept off the edges, or a line of it would show to the other eye.
+            view.TopLeftX = if left { 0.0 } else { view.Width / 2.0 } + EDGE;
+            view.Width = view.Width / 2.0 - 2.0 * EDGE;
+        }
+        let whole = [view.Width, view.Height];
         let row = |v: glam::Vec3, w: f32| [v.x, v.y, v.z, w];
         let k = Constants {
             size: whole,
@@ -381,7 +392,7 @@ impl Gfx {
             lens: [size.0 as f32, size.1 as f32, 0.0, 0.0],
             ..Default::default()
         };
-        self.draw(to, &self.scope, eye, full(to.size), k, false);
+        self.draw(to, &self.scope, eye, view, k, false);
     }
 
     /// Cuts `window` out of an eye's view. `light` says the view's values are
@@ -459,6 +470,9 @@ impl Gfx {
         }
     }
 }
+
+/// Pixels left empty beside the picture for one eye.
+const EDGE: f32 = 4.0;
 
 fn full(size: (u32, u32)) -> D3D11_VIEWPORT {
     D3D11_VIEWPORT { Width: size.0 as f32, Height: size.1 as f32, MaxDepth: 1.0, ..Default::default() }

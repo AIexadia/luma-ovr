@@ -362,6 +362,12 @@ impl Overlay {
         unsafe { call!(self.api, SetOverlayFlag, self.handle, f, true) };
     }
 
+    /// The left half of its picture is for the left eye, the right half for the
+    /// right one. Its width is then that of one half.
+    pub fn each_eye_its_half(&self) {
+        self.flag(VROverlayFlags::VROverlayFlags_SideBySide_Parallel);
+    }
+
     pub fn width(&self, metres: f32) {
         unsafe { call!(self.api, SetOverlayWidthInMeters, self.handle, metres) };
     }

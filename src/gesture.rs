@@ -3,7 +3,7 @@
 //! This is their menus and what they do; `tap` does the recognising.
 
 use crate::place::{Anchor, Placement};
-use crate::scope::{Look, SharedWish, ZOOMS};
+use crate::scope::{in_view, Look, SharedWish, Where, ZOOMS};
 use crate::space::Pose;
 use crate::tap::{at_eyes, Closeness, Miss, Pattern, Recording, Take, Tracker, TAKES};
 use crate::ui::gesture::{self as ui, Act, Tone, View, Zoom};
@@ -54,8 +54,10 @@ struct Scope {
     /// Close when the hands come down.
     lower: bool,
     open: bool,
-    /// Both hands are at the eyes, and seconds since they last were.
+    /// Both hands are at the eyes.
     held: bool,
+    /// Seconds since they last were, or since the hand that carries the window
+    /// was last in view.
     down: Option<f32>,
     /// The stick was let go of since. It may still be walking someone about.
     ready: bool,
@@ -154,7 +156,11 @@ impl Gesture {
             g.pattern = None;
         }
         let get = |k: &str| saved.get(k).cloned().unwrap_or_default();
-        let look = Look::deserialize(get("look")).unwrap_or_default().checked();
+        let mut look = Look::deserialize(get("look")).unwrap_or_default().checked();
+        // How versions before 0.17 kept it.
+        if get("look")["above"] == true && get("look")["place"].is_null() {
+            look.place = Where::Above;
+        }
         g.scope = Some(Scope { look, lower: get("lower").as_bool().unwrap_or(false), wish, ..Scope::default() });
         g
     }
@@ -293,8 +299,11 @@ impl Gesture {
             _ => {
                 let Some(s) = &mut self.scope else { return };
                 match a {
-                    Act::Above(above) => s.look.above = above,
-                    Act::Frame => s.look.frame = !s.look.frame,
+                    Act::Where(place) => s.look.place = place,
+                    Act::Own => {
+                        let own = s.look.own_mut();
+                        *own = !*own;
+                    }
                     Act::Steady => s.look.steady = !s.look.steady,
                     Act::Lower => s.lower = !s.lower,
                     Act::Look => return s.show(!s.open),
@@ -326,8 +335,9 @@ impl Gesture {
         let Some(s) = self.scope.as_mut() else { return };
         let was = s.held;
         s.held = s.open && at_eyes(world.head, hands, if was { 0.08 } else { 0.0 });
+        let carrier = hands[if s.look.left_hand { 0 } else { 1 }];
+        let up = s.held || (s.open && s.look.place == Where::Hand && in_view(world.head, carrier));
         if s.held {
-            s.down = Some(0.0);
             s.ready |= was && world.sticks.iter().all(|t| t.length() < 0.15);
             let push = world.sticks.map(|t| t.y).into_iter().max_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0);
             if s.ready && push.abs() > 0.2 {
@@ -336,6 +346,10 @@ impl Gesture {
             }
         } else {
             s.ready = false;
+        }
+        if up {
+            s.down = Some(0.0);
+        } else {
             if let Some(t) = &mut s.down {
                 *t += world.dt;
                 if s.open && s.lower && *t > LOWERED {
@@ -702,6 +716,28 @@ mod tests {
                 assert!(!r.looking(), "{head:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_window_over_a_hand_stays_while_that_hand_is_in_view() {
+        let mut r = Rig::zoom(&serde_json::json!({ "look": { "above": true } }));
+        let look = |r: &Rig| r.g.scope.as_ref().unwrap().look;
+        assert_eq!(look(&r).place, Where::Above, "as an older version kept it");
+        r.press(Act::Where(Where::Hand));
+        r.press(Act::Lower);
+        r.press(Act::Look);
+        let run = |r: &mut Rig, hands, n: usize| (0..n).for_each(|_| r.frame(0.011, hands, |g, w| g.tick(w)));
+        let at = |v| PEERING.then(Pose { pos: v, ..Pose::IDENTITY });
+        let (up, low) = (at(Vec3::new(0.15, -0.2, -0.45)), at(Vec3::new(0.2, -0.7, -0.1)));
+        run(&mut r, Some([PEERING; 2]), 20);
+        run(&mut r, Some([low, up]), 200);
+        assert!(r.looking() && !r.g.holds_hands(), "the game keeps its buttons");
+        r.press(Act::Own);
+        assert!(look(&r).left_hand && look(&r).frame && !look(&r).left_eye);
+        run(&mut r, Some([low, up]), 100);
+        assert!(!r.looking(), "the left hand is down");
+        let saved = r.g.save();
+        assert_eq!(look(&Rig::zoom(&saved)), look(&r));
     }
 
     #[test]
