@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.0
+
+- **Drag bars:** choose whether they sit at the bottom, top, left or right. The new **Bars** page in the wrist menu's settings has the default for all windows, and each window can have its own place in its own settings. The wrist menu's bar has a place of its own too. The switches that hide the bars moved to the same page.
+- **Keyboard:** its drag bar now goes away at once when you switch the bars off while the keyboard is open.
+
 ## 0.10.0
 
 - **Recenter:** a new button on the wrist menu brings every screen along when you turn around or sit down somewhere else, so what was in front of you is in front again. Turn on **Recenter when shown again** in the wrist menu's settings to have it happen whenever you show everything after hiding it.
