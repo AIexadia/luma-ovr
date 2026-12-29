@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.0
+
+- **Discord:** a reply can carry a picture. Press **Paste** on the keyboard while replying to add the picture from your clipboard, with or without text. You see a small version next to your text before you send it, and **Remove picture** takes it off again. **Paste** also adds copied text.
+- **Pictures:** every picture you take in VR now also goes on the clipboard, so you can paste it straight into a reply or any other program. To turn that off, set `photo_copy` to `false` in `settings.json`.
+
 ## 0.15.0
 
 - **Zoom:** both eyes now see the same enlarged window. It sits just below the spot it enlarges, which four corners mark. You can put it above instead, or hide the corners.

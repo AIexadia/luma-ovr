@@ -196,7 +196,9 @@ Once connected, open a message and press **Reply** to answer it with the app's
 keyboard. Nothing is sent until you press Enter. Discord then comes to the front
 for a moment while the app types your reply into that chat, and your game gets
 the focus back. What was on your clipboard, and any message you had begun to
-write in Discord, come back too.
+write in Discord, come back too. **Paste** on the keyboard adds the picture or
+text on your clipboard to the reply, and **Remove picture** takes a picture off
+again.
 
 Apart from replies you send this way, the app only listens. The
 permission and the numbers of your private chats are in `discord.key`, which only
