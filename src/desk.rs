@@ -1,6 +1,7 @@
 //! The part of a Discord reply that is typed on the PC. What is typed when is
 //! in the library.
 
+use crate::clip::Borrowed;
 use crate::{typing, window};
 use luma_ovr::config::Source;
 use luma_ovr::reply::{Desk, Press};
@@ -19,7 +20,7 @@ const TEXT: u32 = 13;
 const MOST: usize = 256 << 20;
 
 /// Everything on the clipboard, by the numbers of the formats.
-type Copies = Vec<(u32, Vec<u8>)>;
+pub type Copies = Vec<(u32, Vec<u8>)>;
 
 pub struct DiscordDesk {
     find: fn(u32) -> Option<HWND>,
@@ -29,7 +30,7 @@ pub struct DiscordDesk {
     before: HWND,
     /// Its window goes out of the way again, as it was.
     minimize: bool,
-    kept: Option<Copies>,
+    kept: Option<Borrowed>,
 }
 
 // Only numbers for windows, which any thread may use.
@@ -115,15 +116,16 @@ impl Desk for DiscordDesk {
     }
 
     fn copy(&mut self, text: &str) -> bool {
-        let Some(_open) = Clipboard::open() else { return false };
         if self.kept.is_none() {
-            self.kept = Some(keep());
+            self.kept = Borrowed::new();
         }
-        fill(&[(TEXT, text_bytes(text))])
+        self.kept.is_some() && Clipboard::open().is_some_and(|_open| fill(&[(TEXT, text_bytes(text))], false))
     }
 
     fn leave(&mut self, text: &str) {
-        self.kept = Some(vec![(TEXT, text_bytes(text))]);
+        if let Some(kept) = &mut self.kept {
+            kept.replace(vec![(TEXT, text_bytes(text))]);
+        }
     }
 
     fn pause(&mut self, time: Duration) {
@@ -131,11 +133,7 @@ impl Desk for DiscordDesk {
     }
 
     fn give_back(&mut self) {
-        if let Some(kept) = self.kept.take() {
-            if !Clipboard::open().is_some_and(|_open| fill(&kept)) {
-                crate::log_once("clipboard", "what was on the clipboard could not be put back");
-            }
-        }
+        self.kept = None;
         // If the person went somewhere else meanwhile, they stay there.
         if self.in_front() && self.before != self.window && !self.before.is_invalid() {
             for n in 0..50 {
@@ -155,10 +153,10 @@ impl Desk for DiscordDesk {
 }
 
 /// Closes it when dropped.
-struct Clipboard;
+pub struct Clipboard;
 
 impl Clipboard {
-    fn open() -> Option<Clipboard> {
+    pub fn open() -> Option<Clipboard> {
         for _ in 0..20 {
             if unsafe { OpenClipboard(None) }.is_ok() {
                 return Some(Clipboard);
@@ -180,7 +178,7 @@ fn text_bytes(text: &str) -> Vec<u8> {
 }
 
 /// One format from the open clipboard.
-fn read(format: u32) -> Option<Vec<u8>> {
+pub fn read(format: u32) -> Option<Vec<u8>> {
     unsafe {
         let m = HGLOBAL(GetClipboardData(format).ok()?.0);
         let len = GlobalSize(m);
@@ -195,7 +193,7 @@ fn read(format: u32) -> Option<Vec<u8>> {
 }
 
 /// All that is on the open clipboard, pictures and files too.
-fn keep() -> Copies {
+pub fn keep() -> Copies {
     let mut all = Copies::new();
     let mut size = 0;
     let mut format = 0;
@@ -215,8 +213,9 @@ fn keep() -> Copies {
     }
 }
 
-/// Replaces what is on the open clipboard.
-fn fill(all: &[(u32, Vec<u8>)]) -> bool {
+/// Replaces what is on the open clipboard. `history` lets Windows' clipboard
+/// history have it.
+pub fn fill(all: &[(u32, Vec<u8>)], history: bool) -> bool {
     let put = |format: u32, bytes: &[u8]| unsafe {
         let Ok(m) = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1)) else { return false };
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), GlobalLock(m) as *mut u8, bytes.len());
@@ -231,8 +230,9 @@ fn fill(all: &[(u32, Vec<u8>)]) -> bool {
         return false;
     }
     let done = all.iter().fold(true, |ok, (f, b)| put(*f, b) && ok);
-    // Keeps it out of Windows' clipboard history.
-    put(unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) }, &[0]);
+    if !history {
+        put(unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) }, &[0]);
+    }
     done
 }
 
@@ -269,7 +269,7 @@ mod tests {
         let odd = unsafe { RegisterClipboardFormatW(w!("Luma OVR test")) };
         {
             let _open = Clipboard::open().unwrap();
-            assert!(fill(&[(TEXT, text_bytes("mine")), (odd, vec![1, 2, 3])]));
+            assert!(fill(&[(TEXT, text_bytes("mine")), (odd, vec![1, 2, 3])], false));
         }
         window::activate(game);
         let mut sent = Vec::new();

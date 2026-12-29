@@ -363,6 +363,23 @@ pub fn pixels(w: &Window, eye: (u32, u32), shape: Vec2) -> (u32, u32) {
     (side(shape.x), side(shape.y))
 }
 
+/// A picture the way Windows' clipboard wants it: a header, then the rows from
+/// the bottom up in blue, green, red, each filled up to four bytes.
+pub fn dib((w, h): (u32, u32), rgba: &[u8]) -> Vec<u8> {
+    let row = (w as usize * 3).next_multiple_of(4);
+    let pixels = row * h as usize;
+    let mut out = Vec::with_capacity(40 + pixels);
+    // Size of the header, width, height, one plane of 24 bits, not packed.
+    for n in [40, w, h, 1 | 24 << 16, 0, pixels as u32, 0, 0, 0, 0] {
+        out.extend(n.to_le_bytes());
+    }
+    for line in rgba.chunks_exact(w as usize * 4).rev() {
+        out.extend(line.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]));
+        out.resize(out.len().next_multiple_of(4), 0);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,6 +474,15 @@ mod tests {
         for turn in [[half_turn, Quat::IDENTITY], [half_turn; 2]] {
             assert_eq!(run(&mut Framer::default(), &turn_palms(base, turn), 3.0), []);
         }
+    }
+
+    #[test]
+    fn a_copied_picture_has_its_rows_from_the_bottom_up() {
+        let d = dib((1, 2), &[1, 2, 3, 255, 4, 5, 6, 255]);
+        assert_eq!(d.len(), 48);
+        assert_eq!(d[..16], [40, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 0, 24, 0]);
+        assert_eq!(d[20], 8);
+        assert_eq!(d[40..], [6, 5, 4, 0, 3, 2, 1, 0]);
     }
 
     #[test]

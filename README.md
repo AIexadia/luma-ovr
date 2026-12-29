@@ -218,8 +218,10 @@ The gesture needs controllers that sense fingers, such as Index. With any
 controller, **Take picture** in the dashboard tab opens the frame too; close
 the dashboard and hold up both hands.
 
-Pictures are saved as PNG in `Pictures\Luma OVR`. In `settings.json`,
-`photo_folder` changes that, `photo_gesture` turns the gesture off, and
+Pictures are saved as PNG in `Pictures\Luma OVR`, and the latest one is also on
+the clipboard, so Ctrl+V pastes it into Discord and other programs. In
+`settings.json`, `photo_folder` changes the folder, `photo_copy` turns the
+copying off, `photo_gesture` turns the gesture off, and
 `photo_left_eye` takes pictures from the left eye instead of the right.
 
 ## Good to know

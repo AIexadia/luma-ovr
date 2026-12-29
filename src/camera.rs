@@ -98,7 +98,9 @@ pub struct Camera {
     printed: Option<Print>,
     /// A picture about to be taken, and frames left until then.
     shot: Option<(Frame, u32)>,
-    saving: Vec<JoinHandle<Result<(), String>>>,
+    /// Each says whether the picture was also copied.
+    saving: Vec<JoinHandle<Result<bool, String>>>,
+    taken: u32,
     theme: Option<Theme>,
     hinted: Option<(Hint, Theme)>,
 }
@@ -126,6 +128,7 @@ impl Camera {
             printed: None,
             shot: None,
             saving: Vec::new(),
+            taken: 0,
             theme: None,
             hinted: None,
         })
@@ -251,17 +254,23 @@ impl Camera {
         self.printed = Some(Print { picture: Some(picture), from: frame, age: 0.0 });
         let (folder, size) = (config.photo_folder.clone(), photo.size);
         // Packing a large picture takes too long for one frame.
-        self.saving.push(std::thread::spawn(move || save(&folder, size, data)));
-        self.say(Hint::Saved, config.theme);
+        self.taken += 1;
+        let copy = config.photo_copy.then_some(self.taken);
+        self.saving.push(std::thread::spawn(move || save(&folder, size, data, copy)));
+        self.say(if config.photo_copy { Hint::Copied } else { Hint::Saved }, config.theme);
         Ok(())
     }
 
     /// The finished picture shrinks out of the way, then fades.
     fn draw_print(&mut self, theme: Theme, dt: f32) {
         while let Some(i) = self.saving.iter().position(|s| s.is_finished()) {
-            if let Err(e) = self.saving.swap_remove(i).join().unwrap_or_else(|_| Err("saving crashed".into())) {
-                crate::log(&format!("picture was not saved: {e}"));
-                self.say(Hint::Failed, theme);
+            match self.saving.swap_remove(i).join().unwrap_or_else(|_| Err("saving crashed".into())) {
+                Ok(true) => {}
+                Ok(false) => self.say(Hint::Saved, theme),
+                Err(e) => {
+                    crate::log(&format!("picture was not saved: {e}"));
+                    self.say(Hint::Failed, theme);
+                }
             }
         }
         let Some(p) = &mut self.printed else { return };
@@ -323,13 +332,22 @@ impl Drop for Camera {
     }
 }
 
-fn save(folder: &str, size: (u32, u32), data: Vec<u8>) -> Result<(), String> {
+/// Writes the picture's file, and copies it if it has a number to `copy` under.
+/// Returns whether it was copied.
+fn save(folder: &str, (w, h): (u32, u32), data: Vec<u8>, copy: Option<u32>) -> Result<bool, String> {
+    let size = tiny_skia::IntSize::from_wh(w, h).ok_or("empty picture")?;
+    let picture = tiny_skia::Pixmap::from_vec(data, size).ok_or("wrong picture size")?;
+    let png = picture.encode_png().map_err(|e| e.to_string())?;
+    // First, so that it is there even if the disk is full.
+    let copied = copy.is_some_and(|order| crate::clip::copy_picture(order, (w, h), picture.data(), &png));
+    if copy.is_some() && !copied {
+        crate::log("picture: the clipboard could not be used");
+    }
     let folder = if folder.is_empty() { usual(&pictures()?) } else { PathBuf::from(folder) };
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let size = tiny_skia::IntSize::from_wh(size.0, size.1).ok_or("empty picture")?;
-    let png = tiny_skia::Pixmap::from_vec(data, size).ok_or("wrong picture size")?.encode_png().map_err(|e| e.to_string())?;
     let file = free_name(&folder);
-    std::fs::write(&file, png).map_err(|e| format!("{}: {e}", file.display()))
+    std::fs::write(&file, png).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(copied)
 }
 
 /// Where pictures go unless told otherwise. The folder from when the app was
@@ -372,7 +390,7 @@ mod tests {
         assert!(pictures().is_ok());
         let dir = std::env::temp_dir().join(format!("luma-ovr-photos-{}", std::process::id()));
         for _ in 0..3 {
-            save(&dir.to_string_lossy(), (2, 1), vec![200, 100, 50, 255, 0, 0, 0, 255]).unwrap();
+            save(&dir.to_string_lossy(), (2, 1), vec![200, 100, 50, 255, 0, 0, 0, 255], None).unwrap();
         }
         let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()).collect();
         assert_eq!(files.len(), 3);
