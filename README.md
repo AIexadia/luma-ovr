@@ -102,6 +102,20 @@ menu, the keyboard and the pointers. Pick a ready-made theme, or move the slider
 to mix your own accent and glass. What you mix is kept as **Yours**, also while
 you try another one. Words stay readable with any color.
 
+### Updates
+
+New versions come by themselves. The app looks for one shortly after it starts
+and every six hours, downloads it in the background and puts it in place when you
+close the app, so nothing interrupts your game. **Updates** in the dashboard tab
+shows what is new, has a button to restart into the new version right away, and a
+switch to turn all of this off. With it off, the app only looks when you press the
+button. Settings, layouts and the speech model stay as they are.
+
+Updates come from this page's releases, and only the files that belong to the app
+are replaced. A download that is not exactly the released file is thrown away. If
+an update cannot be put in place, or is interrupted, the version you have keeps
+working and the next start tries again.
+
 ### Wrist menu
 
 Turn your left wrist towards your face, as if to check a watch. The menu shows
@@ -199,7 +213,8 @@ character of a key, as on real keyboards of those layouts.
 
 ## Build it
 
-`cargo build --release` on Windows. `cargo run --example preview` draws the
+`cargo build --release` on Windows. If you make your own version of the app, put
+your repository in `RELEASES` in `src/update.rs`, or it updates to this one. `cargo run --example preview` draws the
 app's panels to `preview/` on any system.
 
 SteamVR bindings in `src/openvr_sys.rs` are generated from `openvr_capi.h` with

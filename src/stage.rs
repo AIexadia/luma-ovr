@@ -9,6 +9,7 @@ use crate::place::{Anchor, Placement};
 use crate::pointer::{ClickSteady, Fresh, Squeeze, Wheel};
 use crate::snap::snap;
 use crate::space::{beam_pose, hit_curved, hit_panel, hit_plane, Hit, Pose, Ray};
+use crate::update::{Now, Phase, SharedUpdates, Wish};
 use crate::ui::{self, mixing, Action, Mix, Mixer, Theme, Choice, Dashboard, Panel, Picker, Settings, Stays, Toolbar, Touch, View};
 use crate::widget::{Command, Device, Key, Mods, Pointer, Status, Widget, World};
 use glam::{Quat, Vec2, Vec3};
@@ -307,6 +308,9 @@ pub struct Stage {
     tab_pressed: Option<Action>,
     /// Set while the dashboard shows the page of colors.
     mixer: Option<Mixer>,
+    updates: SharedUpdates,
+    /// Set while the dashboard shows the page about new versions.
+    updates_page: Option<usize>,
     hidden: bool,
     saving: bool,
     notice: Option<(String, f32)>,
@@ -352,6 +356,8 @@ impl Stage {
             tab_at: None,
             tab_pressed: None,
             mixer: None,
+            updates: SharedUpdates::default(),
+            updates_page: None,
             hidden: false,
             saving: false,
             notice: None,
@@ -377,6 +383,12 @@ impl Stage {
             s.pictures.push((Layer::Dot(i), ui::dot(&s.config.theme)));
         }
         s
+    }
+
+    /// Lets the dashboard show and steer updates of the app.
+    pub fn updating(mut self, updates: SharedUpdates) -> Stage {
+        self.updates = updates;
+        self
     }
 
     fn add(&mut self, c: ScreenConfig) -> u64 {
@@ -418,7 +430,7 @@ impl Stage {
     }
 
     pub fn quit(&self) -> bool {
-        self.quit
+        self.quit || self.updates.restart_due()
     }
 
     /// The settings to write now, if something changed a little while ago.
@@ -1334,6 +1346,30 @@ impl Stage {
                 self.config.own_theme = Some(m.theme);
                 self.dress(m.theme);
             }
+            Action::ToggleUpdates => {
+                self.updates_page = self.updates_page.is_none().then_some(0);
+                self.updates.change(|n| n.updated = false);
+                return;
+            }
+            Action::MoreNews => {
+                self.updates_page = self.updates_page.map(|p| p + 1);
+                return;
+            }
+            Action::ToggleAutoUpdate => {
+                self.config.auto_update = !self.config.auto_update;
+                self.updates.set_auto(self.config.auto_update);
+                if self.config.auto_update {
+                    self.updates.ask(Wish::Look);
+                }
+            }
+            Action::UpdateNow => {
+                match self.updates.now().phase {
+                    Phase::Looking | Phase::Fetching(_) => {}
+                    Phase::Found | Phase::Ready => self.updates.get_now(),
+                    _ => self.updates.ask(Wish::Look),
+                }
+                return;
+            }
             Action::Quit => self.quit = true,
         }
         self.changed();
@@ -1538,6 +1574,9 @@ impl Stage {
             layouts: std::array::from_fn(|i| self.config.layouts[i].is_some()),
             saving: self.saving,
             autostart: self.autostart,
+            updates: self.updates_page,
+            update: if self.hands_taken { self.updates.now() } else { Now::default() },
+            auto_update: self.config.auto_update,
             notice,
         }
     }

@@ -1,6 +1,6 @@
 use super::draw::*;
 use super::theme::READY;
-use super::{mixing, Action, Panel, Touch, View};
+use super::{mixing, updates, Action, Panel, Touch, View};
 use crate::config::LAYOUTS;
 use tiny_skia::Pixmap;
 
@@ -17,6 +17,9 @@ impl Panel for Dashboard {
         if view.mixer.is_some() {
             return mixing::targets(view);
         }
+        if view.updates.is_some() {
+            return updates::targets(view);
+        }
         let big = [Action::BringHere, Action::AddScreen, Action::ToggleKeyboard, Action::TakePicture, Action::ToggleHideAll, Action::ToggleLockAll];
         let mut t: Vec<_> =
             big.into_iter().enumerate().map(|(i, a)| (a, Rect::new(LEFT + i as f32 * 222.0, 270.0, 206.0, 210.0))).collect();
@@ -26,6 +29,7 @@ impl Panel for Dashboard {
         t.push((Action::OpenZoom, Rect::new(1234.0, 548.0, 176.0, 92.0)));
         t.push((Action::ToggleTheme, Rect::new(330.0, 724.0, 552.0, 92.0)));
         t.push((Action::ToggleAutostart, Rect::new(906.0, 716.0, 290.0, 108.0)));
+        t.push((Action::ToggleUpdates, updates::OPEN));
         t.push((Action::Quit, Rect::new(1216.0, 724.0, 194.0, 92.0)));
         t
     }
@@ -34,6 +38,10 @@ impl Panel for Dashboard {
         let mut c = Canvas::plates(Self::SIZE.0, Self::SIZE.1, &view.theme, &[(Rect::new(24.0, 24.0, 1452.0, 900.0), 72.0, false)]);
         if let Some(m) = &view.mixer {
             mixing::draw(&mut c, view, m, touch);
+            return c.finish();
+        }
+        if let Some(page) = view.updates {
+            updates::draw(&mut c, view, page, touch);
             return c.finish();
         }
         c.text(Face::Title(400.0), 60.0, (LEFT, 118.0), INK, "Luma OVR");
@@ -99,6 +107,15 @@ impl Panel for Dashboard {
                     let w = Canvas::text_width(Face::Body(600.0), 30.0, label);
                     c.icon(path, (x - w / 2.0 - 8.0, y), 34.0, ink);
                     c.text(Face::Body(600.0), 30.0, (x - w / 2.0 + 20.0, y), ink, label);
+                }
+                Action::ToggleUpdates => {
+                    let (label, news) = updates::label(view);
+                    let on = news.then_some(view.theme.accent);
+                    let ink = on.map_or(INK, ink_on);
+                    let (x, y) = c.key(r, 28.0, key_state(touch, action, on)).center();
+                    let w = Canvas::text_width(Face::Body(600.0), 30.0, &label);
+                    c.icon(icon::UPDATE, (x - w / 2.0 - 8.0, y), 34.0, ink);
+                    c.text(Face::Body(600.0), 30.0, (x - w / 2.0 + 20.0, y), ink, &label);
                 }
                 Action::ToggleAutostart => {
                     c.flat(r, 34.0, [255, 255, 255, if touch.hovers(action) { 30 } else { 15 }]);

@@ -11,6 +11,7 @@ pub mod photo;
 mod settings;
 pub mod theme;
 mod toolbar;
+pub mod updates;
 pub mod wrist;
 
 pub use dashboard::Dashboard;
@@ -22,6 +23,7 @@ pub use toolbar::Toolbar;
 
 use crate::config::{Knob, ScreenConfig, LAYOUTS};
 use crate::place::Anchor;
+use crate::update::Now;
 use crate::widget::Status;
 use tiny_skia::Pixmap;
 
@@ -66,6 +68,12 @@ pub enum Action {
     ReadyTheme(usize),
     OwnTheme,
     Mix(Mix),
+    /// Opens the page about new versions, and leads back.
+    ToggleUpdates,
+    ToggleAutoUpdate,
+    /// Looks for a new version, gets it or restarts into it, whatever comes next.
+    UpdateNow,
+    MoreNews,
     Quit,
 }
 
@@ -128,6 +136,11 @@ pub struct View {
     /// The next layout pressed is saved over.
     pub saving: bool,
     pub autostart: bool,
+    /// While the page about new versions is open: how far its text was turned.
+    pub updates: Option<usize>,
+    /// Only filled in while the dashboard is open.
+    pub update: Now,
+    pub auto_update: bool,
     /// Something that went wrong, in words the person can act on.
     pub notice: Option<String>,
 }
@@ -192,6 +205,7 @@ pub fn app_icon(theme: &Theme) -> Pixmap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update::{Offer, Phase};
 
     fn check<P: Panel>(p: P, v: &View) {
         let t = p.targets(v);
@@ -216,6 +230,10 @@ mod tests {
             check(Picker, &v);
             check(Dashboard, &v);
             check(Dashboard, &View { mixer: Some(Mixer::new(Theme::default())), own_theme: Some(Theme::default()), ..View::default() });
+            for update in [Now::default(), Now { offer: Some(Offer::example()), phase: Phase::Ready, ..Now::default() }] {
+                check(Dashboard, &View { updates: Some(1), update: update.clone(), ..View::default() });
+                check(Dashboard, &View { update, ..View::default() });
+            }
             v = View::default();
         }
     }

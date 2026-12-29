@@ -2,15 +2,14 @@
 //! Between uses this is one sleeping thread. Nothing that is said is ever
 //! logged, saved or sent anywhere from here.
 
-use std::io;
+use crate::fetch::Download;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use luma_ovr::speech::{self, Engine};
 use luma_ovr::voice::{Listener, Phase, SharedVoice, Voice, Wish, RATE};
-use windows::core::{w, Result, HSTRING};
+use windows::core::{Result, HSTRING};
 use windows::Win32::Media::Audio::*;
-use windows::Win32::Networking::WinInet::*;
 use windows::Win32::Storage::FileSystem::GetShortPathNameW;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
@@ -224,55 +223,6 @@ impl Microphone {
 impl Drop for Microphone {
     fn drop(&mut self) {
         let _ = unsafe { self.client.Stop() };
-    }
-}
-
-/// A file on the web, read with the settings Windows has for that.
-struct Download {
-    session: *mut core::ffi::c_void,
-    file: *mut core::ffi::c_void,
-}
-
-impl Download {
-    fn open(url: &str) -> io::Result<Download> {
-        unsafe {
-            let session = InternetOpenW(w!("speech-model-download"), INTERNET_OPEN_TYPE_PRECONFIG.0, None, None, 0);
-            if session.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let flags = INTERNET_FLAG_SECURE | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_UI | INTERNET_FLAG_NO_COOKIES;
-            let file = InternetOpenUrlW(session, &HSTRING::from(url), None, flags, None);
-            let d = Download { session, file };
-            if d.file.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let (mut status, mut size) = (0u32, 4u32);
-            HttpQueryInfoW(d.file, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, Some(&mut status as *mut _ as *mut _), &mut size, None)?;
-            if status != 200 {
-                return Err(io::Error::other(format!("the server answered {status}")));
-            }
-            Ok(d)
-        }
-    }
-}
-
-impl io::Read for Download {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let mut n = 0;
-        unsafe { InternetReadFile(self.file, buf.as_mut_ptr() as *mut _, buf.len() as u32, &mut n) }?;
-        Ok(n as usize)
-    }
-}
-
-impl Drop for Download {
-    fn drop(&mut self) {
-        unsafe {
-            for h in [self.file, self.session] {
-                if !h.is_null() {
-                    let _ = InternetCloseHandle(h);
-                }
-            }
-        }
     }
 }
 

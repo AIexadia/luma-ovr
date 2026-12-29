@@ -1044,3 +1044,39 @@ fn a_theme_is_picked_mixed_and_kept() {
     tab(&mut s, vec![Tab::Move(own), Tab::Down(own), Tab::Up]);
     assert_eq!(s.stage.config().theme, mine);
 }
+
+#[test]
+fn updates_are_steered_from_the_dashboard() {
+    use luma_ovr::update::{Offer, Phase, SharedUpdates, Wish};
+    use std::time::Duration;
+    let updates = SharedUpdates::default();
+    updates.set_auto(true);
+    let mut s = Sim::new();
+    s.stage = Stage::new(Config::default(), Vec::new(), false).updating(updates.clone());
+    s.run(30);
+    let press = |s: &mut Sim, page: Option<usize>, a| {
+        let v = View { updates: page, update: updates.now(), ..View::default() };
+        let r = Dashboard.targets(&v).into_iter().find(|t| t.0 == a).unwrap().1;
+        let at = Vec2::new(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        s.dashboard = true;
+        s.tab = vec![Tab::Move(at), Tab::Down(at), Tab::Up];
+        s.run(2);
+    };
+    updates.change(|n| n.updated = true);
+    press(&mut s, None, Action::ToggleUpdates);
+    assert!(!updates.now().updated, "seen");
+    let asked = || updates.wait(Duration::ZERO);
+    press(&mut s, Some(0), Action::ToggleAutoUpdate);
+    assert_eq!((updates.auto(), s.stage.config().auto_update, asked()), (false, false, None));
+    press(&mut s, Some(0), Action::UpdateNow);
+    assert_eq!(asked(), Some(Wish::Look));
+    updates.change(|n| (n.phase, n.offer) = (Phase::Found, Some(Offer::example())));
+    press(&mut s, Some(0), Action::MoreNews);
+    press(&mut s, Some(0), Action::UpdateNow);
+    assert_eq!(asked(), Some(Wish::Get));
+    assert!(!s.stage.quit(), "not before it is here");
+    updates.change(|n| n.phase = Phase::Ready);
+    assert!(s.stage.quit());
+    press(&mut s, Some(0), Action::ToggleAutoUpdate);
+    assert_eq!((updates.auto(), asked()), (true, Some(Wish::Look)));
+}

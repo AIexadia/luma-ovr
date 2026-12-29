@@ -141,6 +141,8 @@ pub struct Config {
     pub theme: Theme,
     /// The last theme that was mixed by hand.
     pub own_theme: Option<Theme>,
+    /// Get new versions without asking.
+    pub auto_update: bool,
     /// How hard to squeeze an Index controller to grab, 0 to 1.
     pub grip_force: f32,
     /// Seconds a carried screen trails behind the hand. 0 follows exactly.
@@ -162,6 +164,7 @@ impl Default for Config {
         Config {
             theme: Theme::default(),
             own_theme: None,
+            auto_update: true,
             grip_force: 0.7,
             glide: 0.16,
             photo_gesture: true,
@@ -201,6 +204,7 @@ impl Config {
         Config {
             theme: now,
             own_theme: theme("own_theme").or(now.ready().is_none().then_some(now)),
+            auto_update: get("auto_update").as_bool().unwrap_or(fresh.auto_update),
             grip_force: within(get("grip_force").as_f64().map_or(f32::NAN, |v| v as f32), 0.05, 0.95, fresh.grip_force),
             glide: within(get("glide").as_f64().map_or(f32::NAN, |v| v as f32), 0.0, 1.0, fresh.glide),
             photo_gesture: get("photo_gesture").as_bool().unwrap_or(fresh.photo_gesture),

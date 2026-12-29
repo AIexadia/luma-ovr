@@ -25,6 +25,7 @@ jobs:
             target
           key: windows-${{ hashFiles('Cargo.lock') }}
       - run: cargo test --release --locked -- --show-output
+      - run: cargo test --release --locked gets_the_newest -- --ignored --show-output # temporary
       - run: cargo build --release --locked
       - name: Lay out the folder people unzip
         shell: bash
@@ -39,6 +40,9 @@ jobs:
           cp third_party/openvr/LICENSE "$out/licenses/OpenVR.txt"
           cp assets/fonts/Figtree-OFL.txt "$out/licenses/Figtree.txt"
           cp assets/fonts/Sora-OFL.txt "$out/licenses/Sora.txt"
+      - name: Update it, for real
+        shell: pwsh
+        run: tests/update.ps1 "dist/Luma OVR"
       # One rolling test build, replaced on every push, so old ones never pile up.
       # A draft, so that visitors only see real releases.
       - name: Keep the test build

@@ -2,6 +2,7 @@
 //! `cargo run --example preview -- icon` rewrites the app's icon instead.
 use luma_ovr::config::{Knob, ScreenConfig, Source};
 use luma_ovr::ui::{self, Action, Choice, Dashboard, Panel, Picker, Settings, Stays, Toolbar, Touch, View};
+use luma_ovr::update::{Now, Offer, Phase};
 use luma_ovr::widget::Status;
 
 fn icon() {
@@ -68,6 +69,12 @@ fn main() {
         let v = View { theme, own_theme: own, mixer: Some(ui::Mixer::new(theme)), ..View::default() };
         Dashboard.draw(&v, touch(Action::Mix(ui::Mix::Hue))).save_png(format!("preview/theme-{name}.png")).unwrap();
     }
+    let now = Now { phase: Phase::Ready, offer: Some(Offer::example()), ..Now::default() };
+    let v = View { theme: ui::READY[1].1, update: now, auto_update: true, updates: Some(0), ..v };
+    Dashboard.draw(&v, Touch::default()).save_png("preview/updates-ready.png").unwrap();
+    Dashboard.draw(&View { updates: None, saving: false, ..v.clone() }, Touch::default()).save_png("preview/dashboard-update.png").unwrap();
+    let v = View { theme: ui::READY[0].1, update: Now { phase: Phase::Newest, ..Now::default() }, auto_update: false, ..v };
+    Dashboard.draw(&v, touch(Action::UpdateNow)).save_png("preview/updates.png").unwrap();
     ui::app_icon(&ui::READY[0].1).save_png("preview/icon.png").unwrap();
     ui::dot(&v.theme).save_png("preview/dot.png").unwrap();
     ui::photo::corner(&ui::READY[1].1).save_png("preview/photo-corner.png").unwrap();

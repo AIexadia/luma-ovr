@@ -27,6 +27,7 @@ use luma_ovr::gesture::Gesture;
 use luma_ovr::keyboard::Keyboard;
 use luma_ovr::messages::SharedInbox;
 use luma_ovr::wrist::Wrist;
+use luma_ovr::update::SharedUpdates;
 use luma_ovr::voice::SharedVoice;
 use luma_ovr::widget::{Key, Mods, Widget};
 use windows::Win32::Foundation::HWND;
@@ -405,7 +406,7 @@ impl Load {
 }
 
 impl App {
-    pub fn new(mut vr: Vr, folder: &Path, inbox: SharedInbox, deck: SharedDeck, gauge: SharedGauge, voice: SharedVoice) -> Res<App> {
+    pub fn new(mut vr: Vr, folder: &Path, inbox: SharedInbox, deck: SharedDeck, gauge: SharedGauge, voice: SharedVoice, updates: SharedUpdates) -> Res<App> {
         let config_path = folder.join("settings.json");
         let config = Config::load(&config_path);
         let input = vr.load_input(&folder.join("input").join("actions.json"))?;
@@ -457,7 +458,7 @@ impl App {
                 clicks_logged: 0,
                 pictures: 0,
             },
-            stage: Stage::new(config, widgets, starts),
+            stage: Stage::new(config, widgets, starts).updating(updates),
             config_path,
             last_tick: Instant::now(),
             failures: 0,
@@ -686,7 +687,7 @@ mod tests {
         config.widgets.insert("keyboard".into(), serde_json::json!({ "open": true }));
         config.save(&folder.join("settings.json")).unwrap();
 
-        let mut app = App::new(fake::vr(), &folder, Default::default(), Default::default(), Default::default(), Default::default()).unwrap();
+        let mut app = App::new(fake::vr(), &folder, Default::default(), Default::default(), Default::default(), Default::default(), Default::default()).unwrap();
         // Points at the keyboard, away from the screens: this must not move
         // the mouse of whoever runs the test.
         let down = Quat::from_rotation_x(-1.0);

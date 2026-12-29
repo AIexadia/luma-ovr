@@ -9,6 +9,8 @@ mod capture;
 #[cfg(windows)]
 mod ears;
 #[cfg(windows)]
+mod fetch;
+#[cfg(windows)]
 mod game;
 #[cfg(windows)]
 mod gauge;
@@ -27,6 +29,8 @@ mod notify;
 mod openvr_sys;
 #[cfg(windows)]
 mod player;
+#[cfg(windows)]
+mod renew;
 #[cfg(windows)]
 mod spyglass;
 #[cfg(windows)]
@@ -49,7 +53,9 @@ mod start {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
     use windows::core::{w, HSTRING};
-    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use luma_ovr::config::Config;
+    use luma_ovr::update::{self, SharedUpdates, Start, Version};
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
     use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
@@ -95,9 +101,9 @@ mod start {
         *LOG.lock().expect("nothing else is running yet") = std::fs::File::create(folder.join("log.txt")).ok();
         log(&format!("Luma OVR {}", env!("CARGO_PKG_VERSION")));
         std::panic::set_hook(Box::new(|p| log(&format!("crash: {p}"))));
-        unsafe {
+        let one = unsafe {
             // The first name, so that it also notices a copy from before the new one.
-            let _one = CreateMutexW(None, true, w!("VrOverlayIsRunning"));
+            let one = CreateMutexW(None, true, w!("VrOverlayIsRunning"));
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 say("Luma OVR is already running. Look for its tab in the SteamVR dashboard.", MB_ICONINFORMATION);
                 return;
@@ -106,20 +112,59 @@ mod start {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             // For reading single windows.
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
+            one.unwrap_or_default()
+        };
+        let updates = SharedUpdates::default();
+        updates.set_auto(Config::load(&folder.join("settings.json")).auto_update);
+        match update::start(&folder, Version::current(), updates.auto()) {
+            Start::Nothing => {}
+            Start::Updated => updates.change(|n| n.updated = true),
+            Start::Again => {
+                log("a new version was put in place");
+                return start_again(&folder, one);
+            }
+            Start::Trouble(e) => {
+                log(&format!("the new version could not be put in place: {e}"));
+                updates.change(|n| n.trouble = true);
+            }
         }
         if !folder.join("input").join("actions.json").exists() {
             say("Some of the app's files are missing. Unzip the whole folder first, then start Luma OVR from there.", MB_ICONWARNING);
             return;
         }
         tidy(&folder);
+        crate::renew::watch(&folder, updates.clone());
+        run(&folder, &updates);
+        let (again, done) = updates.finish(&folder);
+        match done {
+            Ok(Some(v)) => log(&format!("version {v} was put in place")),
+            Ok(None) => {}
+            Err(e) => log(&format!("the new version could not be put in place: {e}")),
+        }
+        if again {
+            start_again(&folder, one);
+        }
+    }
+
+    /// `one` is what keeps a second copy from running.
+    fn start_again(folder: &Path, one: HANDLE) {
+        let _ = unsafe { CloseHandle(one) };
+        if let Err(e) = crate::renew::start_again(folder) {
+            log(&format!("the new version did not start: {e}"));
+            say("Luma OVR was updated. Please start it again.", MB_ICONINFORMATION);
+        }
+    }
+
+    /// Until the person or SteamVR closes the app, or it cannot go on.
+    fn run(folder: &Path, updates: &SharedUpdates) {
         let inbox = crate::notify::watch();
         let deck = crate::player::watch();
         let gauge = crate::gauge::watch();
-        let voice = crate::ears::open(&folder);
+        let voice = crate::ears::open(folder);
         let mut recent = Vec::new();
         loop {
             let result = match Vr::start(&folder.join("openvr_api.dll")) {
-                Ok(vr) => std::panic::catch_unwind(AssertUnwindSafe(|| crate::app::App::new(vr, &folder, inbox.clone(), deck.clone(), gauge.clone(), voice.clone()).and_then(|mut a| a.run())))
+                Ok(vr) => std::panic::catch_unwind(AssertUnwindSafe(|| crate::app::App::new(vr, folder, inbox.clone(), deck.clone(), gauge.clone(), voice.clone(), updates.clone()).and_then(|mut a| a.run())))
                     .unwrap_or_else(|_| Err("the app crashed".into())),
                 Err(StartError::NotRunning) => {
                     if say("Start SteamVR, then press Retry.", MB_RETRYCANCEL | MB_ICONINFORMATION) == IDRETRY {
