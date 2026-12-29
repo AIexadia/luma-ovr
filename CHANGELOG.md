@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.1
+
+- **Discord:** the app no longer loses Discord's permission and your known chats when it restarts. If **Connect to Discord** is off after this update, turn it on once more. If a chat you have open in Discord stays silent, open another chat there until the first message shows; the wrist menu now says so too. A message that only Windows knows about now shows as well, after a few seconds.
+
 ## 0.16.0
 
 - **Discord:** a reply can carry a picture. Press **Paste** on the keyboard while replying to add the picture from your clipboard, with or without text. You see a small version next to your text before you send it, and **Remove picture** takes it off again. **Paste** also adds copied text.
