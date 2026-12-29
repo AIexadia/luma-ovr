@@ -14,6 +14,17 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// Often enough for something that waits for seconds.
 const EVERY: Duration = Duration::from_millis(250);
 
+/// For finding out why a message did not show. It says when things happened,
+/// and never what a message says or who it is from.
+pub fn note(what: &str) {
+    static LEFT: AtomicIsize = AtomicIsize::new(200);
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let at = START.get_or_init(Instant::now).elapsed().as_secs();
+    if LEFT.fetch_sub(1, Relaxed) > 0 {
+        crate::log(&format!("{at} s: {what}"));
+    }
+}
+
 /// Whether the headset is in use, which only the rest of the app knows.
 static WORN: AtomicBool = AtomicBool::new(false);
 /// The app's own window for this: empty, and never seen.
@@ -28,10 +39,15 @@ pub fn set_worn(worn: bool) {
 /// Starts watching in the background, for as long as someone holds the inbox.
 pub fn watch(inbox: &SharedInbox) {
     let inbox = std::sync::Arc::downgrade(inbox);
+    let said = std::cell::Cell::new(None);
     let wanted = move || {
         let inbox = inbox.upgrade()?;
         let b = inbox.lock().ok()?;
-        Some(WORN.load(Relaxed) && b.open_chat && b.access == Access::Ready && b.choice.wants("Discord"))
+        let now = (WORN.load(Relaxed), b.open_chat, b.access, b.choice.wants("Discord"));
+        if said.replace(Some(now)) != Some(now) {
+            note(&format!("open chat: headset worn {}, switch on {}, notifications {:?}, Discord chosen {}", now.0, now.1, now.2, now.3));
+        }
+        Some(now.0 && now.1 && now.2 == Access::Ready && now.3)
     };
     let discord = |w: HWND| crate::window::program(w).is_some_and(|p| is_discord(&p));
     let spawned = std::thread::Builder::new().name("aside".into()).spawn(move || {
@@ -93,6 +109,7 @@ fn run(wanted: impl Fn() -> Option<bool>, discord: impl Fn(HWND) -> bool, mut pa
             // app's main one, and ask that one to close.
             let _ = unsafe { ShowWindow(ours, SW_SHOWNA) };
             crate::window::activate(ours);
+            note("open chat: Discord was left alone, so it was made inactive");
             if unsafe { GetForegroundWindow() } == active {
                 crate::log_once("aside", "Windows kept Discord active, so the chat that is open there may not notify");
             }
