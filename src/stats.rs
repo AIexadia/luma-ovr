@@ -71,21 +71,27 @@ pub struct Card {
 /// processor set a little aside and otherwise use the PC's own.
 const REAL_MEMORY: u64 = 1 << 30;
 
-/// The card that does the work, and how full its memory is. `used` is each
-/// card's use in bytes, under names like "luid_0x00000000_0x0000C2F1_phys_0".
+/// Which card does the work, by the start of its name in the counters, and how
+/// full its memory is. `used` is each card's use in bytes, under names like
+/// "luid_0x00000000_0x0000C2F1_phys_0".
 ///
 /// Windows can list one card several times, under numbers that nothing ever
-/// runs on. So the one whose memory is in use counts, not the largest.
-pub fn working_card<'a>(cards: &'a [Card], used: &[(String, f64)]) -> Option<(&'a Card, Option<u32>)> {
-    let use_of = |c: &Card| {
-        let mine = used.iter().filter(|(n, _)| n.to_lowercase().strip_prefix("luid_").is_some_and(|n| n.starts_with(&c.id)));
-        mine.map(|(_, bytes)| *bytes).reduce(f64::max)
-    };
+/// runs on. So this goes by the card whose memory is in use, not the largest.
+pub fn working_card(cards: &[Card], used: &[(String, f64)]) -> Option<(String, Option<u32>)> {
     // Nothing in use anywhere means Windows does not tell.
-    let in_use = cards.iter().filter_map(|c| Some((c, use_of(c)?))).filter(|(_, bytes)| *bytes > 0.0);
-    let (card, bytes) = in_use.max_by(|a, b| a.1.total_cmp(&b.1))?;
-    let full = (card.memory >= REAL_MEMORY).then(|| percent(bytes, card.memory as f64)).flatten();
-    Some((card, full))
+    let (name, bytes) = used.iter().filter(|(_, b)| *b > 0.0).max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let name = name.to_lowercase();
+    let id = name.strip_prefix("luid_")?.split("phys_").next()?;
+    // If Windows lists it under yet another number, its size is only certain
+    // when all it lists are the same.
+    let mut large = cards.iter().map(|c| c.memory).filter(|m| *m >= REAL_MEMORY);
+    let first = large.next();
+    let same = first.filter(|f| large.all(|m| m == *f));
+    let memory = match cards.iter().find(|c| c.id == id) {
+        Some(c) => Some(c.memory).filter(|m| *m >= REAL_MEMORY),
+        None => same,
+    };
+    Some((id.into(), memory.and_then(|m| percent(*bytes, m as f64))))
 }
 
 /// How the counters name a card.
@@ -120,13 +126,16 @@ mod tests {
         let cards = [card(0x11bf6, 0), card(0xfca0, 24), card(0x1b89e, 24)];
         let used = |low: u32, bytes: f64| (format!("luid_0x00000000_0x{low:08X}_phys_0"), bytes);
         let all = [used(0x11bf6, 0.1 * GB), used(0xfca0, 18.0 * GB), used(0x1b89e, 0.0)];
-        assert_eq!(working_card(&cards, &all), Some((&cards[1], Some(75))));
-        assert_eq!(working_card(&cards, &all[1..2]), Some((&cards[1], Some(75))), "the double is not counted at all");
+        let real = Some((card_name(0, 0xfca0), Some(75)));
+        assert_eq!(working_card(&cards, &all), real);
+        assert_eq!(working_card(&cards, &all[1..2]), real, "the double is not counted at all");
+        assert_eq!(working_card(&[card(0x1b89e, 24), card(0x1c000, 24)], &all), real, "only its doubles are listed");
+        // With two sizes to choose from there is no telling which it is.
+        assert_eq!(working_card(&[card(0x1b89e, 24), card(0x1c000, 8)], &all), Some((card_name(0, 0xfca0), None)));
         // Only graphics inside the processor: its load, but no made-up memory.
-        assert_eq!(working_card(&cards[..1], &all), Some((&cards[0], None)));
+        assert_eq!(working_card(&cards[..1], &all[..1]), Some((card_name(0, 0x11bf6), None)));
         assert_eq!(working_card(&cards, &[]), None);
         assert_eq!(working_card(&cards, &all[2..]), None);
-        assert_eq!(working_card(&[], &all), None);
     }
 
     #[test]

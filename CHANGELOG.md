@@ -2,7 +2,7 @@
 
 ## Next
 
-- **PC load:** the graphics card and its memory showed only a dash on some PCs. The app now follows the card that does the work when Windows lists several, and has a second way to read it when Windows' own counters don't answer.
+- **PC load:** the graphics card and its memory could show only a dash on PCs where Windows lists the card more than once. The app now follows the card that is in use, and `log.txt` says why if a number is still missing.
 
 ## 0.8.0
 
