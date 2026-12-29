@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.18.0
+## 0.19.0
 
-- **Zoom:** **Center** and **Hand** now show the zoom to both eyes, so there's no need to close one. They use the game's own window on your desktop, so keep it open and not minimized. A larger window is sharper. If a game's window can't be used, the zoom goes below the spot instead.
+- **Zoom:** the binocular zoom has been removed. You can still zoom what a screen shows by holding both triggers on it.
 
 ## 0.17.0
 
