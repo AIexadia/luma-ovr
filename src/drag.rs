@@ -186,11 +186,11 @@ pub mod props {
                 .unwrap();
             for _ in 0..500 {
                 std::thread::sleep(Duration::from_millis(20));
-                if let Some(window) = window::of_process(child.id()) {
+                if let Some(window) = window::of_process(child.id()).filter(|w| window::area(*w).is_some()) {
                     return Prop { child, window };
                 }
             }
-            panic!("the window that {role} never opened");
+            panic!("the window that {role} never opened: {:?}", window::of_process(child.id()).map(window::class));
         }
 
         pub fn title(&self) -> String {
