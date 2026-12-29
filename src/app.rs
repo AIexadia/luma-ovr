@@ -425,17 +425,14 @@ impl Desktop for Pc {
     }
 
     fn char(&mut self, c: char, mods: Mods) {
-        crate::aside::give_back();
         typing::char(c, mods);
     }
 
     fn key(&mut self, key: Key, mods: Mods) {
-        crate::aside::give_back();
         typing::key(key, mods);
     }
 
     fn shortcut(&mut self, key: u16, mods: Mods) {
-        crate::aside::give_back();
         typing::tap(key, mods);
     }
 
@@ -606,8 +603,6 @@ impl App {
     /// graphics or SteamVR state was lost and the app should start over.
     pub fn run(&mut self) -> Res<()> {
         let result = self.run_until_told();
-        crate::aside::set_worn(false);
-        crate::aside::give_back();
         // Whatever happened, let go of the mouse and keep the settings.
         let frame = Frame { dt: 0.0, head: None, hands: Default::default(), devices: Vec::new(), dashboard_open: false, framing: false, tab: Vec::new() };
         self.stage.tick(frame, &mut self.pc);
@@ -648,7 +643,6 @@ impl App {
             return Err("the graphics driver was reset".into());
         }
         let (head, devices) = self.vr.tracked();
-        crate::aside::set_worn(self.vr.worn());
         let dashboard_open = self.vr.dashboard_open();
         // SteamVR keeps honouring the last request for buttons until it hears
         // otherwise, so this is asked every frame, even when nothing is wanted.

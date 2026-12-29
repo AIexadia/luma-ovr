@@ -32,6 +32,22 @@ pub enum Access {
     Unavailable,
 }
 
+/// How it goes with the connection to the Discord app itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Direct {
+    #[default]
+    Off,
+    /// Discord asks the person for permission.
+    Asking,
+    On,
+    /// The Discord app does not run.
+    Closed,
+    /// Only people invited as testers may use it.
+    Refused,
+    /// The person said no, or it did not work out.
+    Failed,
+}
+
 /// Which apps may show their notifications.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Choice {
@@ -62,8 +78,14 @@ pub struct Inbox {
     /// Set to have Windows' page for notification access opened on the desktop.
     pub open_settings: bool,
     pub choice: Choice,
-    /// Also wants what arrives in the chat that is open in Discord.
-    pub open_chat: bool,
+    /// The connection to the Discord app itself.
+    pub direct: Direct,
+    /// Whether it should be there.
+    pub direct_wanted: bool,
+    /// Set to have Discord ask the person for permission.
+    pub direct_ask: bool,
+    /// From when to when it told about messages, so that Windows need not.
+    told: Option<(SystemTime, SystemTime)>,
     /// Every app that had a notification, wanted or not.
     pub apps: BTreeSet<String>,
     started: bool,
@@ -73,6 +95,27 @@ pub struct Inbox {
 pub type SharedInbox = Arc<Mutex<Inbox>>;
 
 impl Inbox {
+    /// Discord told about this message itself.
+    pub fn tell(&mut self, m: Message) {
+        self.apps.insert(m.app.clone());
+        if !self.knows(m.id, m.at) && self.choice.wants(&m.app) {
+            self.arrived += 1;
+            self.messages.push_front(m);
+            self.messages.truncate(KEEP);
+        }
+    }
+
+    /// The connection to Discord is there, from now on or still.
+    pub fn connected(&mut self, now: SystemTime) {
+        self.direct = Direct::On;
+        self.told = Some((self.told.map_or(now, |t| t.0), now));
+    }
+
+    /// Whether Discord told about messages itself at that time.
+    pub fn covers(&self, at: SystemTime) -> bool {
+        self.told.is_some_and(|(from, to)| at >= from && (self.direct == Direct::On || at <= to))
+    }
+
     pub fn knows(&self, id: u32, at: SystemTime) -> bool {
         self.messages.iter().any(|m| m.id == id && m.at == at)
     }
@@ -141,6 +184,21 @@ mod tests {
         assert_eq!(sender("Jules (#vr-night, Text Channels)"), "Jules in #vr-night");
         assert_eq!(sender("Jules (she) (#vr-night)"), "Jules (she) in #vr-night");
         assert_eq!(sender("Ren (Movie group)"), "Ren (Movie group)");
+    }
+
+    #[test]
+    fn what_discord_tells_itself_is_not_taken_from_windows_too() {
+        let mut b = Inbox::default();
+        let time = |s| SystemTime::UNIX_EPOCH + Duration::from_secs(s);
+        assert!(!b.covers(time(10)));
+        b.connected(time(10));
+        b.connected(time(20));
+        assert_eq!([5, 15, 25].map(|s| b.covers(time(s))), [false, true, true]);
+        b.direct = Direct::Closed;
+        assert_eq!([5, 15, 25].map(|s| b.covers(time(s))), [false, true, false]);
+        b.tell(message(1, 15));
+        b.tell(message(1, 15));
+        assert_eq!((b.arrived, b.messages.len()), (1, 1));
     }
 
     #[test]

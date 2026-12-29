@@ -166,8 +166,8 @@ The sliders button has three pages:
 - **Menu**: which wrist, always or only when looked at, and whether to show the
   PC's load. That is measured every two seconds, only while the menu shows.
 - **Alerts**: which apps besides Discord may notify you here. An app appears in
-  the list once it has sent a Windows notification. *Chat open in Discord too*
-  is explained below.
+  the list once it has sent a Windows notification. *Connect to Discord* is
+  explained below.
 - **Shortcuts**: up to six buttons that press keys, such as muting yourself in
   Discord. They hang under the menu. Discord and other programs react if you set
   the same keys there as a keybind; the menu shows how. A program running as
@@ -180,17 +180,24 @@ VRChat's chatbox while it plays; anything you type there goes first. VRChat
 needs OSC switched on for that.
 
 Messages come from Windows' own notifications, so Discord's desktop
-notifications must be on. Of apps you have not chosen, it only reads the name,
-and keeps that for the list. The app does not touch Discord or your account, and
-never saves messages. If Windows blocks access, the menu says so and takes you
-to the right settings page.
+notifications must be on, unless you connect to Discord as below. Of apps you
+have not chosen, it only reads the name, and keeps that for the list. If Windows
+blocks access, the menu says so and takes you to the right settings page. The
+app never saves messages.
 
-Discord does not notify about the chat you have open while its window is the
-active one. So while you wear the headset and have not used Discord for ten
-seconds, the app makes it inactive. Its window stays where it is, and typing on
-the app's keyboard or your own goes back to it. Discord then also plays its
-sound and shows its notification on the desktop for that chat. Switch off *Chat
-open in Discord too* under Alerts if you do not want this.
+*Connect to Discord*, under Alerts, gets them from the Discord app on your PC
+instead. Press it, then press **Authorize** in Discord, once. This works without
+Windows' notifications, and also for the chat that is open in Discord, which
+Discord never notifies about. The app learns which chats you have as they
+notify: if a private chat stays quiet, open another one in Discord until its
+next message has come. A server's channel that you mute later is quiet again
+after the app restarts, a private chat once you connect anew.
+
+The app only listens, and never writes to or changes anything in Discord. The
+permission and the numbers of your private chats are in `discord.key`, which only
+your Windows account can read. Switching it off gives the permission back.
+Discord has not approved the app for everybody yet, so it lets in only accounts
+that were invited as testers.
 
 ### Take pictures
 

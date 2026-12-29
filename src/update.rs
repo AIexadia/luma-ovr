@@ -23,7 +23,7 @@ const INSIDE: &str = "Luma OVR";
 /// Without these it is not the app.
 const NEEDED: [&str; 3] = [EXE, "openvr_api.dll", "input/actions.json"];
 /// The person's own, and what the app makes. No release may bring these.
-const THEIRS: [&str; 7] = ["settings.json", "settings.tmp", "log.txt", "voice", "voice.part", "update", "update.part"];
+const THEIRS: [&str; 8] = ["settings.json", "discord.key", "settings.tmp", "log.txt", "voice", "voice.part", "update", "update.part"];
 /// Many times the size of the app.
 const LARGEST: u64 = 200 << 20;
 

@@ -282,14 +282,6 @@ impl Vr {
         Ok((main, thumb))
     }
 
-    /// Whether the headset is on somebody's head.
-    pub fn worn(&self) -> bool {
-        use sys::EDeviceActivityLevel::*;
-        let level = unsafe { call!(self.system, GetTrackedDeviceActivityLevel, 0) };
-        // The second is the first seconds of holding still.
-        [EDeviceActivityLevel_k_EDeviceActivityLevel_UserInteraction, EDeviceActivityLevel_k_EDeviceActivityLevel_UserInteraction_Timeout].contains(&level)
-    }
-
     pub fn dashboard_open(&self) -> bool {
         unsafe { call!(self.overlay, IsDashboardVisible) }
     }

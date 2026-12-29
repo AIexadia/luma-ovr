@@ -3,7 +3,7 @@
 use super::draw::*;
 use super::theme::{Glass, Theme};
 use crate::media::{Press, Song, COVER};
-use crate::messages::Access;
+use crate::messages::{Access, Direct};
 use crate::shortcuts::{Kind, Shortcut, KEYS as PICKS, MOST};
 use crate::stats::Stats;
 use crate::widget::{Bars, Edge, Status};
@@ -81,8 +81,8 @@ pub enum Act {
     PlaceWindowBars(Edge),
     /// Lists every app's notifications, or only Discord's.
     AllApps,
-    /// Also lists what arrives in the chat that is open in Discord.
-    OpenChat,
+    /// Connects to the Discord app itself, or stops that.
+    Direct,
     /// One of the apps on this page of the list.
     App(usize),
     MoreApps,
@@ -149,7 +149,7 @@ pub enum Page {
     /// `edge` is where the bar of this menu is.
     Bars { bars: Bars, edge: Edge },
     /// Some of the apps, and whether each may notify. `more` leads to the rest.
-    Alerts { all: bool, open_chat: bool, apps: Vec<(String, bool)>, more: bool },
+    Alerts { all: bool, direct: (bool, Direct), apps: Vec<(String, bool)>, more: bool },
     Shortcuts,
 }
 
@@ -367,13 +367,25 @@ fn side_targets(v: &View, t: &mut Vec<(Act, Rect)>) {
         }
         Page::Alerts { apps, more, .. } => {
             t.push((Act::AllApps, Rect { h: 50.0, ..LIST }));
-            t.push((Act::OpenChat, Rect { y: LIST.y + 59.0, h: 50.0, ..LIST }));
+            t.push((Act::Direct, Rect { y: LIST.y + 59.0, h: 50.0, ..LIST }));
             t.extend((0..apps.len()).map(|i| (Act::App(i), app_rect(i))));
             if *more {
                 t.push((Act::MoreApps, app_rect(APPS - 1)));
             }
         }
         Page::Shortcuts => t.extend((0..(v.shortcuts.len() + 1).min(MOST)).map(|i| (Act::Edit(i), slot(i)))),
+    }
+}
+
+/// How it goes with the connection to Discord, in a few words.
+fn connection(d: Direct) -> &'static str {
+    match d {
+        Direct::Off => "Connect to Discord",
+        Direct::Asking => "Press Authorize in Discord",
+        Direct::On => "Connected to Discord",
+        Direct::Closed => "Waiting for the Discord app",
+        Direct::Refused => "Ask for an invite first",
+        Direct::Failed => "Discord said no, try again",
     }
 }
 
@@ -711,7 +723,7 @@ impl Pen<'_> {
                 (Act::PlaceBar(e), Page::Bars { edge, .. }) => self.option(a, r, e == *edge, e.name()),
                 (Act::PlaceWindowBars(e), Page::Bars { bars, .. }) => self.option(a, r, e == bars.edge, e.name()),
                 (Act::AllApps, Page::Alerts { all, .. }) => self.switch(a, r, *all, "All apps, not only Discord"),
-                (Act::OpenChat, Page::Alerts { open_chat, .. }) => self.switch(a, r, *open_chat, "Chat open in Discord too"),
+                (Act::Direct, Page::Alerts { direct: (on, state), .. }) => self.switch(a, r, *on, connection(*state)),
                 (Act::App(i), Page::Alerts { apps, .. }) => {
                     let (name, on) = &apps[i];
                     self.card(r, Some(a));
@@ -969,7 +981,7 @@ impl Part {
                 Part::Key(KEYS.iter().position(|k| *k == a).unwrap_or(0))
             }
             Act::Mute | Act::Settings | Act::Open(_) | Act::Close | Act::Allow => Part::Side,
-            Act::AllApps | Act::OpenChat | Act::App(_) | Act::MoreApps | Act::Edit(_) => Part::Side,
+            Act::AllApps | Act::Direct | Act::App(_) | Act::MoreApps | Act::Edit(_) => Part::Side,
             Act::Turn(_) | Act::Hand(_) | Act::Always(_) | Act::Stats | Act::Reset => Part::Side,
             Act::AutoRecenter | Act::MenuBar | Act::WindowBars | Act::PlaceBar(_) | Act::PlaceWindowBars(_) => Part::Side,
         }
@@ -1130,7 +1142,7 @@ mod tests {
             Box::new(|v| v.side = Side::Settings(Page::Bars { bars: Bars::default(), edge: Edge::Top })),
             Box::new(|v| v.status.auto_recenter = true),
             Box::new(|v| v.stats = Some(Stats { cpu: Some(100), gpu: Some(7), vram: Some(100), ram: None })),
-            Box::new(|v| v.side = Side::Settings(Page::Alerts { all: false, open_chat: true, apps: (0..3).map(|i| (format!("A long app name {i}"), i < 2)).collect(), more: true })),
+            Box::new(|v| v.side = Side::Settings(Page::Alerts { all: false, direct: (true, Direct::On), apps: (0..3).map(|i| (format!("A long app name {i}"), i < 2)).collect(), more: true })),
             Box::new(|v| (v.side, v.others) = (Side::Settings(Page::Shortcuts), true)),
             Box::new(|v| v.shortcuts = (0..MOST).fold(Vec::new(), |mut all, _| { all.push(Shortcut::new(&all)); all })),
             Box::new(|v| v.shortcuts[5].kind = Kind::Keys),

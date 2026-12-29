@@ -4,7 +4,7 @@
 
 use crate::chatbox::Caption;
 use crate::media::SharedDeck;
-use crate::messages::{age, is_discord, Choice, SharedInbox};
+use crate::messages::{age, is_discord, Access, Choice, Direct, SharedInbox};
 use crate::place::{Anchor, Placement};
 use crate::shortcuts::{Shortcut, KEYS, MOST};
 use crate::space::Pose;
@@ -75,8 +75,8 @@ struct Settings {
     stats: bool,
     /// Lists every app's notifications, not only Discord's.
     all_apps: bool,
-    /// Also lists what arrives in the chat that is open in Discord.
-    open_chat: bool,
+    /// Hears about messages from the Discord app itself.
+    direct: bool,
     /// Apps that differ from that.
     apps: BTreeMap<String, bool>,
     /// Apps that ever notified, to choose from.
@@ -100,7 +100,7 @@ impl Default for Settings {
             share_song: false,
             stats: true,
             all_apps: false,
-            open_chat: true,
+            direct: false,
             apps: BTreeMap::new(),
             seen: BTreeSet::new(),
             shortcuts: Vec::new(),
@@ -139,6 +139,8 @@ pub struct Wrist {
     settings: Settings,
     place: Placement,
     inbox: SharedInbox,
+    /// How it goes with the connection to Discord.
+    direct: Direct,
     clock: fn() -> Clock,
     deck: SharedDeck,
     gauge: SharedGauge,
@@ -204,12 +206,13 @@ impl Wrist {
         };
         if let Ok(mut b) = inbox.lock() {
             b.choose(choice(&s));
-            b.open_chat = s.open_chat;
+            b.direct_wanted = s.direct;
         }
         Wrist {
             place: Placement::new(None, anchor(&s)),
             settings: s,
             inbox,
+            direct: Direct::Off,
             clock,
             deck: SharedDeck::default(),
             gauge: SharedGauge::default(),
@@ -258,6 +261,17 @@ impl Wrist {
         }
     }
 
+    /// A connection that Discord refused is switched off again.
+    fn watch_discord(&mut self, out: &mut Vec<Command>) {
+        let Ok(mut inbox) = self.inbox.lock() else { return };
+        self.direct = inbox.direct;
+        if self.settings.direct && matches!(self.direct, Direct::Refused | Direct::Failed) {
+            self.settings.direct = false;
+            inbox.direct_wanted = false;
+            out.push(Command::Save);
+        }
+    }
+
     /// Every app to choose from, Discord first.
     fn apps(&self) -> Vec<&str> {
         let mut all: Vec<&str> = self.settings.seen.iter().map(String::as_str).collect();
@@ -284,7 +298,7 @@ impl Wrist {
     fn choose(&mut self) {
         if let Ok(mut b) = self.inbox.lock() {
             b.choose(choice(&self.settings));
-            b.open_chat = self.settings.open_chat;
+            b.direct_wanted = self.settings.direct;
         }
     }
 
@@ -296,7 +310,7 @@ impl Wrist {
             Tab::Alerts => {
                 let (apps, more) = self.apps_shown();
                 let choice = choice(s);
-                Panel::Alerts { all: s.all_apps, open_chat: s.open_chat, apps: apps.into_iter().map(|a| (a.into(), choice.wants(a))).collect(), more }
+                Panel::Alerts { all: s.all_apps, direct: (s.direct, self.direct), apps: apps.into_iter().map(|a| (a.into(), choice.wants(a))).collect(), more }
             }
             Tab::Shortcuts => Panel::Shortcuts,
         }
@@ -369,7 +383,7 @@ impl Wrist {
             self.view.side = Side::Settings(self.settings_page(tab));
         }
         let Ok(inbox) = self.inbox.lock() else { return };
-        self.view.access = inbox.access;
+        self.view.access = if inbox.direct == Direct::On { Access::Ready } else { inbox.access };
         let now = SystemTime::now();
         let row = |m: &crate::messages::Message| {
             let age = age(m.at, now);
@@ -482,8 +496,12 @@ impl Wrist {
                 self.settings.apps.clear();
                 self.choose();
             }
-            Act::OpenChat => {
-                self.settings.open_chat = !self.settings.open_chat;
+            Act::Direct => {
+                self.settings.direct = !self.settings.direct;
+                if let Ok(mut b) = self.inbox.lock() {
+                    b.direct_ask = self.settings.direct;
+                    b.direct = if self.settings.direct { Direct::Closed } else { Direct::Off };
+                }
                 self.choose();
             }
             Act::App(i) => {
@@ -601,6 +619,7 @@ impl Widget for Wrist {
         }
         self.idle += world.dt;
         self.meet_apps(world.out);
+        self.watch_discord(world.out);
         let arrived = self.inbox.lock().map_or(self.heard, |b| b.arrived);
         if arrived != self.heard {
             self.heard = arrived;
@@ -916,7 +935,7 @@ mod tests {
         r.press(Act::Settings);
         r.press(Act::Turn(Tab::Alerts));
         let apps = [("Discord".to_string(), true), ("Steam".to_string(), false)];
-        assert_eq!(r.wrist.view.side, Side::Settings(Panel::Alerts { all: false, open_chat: true, apps: apps.into(), more: false }));
+        assert_eq!(r.wrist.view.side, Side::Settings(Panel::Alerts { all: false, direct: (false, Direct::Off), apps: apps.into(), more: false }));
         r.press(Act::App(1));
         r.press(Act::Settings);
         look(&r, 2);
@@ -935,16 +954,31 @@ mod tests {
     }
 
     #[test]
-    fn the_open_chat_can_be_left_out() {
+    fn discord_is_connected_by_a_switch() {
         let mut r = Rig::new(serde_json::Value::Null);
-        let on = |w: &Wrist| w.inbox.lock().unwrap().open_chat;
-        assert!(on(&r.wrist));
+        let wants = |w: &Wrist| w.inbox.lock().map(|b| (b.direct_wanted, b.direct_ask)).unwrap();
+        assert_eq!(wants(&r.wrist), (false, false));
         r.run(0.5);
         r.press(Act::Settings);
         r.press(Act::Turn(Tab::Alerts));
-        r.press(Act::OpenChat);
-        assert!(!on(&r.wrist));
-        assert!(!on(&Wrist::new(&r.wrist.save(), SharedInbox::default(), evening)), "and after a restart");
+        r.press(Act::Direct);
+        assert_eq!(wants(&r.wrist), (true, true));
+        let again = Wrist::new(&r.wrist.save(), SharedInbox::default(), evening);
+        assert_eq!(wants(&again), (true, false), "after a restart it does not ask the person again");
+        // Refused, it turns itself off and says why.
+        r.wrist.inbox.lock().unwrap().direct = Direct::Refused;
+        r.run(0.1);
+        assert!(!wants(&r.wrist).0);
+        assert!(matches!(&r.wrist.view.side, Side::Settings(Panel::Alerts { direct: (false, Direct::Refused), .. })));
+        r.press(Act::Direct);
+        r.run(0.1);
+        assert_eq!(wants(&r.wrist), (true, true), "another try");
+        // Messages show although Windows' own list is closed to the app.
+        r.press(Act::Settings);
+        r.wrist.inbox.lock().unwrap().access = crate::messages::Access::Denied;
+        r.wrist.inbox.lock().unwrap().connected(SystemTime::now());
+        r.run(0.1);
+        assert_eq!(r.wrist.view.access, crate::messages::Access::Ready);
     }
 
     #[test]

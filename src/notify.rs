@@ -79,7 +79,8 @@ fn look(kept: &mut Option<UserNotificationListener>, others: &mut HashMap<(u32, 
             if !b.apps.contains(&app) {
                 b.apps.insert(app.clone());
             }
-            b.choice.wants(&app)
+            // Discord itself told about these.
+            b.choice.wants(&app) && !(is_discord(&app) && b.covers(at))
         }) else {
             continue;
         };
@@ -90,7 +91,7 @@ fn look(kept: &mut Option<UserNotificationListener>, others: &mut HashMap<(u32, 
         let read = words(&n);
         if is_discord(&app) {
             match &read {
-                Ok(_) => crate::aside::note("Discord notified"),
+                Ok(_) => crate::direct::note("Discord notified"),
                 // It is tried again and again.
                 Err(e) => crate::log_once("unread", &format!("a notification from Discord could not be read: {}", e.code())),
             }
