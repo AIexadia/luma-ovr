@@ -4,6 +4,7 @@
 pub mod chatbox;
 pub mod config;
 pub mod cursor;
+pub mod focus;
 pub mod gesture;
 pub mod keyboard;
 pub mod keys;

@@ -72,6 +72,11 @@ pub fn hold(vk: VIRTUAL_KEY, down: bool) {
     send(&[if down { press } else { release }]);
 }
 
+/// Presses a key for another window, with what is held already.
+pub fn again(vk: VIRTUAL_KEY) {
+    send(&stroke(vk, layout()));
+}
+
 pub fn char(c: char, mods: Mods) {
     send(&for_char(c, mods));
 }

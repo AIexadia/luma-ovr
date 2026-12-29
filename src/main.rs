@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod aside;
+#[cfg(windows)]
 mod camera;
 #[cfg(windows)]
 mod capture;
@@ -160,6 +162,7 @@ mod start {
     /// Until the person or SteamVR closes the app, or it cannot go on.
     fn run(folder: &Path, updates: &SharedUpdates) {
         let inbox = crate::notify::watch();
+        crate::aside::watch(&inbox);
         let deck = crate::player::watch();
         let gauge = crate::gauge::watch();
         let voice = crate::ears::open(folder);

@@ -62,6 +62,8 @@ pub struct Inbox {
     /// Set to have Windows' page for notification access opened on the desktop.
     pub open_settings: bool,
     pub choice: Choice,
+    /// Also wants what arrives in the chat that is open in Discord.
+    pub open_chat: bool,
     /// Every app that had a notification, wanted or not.
     pub apps: BTreeSet<String>,
     started: bool,

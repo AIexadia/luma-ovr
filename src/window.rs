@@ -27,7 +27,7 @@ fn process(w: HWND) -> u32 {
     id
 }
 
-fn program(w: HWND) -> Option<String> {
+pub fn program(w: HWND) -> Option<String> {
     let mut path = [0u16; 1024];
     let mut len = path.len() as u32;
     unsafe {

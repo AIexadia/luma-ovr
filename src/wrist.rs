@@ -75,6 +75,8 @@ struct Settings {
     stats: bool,
     /// Lists every app's notifications, not only Discord's.
     all_apps: bool,
+    /// Also lists what arrives in the chat that is open in Discord.
+    open_chat: bool,
     /// Apps that differ from that.
     apps: BTreeMap<String, bool>,
     /// Apps that ever notified, to choose from.
@@ -96,6 +98,7 @@ impl Default for Settings {
             share_song: false,
             stats: true,
             all_apps: false,
+            open_chat: true,
             apps: BTreeMap::new(),
             seen: BTreeSet::new(),
             shortcuts: Vec::new(),
@@ -194,6 +197,7 @@ impl Wrist {
         };
         if let Ok(mut b) = inbox.lock() {
             b.choose(choice(&s));
+            b.open_chat = s.open_chat;
         }
         Wrist {
             place: Placement::new(None, anchor(&s)),
@@ -271,6 +275,7 @@ impl Wrist {
     fn choose(&mut self) {
         if let Ok(mut b) = self.inbox.lock() {
             b.choose(choice(&self.settings));
+            b.open_chat = self.settings.open_chat;
         }
     }
 
@@ -281,7 +286,7 @@ impl Wrist {
             Tab::Alerts => {
                 let (apps, more) = self.apps_shown();
                 let choice = choice(s);
-                Panel::Alerts { all: s.all_apps, apps: apps.into_iter().map(|a| (a.into(), choice.wants(a))).collect(), more }
+                Panel::Alerts { all: s.all_apps, open_chat: s.open_chat, apps: apps.into_iter().map(|a| (a.into(), choice.wants(a))).collect(), more }
             }
             Tab::Shortcuts => Panel::Shortcuts,
         }
@@ -457,6 +462,10 @@ impl Wrist {
             Act::AllApps => {
                 self.settings.all_apps = !self.settings.all_apps;
                 self.settings.apps.clear();
+                self.choose();
+            }
+            Act::OpenChat => {
+                self.settings.open_chat = !self.settings.open_chat;
                 self.choose();
             }
             Act::App(i) => {
@@ -880,7 +889,7 @@ mod tests {
         r.press(Act::Settings);
         r.press(Act::Turn(Tab::Alerts));
         let apps = [("Discord".to_string(), true), ("Steam".to_string(), false)];
-        assert_eq!(r.wrist.view.side, Side::Settings(Panel::Alerts { all: false, apps: apps.into(), more: false }));
+        assert_eq!(r.wrist.view.side, Side::Settings(Panel::Alerts { all: false, open_chat: true, apps: apps.into(), more: false }));
         r.press(Act::App(1));
         r.press(Act::Settings);
         look(&r, 2);
@@ -899,6 +908,19 @@ mod tests {
     }
 
     #[test]
+    fn the_open_chat_can_be_left_out() {
+        let mut r = Rig::new(serde_json::Value::Null);
+        let on = |w: &Wrist| w.inbox.lock().unwrap().open_chat;
+        assert!(on(&r.wrist));
+        r.run(0.5);
+        r.press(Act::Settings);
+        r.press(Act::Turn(Tab::Alerts));
+        r.press(Act::OpenChat);
+        assert!(!on(&r.wrist));
+        assert!(!on(&Wrist::new(&r.wrist.save(), SharedInbox::default(), evening)), "and after a restart");
+    }
+
+    #[test]
     fn many_apps_take_more_than_one_page() {
         let mut r = Rig::new(serde_json::Value::Null);
         r.wrist.inbox.lock().unwrap().apps = (0..8).map(|i| format!("App {i}")).collect();
@@ -909,9 +931,11 @@ mod tests {
             Side::Settings(Panel::Alerts { apps, .. }) => apps.iter().map(|a| a.0.clone()).collect::<Vec<_>>(),
             other => panic!("{other:?}"),
         };
-        assert_eq!(names(&r), ["Discord", "App 0", "App 1", "App 2", "App 3"]);
+        assert_eq!(names(&r), ["Discord", "App 0", "App 1"]);
         r.press(Act::MoreApps);
-        assert_eq!(names(&r), ["App 4", "App 5", "App 6", "App 7"]);
+        assert_eq!(names(&r), ["App 2", "App 3", "App 4"]);
+        r.press(Act::MoreApps);
+        assert_eq!(names(&r), ["App 5", "App 6", "App 7"]);
         r.press(Act::MoreApps);
         assert_eq!(names(&r)[0], "Discord");
     }

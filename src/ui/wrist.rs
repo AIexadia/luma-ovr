@@ -73,6 +73,8 @@ pub enum Act {
     Reset,
     /// Lists every app's notifications, or only Discord's.
     AllApps,
+    /// Also lists what arrives in the chat that is open in Discord.
+    OpenChat,
     /// One of the apps on this page of the list.
     App(usize),
     MoreApps,
@@ -133,7 +135,7 @@ pub enum Tab {
 pub enum Page {
     Menu { hand: usize, always: bool },
     /// Some of the apps, and whether each may notify. `more` leads to the rest.
-    Alerts { all: bool, apps: Vec<(String, bool)>, more: bool },
+    Alerts { all: bool, open_chat: bool, apps: Vec<(String, bool)>, more: bool },
     Shortcuts,
 }
 
@@ -148,7 +150,7 @@ impl Page {
 }
 
 /// Apps on one page of the list, if they do not all fit.
-pub const APPS: usize = 6;
+pub const APPS: usize = 4;
 
 /// Everything visible. Equal views give equal pictures.
 #[derive(Clone, Debug, PartialEq)]
@@ -211,7 +213,7 @@ fn half(i: usize, y: f32, h: f32) -> Rect {
 }
 
 fn app_rect(i: usize) -> Rect {
-    half(i, LIST.y + 62.0 + (i / 2) as f32 * 59.0, 50.0)
+    half(i, LIST.y + 118.0 + (i / 2) as f32 * 59.0, 50.0)
 }
 
 /// Where a shortcut is listed in the settings.
@@ -303,7 +305,8 @@ fn side_targets(v: &View, t: &mut Vec<(Act, Rect)>) {
             t.extend([(Act::Stats, half(0, row(2).y, ROW)), (Act::Reset, half(1, row(2).y, ROW))]);
         }
         Page::Alerts { apps, more, .. } => {
-            t.push((Act::AllApps, Rect { h: 52.0, ..LIST }));
+            t.push((Act::AllApps, Rect { h: 50.0, ..LIST }));
+            t.push((Act::OpenChat, Rect { y: LIST.y + 59.0, h: 50.0, ..LIST }));
             t.extend((0..apps.len()).map(|i| (Act::App(i), app_rect(i))));
             if *more {
                 t.push((Act::MoreApps, app_rect(APPS - 1)));
@@ -623,6 +626,7 @@ impl Pen<'_> {
                     self.text(Face::Body(400.0), 15.0, r.x + 18.0, r.y + 48.0, SOFT, "Grip moves the menu");
                 }
                 (Act::AllApps, Page::Alerts { all, .. }) => self.switch(a, r, *all, "All apps, not only Discord"),
+                (Act::OpenChat, Page::Alerts { open_chat, .. }) => self.switch(a, r, *open_chat, "Chat open in Discord too"),
                 (Act::App(i), Page::Alerts { apps, .. }) => {
                     let (name, on) = &apps[i];
                     self.card(r, Some(a));
@@ -871,7 +875,7 @@ impl Part {
             }
             Act::Mute | Act::Settings | Act::Open(_) | Act::Close | Act::Allow => Part::Side,
             Act::Turn(_) | Act::Hand(_) | Act::Always(_) | Act::Stats | Act::Reset => Part::Side,
-            Act::AllApps | Act::App(_) | Act::MoreApps | Act::Edit(_) => Part::Side,
+            Act::AllApps | Act::OpenChat | Act::App(_) | Act::MoreApps | Act::Edit(_) => Part::Side,
         }
     }
 
@@ -1018,7 +1022,7 @@ mod tests {
             Box::new(move |v| v.side = Side::Message(row("Mika"))),
             Box::new(|v| v.side = Side::Settings(Page::Menu { hand: 0, always: true })),
             Box::new(|v| v.stats = Some(Stats { cpu: Some(100), gpu: Some(7), vram: Some(100), ram: None })),
-            Box::new(|v| v.side = Side::Settings(Page::Alerts { all: false, apps: (0..5).map(|i| (format!("A long app name {i}"), i < 2)).collect(), more: true })),
+            Box::new(|v| v.side = Side::Settings(Page::Alerts { all: false, open_chat: true, apps: (0..3).map(|i| (format!("A long app name {i}"), i < 2)).collect(), more: true })),
             Box::new(|v| (v.side, v.others) = (Side::Settings(Page::Shortcuts), true)),
             Box::new(|v| v.shortcuts = (0..MOST).fold(Vec::new(), |mut all, _| { all.push(Shortcut::new(&all)); all })),
             Box::new(|v| v.shortcuts[5].kind = Kind::Keys),

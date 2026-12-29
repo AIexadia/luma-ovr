@@ -136,7 +136,8 @@ The sliders button has three pages:
 - **Menu**: which wrist, always or only when looked at, and whether to show the
   PC's load. That is measured every two seconds, only while the menu shows.
 - **Alerts**: which apps besides Discord may notify you here. An app appears in
-  the list once it has sent a Windows notification.
+  the list once it has sent a Windows notification. *Chat open in Discord too*
+  is explained below.
 - **Shortcuts**: up to six buttons that press keys, such as muting yourself in
   Discord. They hang under the menu. Discord and other programs react if you set
   the same keys there as a keybind; the menu shows how. A program running as
@@ -153,6 +154,13 @@ notifications must be on. Of apps you have not chosen, it only reads the name,
 and keeps that for the list. The app does not touch Discord or your account, and
 never saves messages. If Windows blocks access, the menu says so and takes you
 to the right settings page.
+
+Discord does not notify about the chat you have open while its window is the
+active one. So while you wear the headset and have not used Discord for ten
+seconds, the app makes it inactive. Its window stays where it is, and typing on
+the app's keyboard or your own goes back to it. Discord then also plays its
+sound and shows its notification on the desktop for that chat. Switch off *Chat
+open in Discord too* under Alerts if you do not want this.
 
 ### Take pictures
 
