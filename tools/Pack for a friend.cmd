@@ -59,8 +59,9 @@ Windows may say "Windows protected your PC", because the app is new and not sign
 '@
 
 function Git-Credential($action, $text) {
-    # Written as bytes, because PowerShell's own pipe ends lines in a way Git
-    # does not understand.
+    # PowerShell's own pipe ends lines in a way Git does not understand, and
+    # some consoles would put a mark in front that it does not understand either.
+    try { [Console]::InputEncoding = New-Object Text.UTF8Encoding $false } catch { }
     $info = New-Object Diagnostics.ProcessStartInfo $git, "credential $action"
     $info.UseShellExecute = $false
     $info.RedirectStandardInput = $true
@@ -124,7 +125,7 @@ try {
     if (-not (Test-Path -LiteralPath $git)) { throw 'Git for Windows is needed to sign in to GitHub: https://git-scm.com' }
 
     Write-Host 'Signing in to GitHub. The first time, a window asks you to...'
-    $login = Git-Credential 'fill' "protocol=https`nhost=github.com`nusername=$owner"
+    $login = [string](Git-Credential 'fill' "protocol=https`nhost=github.com`nusername=$owner")
     if ($login -notmatch '(?m)^password=(.+)$') { throw 'The sign-in to GitHub did not finish.' }
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $ProgressPreference = 'SilentlyContinue'
