@@ -169,6 +169,8 @@ pub mod props {
 
     /// Where the file lies on the window that gives, and where the text.
     pub const SPOT: ((i32, i32), (i32, i32)) = ((300, 150), (100, 150));
+    /// With this title, the window that gives takes its time to start.
+    pub const SLOW: &str = "gives slowly";
     const ROLE: &str = "LUMA_OVR_TEST_PROP";
 
     pub struct Prop {
@@ -247,6 +249,9 @@ pub mod props {
                     if from.0 > 200 {
                         DOWN.set(None);
                         let _ = ReleaseCapture();
+                        if window::title(w) == SLOW {
+                            std::thread::sleep(Duration::from_millis(1000));
+                        }
                         let done = give(w);
                         say(w, done.map_or_else(|e| e.to_string(), |d| format!("gave {d}")));
                     }
