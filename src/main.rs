@@ -7,6 +7,8 @@ mod camera;
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
+mod clip;
+#[cfg(windows)]
 mod ears;
 #[cfg(windows)]
 mod fetch;

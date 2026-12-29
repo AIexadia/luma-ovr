@@ -13,6 +13,7 @@ pub enum Hint {
     RaiseHands,
     PullTrigger,
     Saved,
+    Copied,
     Failed,
 }
 
@@ -41,6 +42,7 @@ pub fn hint(h: Hint, theme: &Theme) -> Pixmap {
         Hint::RaiseHands => (icon::CAMERA, "Hold up both hands"),
         Hint::PullTrigger => (icon::CAMERA, "Pull a trigger to take it"),
         Hint::Saved => (icon::CHECK, "Saved to your pictures"),
+        Hint::Copied => (icon::CHECK, "Saved and copied"),
         Hint::Failed => (icon::CLOSE, "That picture didn't work"),
     };
     let face = Face::Body(600.0);
@@ -60,7 +62,7 @@ mod tests {
 
     #[test]
     fn hints_fit_their_picture() {
-        for h in [Hint::RaiseHands, Hint::PullTrigger, Hint::Saved, Hint::Failed] {
+        for h in [Hint::RaiseHands, Hint::PullTrigger, Hint::Saved, Hint::Copied, Hint::Failed] {
             let p = hint(h, &Theme::default());
             for y in 0..HINT.1 {
                 assert_eq!(p.pixel(0, y).unwrap().alpha(), 0, "{h:?}");

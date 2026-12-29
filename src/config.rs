@@ -168,6 +168,8 @@ pub struct Config {
     pub photo_gesture: bool,
     /// Take pictures from the left eye instead of the right.
     pub photo_left_eye: bool,
+    /// Put every picture on the clipboard as well.
+    pub photo_copy: bool,
     /// Where pictures go. Empty means "Luma OVR" in the Pictures folder.
     pub photo_folder: String,
     pub screens: Vec<ScreenConfig>,
@@ -190,6 +192,7 @@ impl Default for Config {
             auto_recenter: false,
             photo_gesture: true,
             photo_left_eye: false,
+            photo_copy: true,
             photo_folder: String::new(),
             screens: vec![ScreenConfig::default()],
             layouts: vec![None; LAYOUTS],
@@ -238,6 +241,7 @@ impl Config {
             auto_recenter: get("auto_recenter").as_bool().unwrap_or(fresh.auto_recenter),
             photo_gesture: get("photo_gesture").as_bool().unwrap_or(fresh.photo_gesture),
             photo_left_eye: get("photo_left_eye").as_bool().unwrap_or(fresh.photo_left_eye),
+            photo_copy: get("photo_copy").as_bool().unwrap_or(fresh.photo_copy),
             photo_folder: get("photo_folder").as_str().map(String::from).unwrap_or_default(),
             screens: screens(get("screens")).unwrap_or_else(first),
             layouts,
