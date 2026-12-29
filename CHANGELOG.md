@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.18.0
+
+- **Zoom:** **Center** and **Hand** now show the zoom to both eyes, so there's no need to close one. They use the game's own window on your desktop, so keep it open and not minimized. A larger window is sharper. If a game's window can't be used, the zoom goes below the spot instead.
+
 ## 0.17.0
 
 - **Zoom:** the window can now also be in the **Center** of your view, or float above your **Hand** and enlarge what is behind it, like a magnifying glass. Both show the window to one eye and leave the other eye's view plain. Pick them in the zoom's settings.
