@@ -10,7 +10,7 @@
 
 use crate::messages::{sender, Clip, Direct, Message, Post, SharedInbox};
 use crate::picture::Grab;
-use crate::reply::{same, write, Desk, Typed};
+use crate::reply::{same, write, Desk, Report, Typed};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -419,19 +419,23 @@ impl Talk<'_> {
             Answer::Data(d) if d["id"] == chat => {}
             _ => return Ok(CLOSED),
         }
-        let (typed, left) = write(self.host.desk(), &link, text, picture);
+        let Report { typed, left, seen } = write(self.host.desk(), &link, text, picture);
         if left {
             self.host.note("a draft in Discord could not be put back, and is on the clipboard");
         }
+        if !seen.is_empty() {
+            self.host.note(&format!("a reply: {seen}"));
+        }
         Ok(match typed {
-            Typed::Gone | Typed::Unsure => match (self.arrives(chat, text, picture)?, typed) {
+            Typed::Gone | Typed::Unsure | Typed::Kept => match (self.arrives(chat, text, picture)?, typed) {
                 (Some(false), _) => (Post::Half("Your text was sent, but Discord left the picture out."), "a reply was sent, but without its picture"),
                 (Some(true), _) => (Post::Sent("Sent."), "a reply was sent, and Discord told about it"),
                 (_, Typed::Gone) => (Post::Sent("Handed to Discord, which hasn't confirmed it yet."), "a reply was typed into Discord, which did not tell about it"),
+                (_, Typed::Kept) => (Post::Unsent("Not sent: Discord kept it in its message box. Maybe you can't write in that chat."), "a reply was not sent: Discord's message box kept it"),
                 _ => (Post::Unsent("It may not have been sent. Look in Discord before you send it again."), "a reply may not have been sent: Discord lost the front"),
             },
             Typed::NoFront => (Post::Unsent("Not sent: Discord couldn't come to the front. Press Enter to try again."), "a reply was not sent: Discord did not get or keep the front"),
-            Typed::NotTaken => (Post::Unsent("Not sent: Discord didn't take it. Maybe you can't write in that chat right now."), "a reply was not sent: Discord's message box did not take it"),
+            Typed::NotTaken => (Post::Unsent("Not sent: Discord's message box didn't take it. Press Enter to try again."), "a reply was not sent: Discord's message box did not take it"),
             Typed::NoPicture => (Post::Unsent("Not sent: Discord didn't take the picture. Press Enter to try again."), "a reply was not sent: Discord did not take the picture"),
             Typed::NoClipboard => (Post::Unsent("Not sent: another app is using the clipboard. Press Enter to try again."), "a reply was not sent: the clipboard was in use"),
         })

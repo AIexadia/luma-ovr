@@ -5,7 +5,7 @@ use crate::clip::Borrowed;
 use crate::{typing, window};
 use luma_ovr::config::Source;
 use luma_ovr::picture::{Grab, Picture};
-use luma_ovr::reply::{Desk, Press};
+use luma_ovr::reply::{Desk, Press, LETTER};
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -110,6 +110,8 @@ impl Desk for DiscordDesk {
             Press::Paste => (VK_V, true),
             Press::End => (VK_END, true),
             Press::Enter => (VK_RETURN, false),
+            Press::Letter => return typing::char(LETTER, Default::default()),
+            Press::Escape => (VK_ESCAPE, false),
         };
         typing::chord(vk, ctrl);
     }
@@ -369,7 +371,7 @@ pub fn fill(all: &[(u32, Vec<u8>)], history: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use luma_ovr::reply::{write, Typed};
+    use luma_ovr::reply::{write, Report, Typed};
     use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
     use windows::Win32::UI::Controls::EM_SETSEL;
 
@@ -439,7 +441,8 @@ mod tests {
             pump();
         }
         (0..60).for_each(|_| pump());
-        assert_eq!(typing.join().unwrap(), (Typed::Gone, false));
+        let r = typing.join().unwrap();
+        assert!(matches!(r, Report { typed: Typed::Gone, left: false, .. }), "{r:?}");
         assert_eq!(text_of(discord), "half a thought");
         assert_eq!(front(), game);
         {
@@ -464,7 +467,8 @@ mod tests {
             pump();
         }
         (0..60).for_each(|_| pump());
-        assert_eq!(typing.join().unwrap(), (Typed::Gone, false));
+        let r = typing.join().unwrap();
+        assert!(matches!(r, Report { typed: Typed::Gone, left: false, .. }), "{r:?}");
         assert_eq!(sent, ["on my way ", "look "]);
         assert_eq!(pasted.len(), 1);
         let end = pasted[0].windows(4).rposition(|w| w == b"IEND").unwrap() + 8;
