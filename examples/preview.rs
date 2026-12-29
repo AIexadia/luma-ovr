@@ -169,7 +169,7 @@ fn gesture() {
     let zoom = ui::gesture::Zoom::default();
     v = View { recording: None, zoom: Some(zoom), note: ("At your eyes, push a stick up or down to zoom".into(), Tone::Plain), hover: [Some(Act::Zoom), None], bar: Some(Edge::Top), edge: None, ..v };
     save("zoom", &v);
-    v = View { theme: ui::READY[0].1, recorded: false, on: false, speeds: None, zoom: Some(ui::gesture::Zoom { open: true, lower: true, ..zoom }), ..v };
+    v = View { theme: ui::READY[0].1, recorded: false, on: false, speeds: None, zoom: Some(ui::gesture::Zoom { open: true, lower: true, look: luma_ovr::scope::Look { place: luma_ovr::scope::Where::Hand, ..zoom.look }, ..zoom }), ..v };
     save("zoom-open", &v);
     ui::gesture::tag(3.4, &v.theme).save_png("preview/zoom-tag.png").unwrap();
     ui::gesture::spot(&v.theme).save_png("preview/zoom-spot.png").unwrap();

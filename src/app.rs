@@ -660,10 +660,11 @@ impl App {
         }
         let framing = self.camera.busy();
         let tab = self.quads[&Layer::Dashboard].overlay.mouse(Dashboard::SIZE.1 as f32);
+        let held = ["left", "right"].map(|h| devices.iter().find(|d| d.id == h).and_then(|d| d.pose));
         self.stage.tick(Frame { dt, head, hands, devices, dashboard_open, framing, tab }, &mut self.pc);
         // Not in a picture, nor while SteamVR's dashboard is in front.
         let looking = seeing.filter(|_| !self.camera.busy());
-        self.spyglass.tick(&self.vr, &self.pc.gfx, &self.zoom, looking, &self.stage.settings().theme, dt);
+        self.spyglass.tick(&self.vr, &self.pc.gfx, &self.zoom, looking, held, &self.stage.settings().theme, dt);
         if std::mem::take(&mut self.pc.picture_wanted) {
             self.camera.arm();
         }

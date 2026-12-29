@@ -3,8 +3,12 @@
 //!
 //! SteamVR only hands out the finished picture of an eye, with every overlay
 //! in it. A window over the very spot it enlarges would show itself without
-//! end. So it hangs just below that spot, or above it. A window for one eye
-//! that covers the spot was tried: with both eyes open they fight.
+//! end. So it hangs just below that spot, or above it, for both eyes.
+//!
+//! Straight ahead or over a hand it covers the spot. Then only one eye gets
+//! the window, and the picture comes from the other, which does not see it.
+//! With both eyes open the two views can fight, which is why this is a choice
+//! and not the usual place.
 
 use crate::photo::{window, Eye, Frame, Window};
 use crate::space::Pose;
@@ -22,6 +26,13 @@ pub const FRAME_LINE: f32 = 0.025;
 pub const SHAPE: f32 = 0.75;
 /// Metres to the window.
 const AWAY: f32 = 2.0;
+/// Over a hand it is as big as it would look this far away, and it hangs this
+/// far above the controller. It never comes nearer to the eye than the last.
+const REACH: f32 = 0.7;
+const ABOVE_HAND: f32 = 0.08;
+const NEAREST: f32 = 0.25;
+/// A hand further than this from straight ahead is lowered, in radians.
+const IN_VIEW: f32 = 0.87;
 /// Metres to the frame around the spot. Far, so that it is not seen double
 /// against what lies in it.
 const FAR: f32 = 10.0;
@@ -36,22 +47,38 @@ const MARGIN: f32 = 0.012;
 /// Between the spot and the outside of its frame, in radians.
 const FRAME: f32 = 0.0175;
 
+/// Where the window is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Where {
+    /// Seen from the spot it enlarges.
+    #[default]
+    Below,
+    /// Straight ahead, over the spot.
+    Center,
+    Above,
+    /// Over a hand. It enlarges what is behind it, like a magnifying glass.
+    Hand,
+}
+
 /// How the wearer wants it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Look {
     pub zoom: f32,
     pub size: f32,
-    /// The window is above the spot instead of below it.
-    pub above: bool,
-    /// Draw a frame around the spot.
+    pub place: Where,
+    /// Draw a frame around the spot, where the window does not cover it.
     pub frame: bool,
+    /// The eye that sees the window straight ahead.
+    pub left_eye: bool,
+    /// The hand that carries the window, which the eye on that side sees.
+    pub left_hand: bool,
     pub steady: bool,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Look { zoom: 3.0, size: 40.0, above: false, frame: true, steady: true }
+        Look { zoom: 3.0, size: 40.0, place: Where::Below, frame: true, left_eye: false, left_hand: false, steady: true }
     }
 }
 
@@ -86,17 +113,67 @@ impl Look {
 
     /// Width and height of the window in metres.
     pub fn metres(&self) -> Vec2 {
-        let w = 2.0 * AWAY * (self.size.to_radians() / 2.0).tan();
+        let away = if self.place == Where::Hand { REACH } else { AWAY };
+        let w = 2.0 * away * (self.size.to_radians() / 2.0).tan();
         Vec2::new(w, w * SHAPE)
     }
 
     /// How far to look up to the middle of the spot, and to that of the window,
     /// in radians. Neither moves when the zoom changes.
     fn turns(&self) -> (f32, f32) {
+        let side = match self.place {
+            Where::Below => 1.0,
+            Where::Above => -1.0,
+            Where::Center | Where::Hand => return (0.0, 0.0),
+        };
         let half = (self.size.to_radians() / 2.0).tan() * SHAPE;
         let apart = half.atan() + (half / ZOOMS.0).atan() + MARGIN + MOST_OFF;
-        let side = if self.above { -1.0 } else { 1.0 };
         (apart * UP * side, apart * (UP - 1.0) * side)
+    }
+
+    /// The switch that only means something for the place it is at.
+    pub fn own(&self) -> bool {
+        let mut look = *self;
+        *look.own_mut()
+    }
+
+    pub fn own_mut(&mut self) -> &mut bool {
+        match self.place {
+            Where::Below | Where::Above => &mut self.frame,
+            Where::Center => &mut self.left_eye,
+            Where::Hand => &mut self.left_hand,
+        }
+    }
+
+    /// The only eye that sees the window, if it is for one: true is the left.
+    /// The picture is the other eye's.
+    pub fn only(&self) -> Option<bool> {
+        match self.place {
+            Where::Below | Where::Above => None,
+            Where::Center => Some(self.left_eye),
+            Where::Hand => Some(self.left_hand),
+        }
+    }
+
+    /// The window's middle, and how far it is from `eye`, the one that sees it.
+    /// All seen from the head. None while the hand it belongs to is missing.
+    pub fn hang(&self, eye: Vec3, hands: [Option<Vec3>; 2]) -> Option<(Pose, f32)> {
+        Some(match self.place {
+            Where::Below | Where::Above => {
+                let rot = Quat::from_rotation_x(self.turns().1);
+                (Pose { pos: rot * Vec3::NEG_Z * AWAY, rot }, AWAY)
+            }
+            Where::Center => (Pose { pos: eye + Vec3::NEG_Z * AWAY, rot: Quat::IDENTITY }, AWAY),
+            Where::Hand => {
+                let hand = hands[if self.left_hand { 0 } else { 1 }]?;
+                let to = hand + Vec3::Y * (self.metres().y / 2.0 + ABOVE_HAND) - eye;
+                let dir = to.try_normalize()?;
+                let far = to.length().max(NEAREST);
+                // Turned to the eye, and upright however the hand is held.
+                let rot = Quat::from_rotation_y(f32::atan2(-dir.x, -dir.z)) * Quat::from_rotation_x(dir.y.clamp(-1.0, 1.0).asin());
+                (Pose { pos: eye + dir * far, rot }, far)
+            }
+        })
     }
 
     /// Pixels: about as fine as today's headsets show.
@@ -104,6 +181,12 @@ impl Look {
         let w = (self.size as u32).div_ceil(8) * 256;
         (w, (w as f32 * SHAPE) as u32)
     }
+}
+
+/// Whether a hand is held up where the head looks.
+pub fn in_view(head: Pose, hand: Option<Pose>) -> bool {
+    let Some(hand) = hand else { return false };
+    (head.rot.inverse() * (hand.pos - head.pos)).angle_between(Vec3::NEG_Z) < IN_VIEW
 }
 
 /// How the menu tells the part that draws what to do, and hears back.
@@ -119,8 +202,6 @@ pub type SharedWish = Rc<Wish>;
 /// Where everything goes, all seen from the head.
 #[derive(Clone, Copy, Debug)]
 pub struct Lens {
-    /// The window's middle.
-    pub at: Pose,
     pub size: Vec2,
     /// The enlarged part of the eye's picture.
     pub part: Window,
@@ -129,18 +210,17 @@ pub struct Lens {
     pub frame_width: f32,
 }
 
-/// `from` is the eye whose picture is used, as seen from the head. `off` is
-/// where the steadied view points. Both eyes get the same picture, so that it
-/// is as easy to look at as any screen, however strong the zoom.
-pub fn lens(look: &Look, from: Eye, off: Quat) -> Option<Lens> {
+/// `from` is the eye whose picture is used, as seen from the head, and `far`
+/// how far the window is from who looks at it. `off` is where the steadied view
+/// points. If both eyes see it they get the same picture, so that it is as easy
+/// to look at as any screen, however strong the zoom.
+pub fn lens(look: &Look, from: Eye, far: f32, off: Quat) -> Option<Lens> {
     let size = look.metres();
-    let (spot, window_at) = look.turns();
-    let rot = (off * Quat::from_rotation_x(spot)).normalize();
+    let rot = (off * Quat::from_rotation_x(look.turns().0)).normalize();
     let seen = |far: f32| Pose { pos: from.pose.pos + rot * Vec3::NEG_Z * far, rot };
-    let part = window(Frame { pose: seen(AWAY), size: size / look.zoom }, from)?;
-    let turned = Quat::from_rotation_x(window_at);
+    let part = window(Frame { pose: seen(far), size: size / look.zoom }, from)?;
     let frame_width = size.x / look.zoom * FAR / AWAY + 2.0 * FAR * FRAME;
-    Some(Lens { at: Pose { pos: turned * Vec3::NEG_Z * AWAY, rot: turned }, size, part, frame: seen(FAR), frame_width })
+    Some(Lens { size, part, frame: seen(FAR), frame_width })
 }
 
 /// Takes the shake out of the view, as a head never keeps still enough for a
@@ -148,28 +228,30 @@ pub fn lens(look: &Look, from: Eye, off: Quat) -> Option<Lens> {
 #[derive(Default)]
 pub struct Steady {
     held: Option<Quat>,
-    /// The head in the picture SteamVR made last, one frame ago.
-    pictured: Option<Quat>,
+    /// The head in the picture SteamVR made last, one frame ago, and where the
+    /// view was to point then.
+    pictured: Option<(Quat, Quat)>,
 }
 
 impl Steady {
     /// Which way to look, as seen from the head in SteamVR's last picture.
-    pub fn update(&mut self, head: Quat, on: bool, dt: f32) -> Quat {
-        let pictured = self.pictured.replace(head).unwrap_or(head);
+    /// `aim` is where the view should point: with the head, or past a hand.
+    pub fn update(&mut self, head: Quat, aim: Quat, on: bool, dt: f32) -> Quat {
+        let (eyes, pictured) = self.pictured.replace((head, aim)).unwrap_or((head, aim));
         if !on {
             self.held = None;
-            return Quat::IDENTITY;
+            return (eyes.inverse() * pictured).normalize();
         }
-        let held = self.held.unwrap_or(head);
-        let far = (held.angle_between(head) / MOST_OFF).min(1.0);
+        let held = self.held.unwrap_or(aim);
+        let far = (held.angle_between(aim) / MOST_OFF).min(1.0);
         let lag = LAG.0 + (LAG.1 - LAG.0) * far * far;
-        let mut held = held.slerp(head, 1.0 - (-dt / lag).exp()).normalize();
+        let mut held = held.slerp(aim, 1.0 - (-dt / lag).exp()).normalize();
         let off = held.angle_between(pictured);
         if off > MOST_OFF {
             held = pictured.slerp(held, MOST_OFF / off).normalize();
         }
         self.held = Some(held);
-        (pictured.inverse() * held).normalize()
+        (eyes.inverse() * held).normalize()
     }
 }
 
@@ -205,13 +287,16 @@ mod tests {
 
     #[test]
     fn it_enlarges_the_spot_its_frame_is_around() {
-        for above in [false, true] {
+        for place in [Where::Below, Where::Center, Where::Above] {
             for side in [-1.0, 1.0] {
-                let l = lens(&Look { above, zoom: 4.0, ..Look::default() }, eye(side), Quat::IDENTITY).unwrap();
+                let look = Look { place, zoom: 4.0, ..Look::default() };
+                let (hung, far) = look.hang(Vec3::ZERO, [None; 2]).unwrap();
+                let l = lens(&look, eye(side), far, Quat::IDENTITY).unwrap();
                 let ahead = l.frame.rot * Vec3::NEG_Z;
                 assert!(at(&l, Vec2::splat(0.5)).distance(sees(eye(side), ahead)) < 1e-4);
-                assert_eq!(ahead.y > 0.0, !above);
-                assert_eq!(l.at.pos.y < 0.0, !above);
+                let up = [(Where::Below, 1.0), (Where::Center, 0.0), (Where::Above, -1.0)].into_iter().find(|p| p.0 == place).unwrap().1;
+                assert!(ahead.y * up > 0.0 || (up == 0.0 && ahead.y.abs() < 1e-6));
+                assert!(hung.pos.y * up < 0.0 || (up == 0.0 && hung.pos.y == 0.0));
                 // The window's edge is 20 degrees aside and shows a quarter of that.
                 let edge = l.frame.rot * Vec3::new(20f32.to_radians().tan() / 4.0, 0.0, -1.0);
                 assert!(at(&l, Vec2::new(1.0, 0.5)).distance(sees(eye(side), edge)) < 1e-4);
@@ -222,19 +307,20 @@ mod tests {
     /// Otherwise it would show itself.
     #[test]
     fn neither_the_window_nor_the_frame_covers_the_spot() {
-        for (above, zoom, size) in [false, true].into_iter().flat_map(|a| [2.0, 3.0, 10.0].into_iter().flat_map(move |z| [20.0, 40.0, 50.0].map(|s| (a, z, s)))) {
+        for (place, zoom, size) in [Where::Below, Where::Above].into_iter().flat_map(|a| [2.0, 3.0, 10.0].into_iter().flat_map(move |z| [20.0, 40.0, 50.0].map(|s| (a, z, s)))) {
             for (yaw, pitch) in [(0.0, 0.0), (MOST_OFF, 0.0), (-MOST_OFF, 0.0), (0.0, MOST_OFF), (0.0, -MOST_OFF)] {
-                let look = Look { zoom, size, above, ..Look::default() };
+                let look = Look { zoom, size, place, ..Look::default() };
                 let off = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch);
                 let from = eye(1.0);
-                let l = lens(&look, from, off).unwrap();
+                let (hung, far) = look.hang(Vec3::ZERO, [None; 2]).unwrap();
+                let l = lens(&look, from, far, off).unwrap();
                 let half = look.metres() / zoom / AWAY / 2.0;
                 for i in 0..=40 {
                     let t = i as f32 / 20.0 - 1.0;
                     for v in [Vec2::new(t, 1.0), Vec2::new(t, -1.0), Vec2::new(1.0, t), Vec2::new(-1.0, t)] {
                         let dir = l.frame.rot * (v * half).extend(-1.0);
                         let ray = Ray { origin: from.pose.pos, dir: dir.normalize() };
-                        assert!(hit_panel(ray, l.at, l.size).is_none(), "{look:?}");
+                        assert!(hit_panel(ray, hung, l.size).is_none(), "{look:?}");
                         // The frame's lines take up this much of its picture.
                         let uv = hit_panel(ray, l.frame, Vec2::new(l.frame_width, l.frame_width * SHAPE)).unwrap().uv;
                         let line = Vec2::new(FRAME_LINE, FRAME_LINE / SHAPE);
@@ -253,7 +339,7 @@ mod tests {
             // A third of a degree, three times a second.
             let head = Quat::from_rotation_y((i as f32 * DT * 3.0 * std::f32::consts::TAU).sin() * 0.006);
             let was = last.unwrap_or(head);
-            let aim = was * s.update(head, true, DT);
+            let aim = was * s.update(head, head, true, DT);
             if i > 60 {
                 shown = shown.max(aim.angle_between(Quat::IDENTITY));
             }
@@ -263,13 +349,54 @@ mod tests {
         let mut s = Steady::default();
         for i in 0..90 {
             let head = Quat::from_rotation_y(i as f32 * DT);
-            assert!(s.update(head, true, DT).to_axis_angle().1 <= MOST_OFF + 1e-3);
+            assert!(s.update(head, head, true, DT).to_axis_angle().1 <= MOST_OFF + 1e-3);
         }
         for _ in 0..180 {
-            s.update(Quat::from_rotation_y(1.0), true, DT);
+            s.update(Quat::from_rotation_y(1.0), Quat::from_rotation_y(1.0), true, DT);
         }
-        assert!(s.update(Quat::from_rotation_y(1.0), true, DT).to_axis_angle().1 < 1e-3, "it arrives");
-        assert_eq!(s.update(Quat::from_rotation_y(2.0), false, DT), Quat::IDENTITY);
+        assert!(s.update(Quat::from_rotation_y(1.0), Quat::from_rotation_y(1.0), true, DT).to_axis_angle().1 < 1e-3, "it arrives");
+        let far = Quat::from_rotation_y(2.0);
+        assert!(s.update(far, far, false, DT).to_axis_angle().1 < 1e-3);
+        // A hand that points elsewhere: aimed at from the head one frame ago.
+        let aim = far * Quat::from_rotation_x(0.4);
+        s.update(far, aim, false, DT);
+        for on in [false, true] {
+            assert!(s.update(Quat::IDENTITY, aim, on, DT).angle_between(Quat::from_rotation_x(0.4)) < 1e-3);
+            s.update(far, aim, on, DT);
+        }
+    }
+
+    /// The window over a hand faces the eye that sees it, stands on the hand
+    /// and shows what that eye would see behind its middle.
+    #[test]
+    fn over_a_hand_it_works_like_a_magnifying_glass() {
+        for left_hand in [false, true] {
+            let look = Look { place: Where::Hand, left_hand, zoom: 4.0, ..Look::default() };
+            let side = if left_hand { -1.0 } else { 1.0 };
+            assert_eq!(look.only(), Some(left_hand));
+            let (viewer, source) = (eye(side).pose.pos, eye(-side));
+            for hand in [Vec3::new(0.2, -0.3, -0.5), Vec3::new(-0.3, 0.1, -0.4), Vec3::new(0.0, -0.1, -0.1)] {
+                let mut hands = [None; 2];
+                assert!(look.hang(viewer, hands).is_none());
+                hands[if left_hand { 0 } else { 1 }] = Some(hand);
+                let (at, far) = look.hang(viewer, hands).unwrap();
+                let dir = (at.pos - viewer) / far;
+                assert!(far >= NEAREST - 1e-5 && (at.rot * Vec3::NEG_Z).distance(dir) < 1e-4, "{hand}");
+                assert!((at.rot * Vec3::X).y.abs() < 1e-5, "upright");
+                if far > NEAREST {
+                    assert!((at.pos - hand).distance(Vec3::Y * (look.metres().y / 2.0 + ABOVE_HAND)) < 1e-4);
+                }
+                let l = lens(&look, source, far, at.rot).unwrap();
+                assert!(super::tests::at(&l, Vec2::splat(0.5)).distance(sees(source, dir)) < 1e-4);
+                // Its edge shows what is a quarter as far aside.
+                let edge = at.rot * Vec3::new(l.size.x / 2.0 / far / 4.0, 0.0, -1.0);
+                assert!(super::tests::at(&l, Vec2::new(1.0, 0.5)).distance(sees(source, edge)) < 1e-4);
+            }
+        }
+        let head = Pose { pos: Vec3::Y * 1.6, rot: Quat::from_rotation_y(1.0) };
+        let hand = |v| Some(head.then(Pose { pos: v, rot: Quat::IDENTITY }));
+        assert!(in_view(head, hand(Vec3::new(0.15, -0.25, -0.45))));
+        assert!(!in_view(head, hand(Vec3::new(0.2, -0.7, -0.1))) && !in_view(head, None));
     }
 
     #[test]
