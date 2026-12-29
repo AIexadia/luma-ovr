@@ -189,14 +189,6 @@ to make your own: pick a key, then change what it types, swap it with another,
 make it wider or narrower, split it in two or remove it. AltGr gives the third
 character of a key, as on real keyboards of those layouts.
 
-## Make a release
-
-Put `tools/Pack for a friend.cmd` beside `Luma OVR.exe` and double-click it. It
-publishes the app on GitHub as a release named after its version, with only the
-app's own files and a short read me. Your settings, layouts and log stay out of
-it. Releasing the same version again replaces its zip. It needs Git for Windows,
-which asks you to sign in to GitHub the first time.
-
 ## Build it
 
 `cargo build --release` on Windows. `cargo run --example preview` draws the

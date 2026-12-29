@@ -8,7 +8,7 @@ fn main() {
     if cfg!(windows) && for_windows {
         let mut r = winresource::WindowsResource::new();
         r.set_icon("assets/icon.ico").set("FileDescription", "Luma OVR").set("ProductName", "Luma OVR");
-        // Which code it was made from, for the script that makes releases.
+        // Which code it was made from.
         if let Ok(commit) = std::env::var("GITHUB_SHA") {
             r.set("Comments", &commit);
         }
