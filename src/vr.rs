@@ -751,7 +751,8 @@ pub mod fake {
         rows(Pose::IDENTITY)
     }
     unsafe extern "C" fn projection(_: i32, _: f32, _: f32) -> sys::HmdMatrix44_t {
-        sys::HmdMatrix44_t { m: glam::Mat4::IDENTITY.to_cols_array_2d() }
+        // 90 degrees wide, and like a real one blind to what is behind.
+        sys::HmdMatrix44_t { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, -1.0, -0.05], [0.0, 0.0, -1.0, 0.0]] }
     }
 
     /// The process SteamVR takes for the game.
