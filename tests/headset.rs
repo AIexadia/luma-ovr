@@ -842,16 +842,21 @@ const WRIST: Layer = Layer::Widget(1);
 impl Sim {
     /// Holds the left forearm across the body and looks at the watch.
     fn look_at_wrist(&mut self) {
+        self.look_at_wrist_from(head());
+    }
+
+    /// The same for someone who stands or sits elsewhere.
+    fn look_at_wrist_from(&mut self, body: Pose) {
+        let arm = |rot| Some(body.then(Pose { pos: Vec3::new(0.05, -0.3, -0.35), rot }));
         // Palm down, pointing to the right; the watch faces up and back.
         let rot = Quat::from_mat3(&Mat3::from_cols(Vec3::Z, Vec3::Y, Vec3::NEG_X)) * Quat::from_rotation_z(-0.9);
-        self.devices[0].pose = Some(Pose { pos: Vec3::new(0.05, 1.3, -0.35), rot });
+        self.devices[0].pose = arm(rot);
         self.run(5);
         // It appears once the eyes are on it, so try each way to hold it.
         for turn in 0..24 {
             let roll = Quat::from_rotation_z(turn as f32 * std::f32::consts::TAU / 24.0);
-            self.devices[0].pose = Some(Pose { pos: Vec3::new(0.05, 1.3, -0.35), rot: rot * roll });
-            let look = Quat::from_rotation_x(-0.75);
-            self.head = Some(Pose { rot: look, ..head() });
+            self.devices[0].pose = arm(rot * roll);
+            self.head = Some(Pose { rot: body.rot * Quat::from_rotation_x(-0.75), ..body });
             self.run(40);
             if self.layer(WRIST).is_some_and(|w| w.alpha == 1.0) {
                 return;
@@ -1221,4 +1226,225 @@ fn updates_are_steered_from_the_dashboard() {
     assert!(s.stage.quit());
     press(&mut s, Some(0), Action::ToggleAutoUpdate);
     assert_eq!((updates.auto(), asked()), (true, Some(Wish::Look)));
+}
+
+/// Someone at a spot in the room, facing so many degrees to the left of north.
+fn person(x: f32, y: f32, z: f32, left: f32) -> Pose {
+    Pose { pos: Vec3::new(x, y, z), rot: Quat::from_rotation_y(left.to_radians()) }
+}
+
+/// On the bed: further back, lower, facing west.
+fn on_bed() -> Pose {
+    person(1.5, 1.1, 2.0, 90.0)
+}
+
+const SECOND: Layer = Layer::Screen(2);
+
+fn same(a: Pose, b: Pose) -> bool {
+    a.pos.distance(b.pos) < 0.01 && a.rot.angle_between(b.rot) < 0.01
+}
+
+impl Sim {
+    fn go(&mut self, to: Pose) {
+        self.head = Some(to);
+        self.run(300);
+    }
+
+    fn from(&self, at: Pose, l: Layer) -> Pose {
+        at.inverse().then(self.pose(l))
+    }
+
+    /// Presses one of the big keys of the wrist menu, counted from the left.
+    fn wrist_key(&mut self, body: Pose, key: usize) {
+        self.devices = vec![device("left", body.pos), device("right", body.pos)];
+        self.look_at_wrist_from(body);
+        let w = self.layer(WRIST).unwrap();
+        let uv = Vec2::new((108.0 + 138.3 * key as f32) / 908.0, 0.595);
+        let at = w.pose.offset(Vec3::new((uv.x - 0.5) * w.width, (0.5 - uv.y) * w.width * self.aspect(WRIST), 0.0)).pos;
+        let pos = body.then(Pose { pos: Vec3::new(0.2, -0.2, -0.05), rot: Quat::IDENTITY }).pos;
+        self.hands[1].aim = Some(Pose { pos, rot: Quat::from_rotation_arc(Vec3::NEG_Z, (at - pos).normalize()) });
+        self.run(20);
+        self.click(1);
+        self.hands = Default::default();
+        self.devices = Vec::new();
+        self.go(body);
+    }
+
+    /// Carries a screen to a spot in the room, held at this distance.
+    fn drag(&mut self, l: Layer, to: Vec3) {
+        let body = self.head.unwrap();
+        let from = body.offset(Vec3::new(0.2, -0.3, -0.1)).pos;
+        let point = |at: Vec3| Some(Pose { pos: from, rot: Quat::from_rotation_arc(Vec3::NEG_Z, (at - from).normalize()) });
+        self.hands[1].aim = point(self.pose(l).pos);
+        self.run(20);
+        self.hands[1].grab = true;
+        self.run(3);
+        self.hands[1].aim = point(to);
+        self.run(150);
+        self.hands[1].grab = false;
+        self.run(3);
+        self.hands = Default::default();
+        self.run(30);
+    }
+}
+
+const RECENTER: usize = 3;
+const HIDE_ALL: usize = 5;
+
+#[test]
+fn recentering_puts_everything_around_the_person_again() {
+    let mut c = two();
+    c.screens[1].locked = true;
+    let mut s = Sim::complete(c);
+    s.dashboard(Action::ToggleKeyboard);
+    let all = [SCREEN, SECOND, KEYS];
+    let was = all.map(|l| s.from(head(), l));
+    assert!(was[1].pos.x.abs() > 1.0, "one is to the side");
+    let old = s.pose(SCREEN);
+    s.go(on_bed());
+    assert_eq!(s.pose(SCREEN), old, "nothing moves by itself");
+    s.wrist_key(on_bed(), RECENTER);
+    for (l, was) in all.into_iter().zip(was) {
+        assert!(same(s.from(on_bed(), l), was), "{l:?}: {:?}, not {was:?}", s.from(on_bed(), l));
+    }
+    // Once more changes nothing, and neither does looking around first.
+    let now = all.map(|l| s.pose(l));
+    s.wrist_key(on_bed(), RECENTER);
+    assert_eq!(all.map(|l| s.pose(l)), now);
+    // Back at the desk everything is as it was, also after a restart.
+    s = Sim::complete(s.stage.config());
+    s.go(head());
+    s.wrist_key(head(), RECENTER);
+    assert!(same(s.from(head(), SCREEN), was[0]) && same(s.from(head(), SECOND), was[1]));
+}
+
+#[test]
+fn only_the_heading_counts_and_glances_do_not() {
+    let mut s = Sim::complete(two());
+    let was = s.from(head(), SECOND);
+    s.go(on_bed());
+    // The head goes down and to the side to see the wrist.
+    s.look_at_wrist_from(person(1.5, 1.1, 2.0, 115.0));
+    s.head = Some(Pose { rot: on_bed().rot * Quat::from_euler(glam::EulerRot::YXZ, 0.45, -0.8, 0.3), ..on_bed() });
+    s.wrist_key(person(1.5, 1.1, 2.0, 115.0), RECENTER);
+    let off = s.from(on_bed(), SECOND);
+    assert!(off.pos.distance(was.pos) < 0.2, "{off:?}, not {was:?}");
+    assert!((s.pose(SECOND).rot * Vec3::Y).y > 0.9999, "upright");
+}
+
+#[test]
+fn moving_a_screen_keeps_what_is_in_front_unless_done_from_elsewhere() {
+    let mut s = Sim::complete(two());
+    // Turned to the side one to move it, a step away.
+    s.go(person(0.3, 1.6, 0.2, -65.0));
+    s.drag(SECOND, Vec3::new(1.6, 1.9, -0.2));
+    let was = [SCREEN, SECOND].map(|l| s.from(head(), l));
+    s.go(on_bed());
+    s.wrist_key(on_bed(), RECENTER);
+    assert!(same(s.from(on_bed(), SCREEN), was[0]) && same(s.from(on_bed(), SECOND), was[1]));
+    // One is brought to the desk by hand. The other then comes to its place
+    // there too, and the first stays.
+    let desk = person(-1.5, 1.6, -1.0, 0.0);
+    let ahead = |s: &mut Sim| s.screen_place(0, desk.then(Pose { pos: Vec3::new(0.0, 0.1, -1.2), rot: Quat::IDENTITY }));
+    s.go(desk);
+    let c = ahead(&mut s);
+    let mut s = Sim::complete(c);
+    s.go(desk);
+    s.drag(SCREEN, desk.pos + Vec3::new(0.3, 0.1, -1.2));
+    let put = s.pose(SCREEN);
+    s.wrist_key(desk, RECENTER);
+    assert!(same(s.pose(SCREEN), put), "it was put there for here");
+    assert!(same(s.from(desk, SECOND), was[1]));
+}
+
+impl Sim {
+    /// The settings with one screen standing somewhere else.
+    fn screen_place(&self, i: usize, at: Pose) -> Config {
+        let mut c = self.stage.config();
+        c.screens[i].place = Some(at);
+        c
+    }
+}
+
+#[test]
+fn a_single_screen_turned_along_by_hand_is_in_front() {
+    let mut s = Sim::complete(Config::default());
+    let west = person(0.0, 1.6, 0.0, 90.0);
+    s.dashboard(Action::BringHere);
+    s.go(west);
+    // Reached for behind the shoulder and swung round to the west.
+    let c = s.screen_place(0, west.then(Pose { pos: Vec3::new(0.5, 0.0, -1.3), rot: Quat::IDENTITY }));
+    let mut s = Sim::complete(c);
+    s.go(west);
+    s.drag(SCREEN, west.offset(Vec3::new(0.0, 0.0, -1.3)).pos);
+    let was = s.pose(SCREEN);
+    s.wrist_key(west, RECENTER);
+    assert!(same(s.pose(SCREEN), was));
+}
+
+#[test]
+fn recentering_leaves_what_is_attached_alone() {
+    let mut s = Sim::complete(two());
+    s.toolbar(Action::ToggleSettings);
+    s.settings(Action::Stay(Stays::Locked));
+    s.put_down();
+    let (at, other) = (s.pose(SCREEN), s.from(head(), SECOND));
+    s.wrist_key(on_bed(), RECENTER);
+    assert!(same(s.from(on_bed(), SECOND), other));
+    s.devices = vec![device("left", Vec3::new(-0.2, 1.2, -0.3))];
+    s.run(100);
+    assert!(same(s.pose(SCREEN), at));
+}
+
+#[test]
+fn showing_everything_again_recenters_only_when_told_to() {
+    for on in [false, true] {
+        let mut s = Sim::complete(Config { auto_recenter: on, ..two() });
+        s.dashboard(Action::ToggleKeyboard);
+        let all = [SCREEN, SECOND, KEYS];
+        let was = all.map(|l| s.from(head(), l));
+        let there = all.map(|l| s.pose(l));
+        s.wrist_key(head(), HIDE_ALL);
+        assert!(all.iter().all(|l| s.layer(*l).is_none()));
+        s.go(on_bed());
+        s.wrist_key(on_bed(), HIDE_ALL);
+        for i in 0..2 {
+            assert!(if on { same(s.from(on_bed(), all[i]), was[i]) } else { s.pose(all[i]) == there[i] });
+        }
+        assert!(!on || same(s.from(on_bed(), KEYS), was[2]));
+        assert_eq!(s.stage.config().auto_recenter, on);
+    }
+}
+
+#[test]
+fn a_screen_that_hides_itself_does_not_recenter() {
+    let mut c = Config { auto_recenter: true, ..two() };
+    c.screens[0].auto_hide = true;
+    let mut s = Sim::complete(c);
+    let was = s.pose(SCREEN);
+    s.go(person(0.0, 1.6, 0.0, 170.0));
+    assert!(s.layer(SCREEN).is_none());
+    s.go(head());
+    assert_eq!(s.pose(SCREEN), was);
+    // Not a layout either: it says where things go.
+    s.dashboard(Action::SaveLayout);
+    s.dashboard(Action::Layout(0));
+    s.dashboard(Action::ToggleHideAll);
+    s.go(on_bed());
+    s.dashboard(Action::Layout(0));
+    assert_eq!(s.pose(SECOND).pos, s.stage.config().layouts[0].as_ref().unwrap()[1].place.unwrap().pos);
+    let was = head().inverse().then(s.pose(SECOND));
+    s.wrist_key(on_bed(), RECENTER);
+    assert!(same(s.from(on_bed(), SECOND), was), "and can be brought along after");
+}
+
+#[test]
+fn screens_from_an_older_version_can_be_recentered() {
+    let mut c = Sim::with(two()).stage.config();
+    c.screens.iter_mut().for_each(|s| s.home = None);
+    let mut s = Sim::complete(c);
+    let was = [SCREEN, SECOND].map(|l| s.from(head(), l));
+    s.go(on_bed());
+    s.wrist_key(on_bed(), RECENTER);
+    assert!(same(s.from(on_bed(), SCREEN), was[0]) && same(s.from(on_bed(), SECOND), was[1]));
 }

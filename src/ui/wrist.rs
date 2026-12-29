@@ -43,6 +43,7 @@ const PAUSE: &str = "M8.5 5v14M15.5 5v14";
 const NOTE: &str = "M9 18V5l10-2v13M9 18a2.7 2.7 0 1 1-5.4 0a2.7 2.7 0 1 1 5.4 0M19 16a2.7 2.7 0 1 1-5.4 0a2.7 2.7 0 1 1 5.4 0";
 const BUBBLE: &str = "M4 5h16v11h-9l-4 4v-4H4zM8 9h8M8 12h5";
 const PASTE: &str = "M8 5H5v16h14V5h-3M8 3h8v4H8zM12 11v6M9 14.5l3 3l3-3";
+const RECENTER: &str = "M12 5a7 7 0 1 0 0 14a7 7 0 1 0 0-14M12 2v5.5M12 16.5V22M2 12h5.5M16.5 12H22";
 const PREVIOUS: &str = "M15 5l-7 7l7 7";
 const MICROPHONE: &str = "M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M4 4l16 16";
 const HEADPHONES: &str = "M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H4zM17 14h3v6h-3z";
@@ -94,8 +95,11 @@ pub enum Act {
     AddScreen,
     Keyboard,
     Paste,
+    Recenter,
     LockAll,
     HideAll,
+    /// Recenters whenever everything is shown again.
+    AutoRecenter,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -192,11 +196,17 @@ fn row(i: usize) -> Rect {
     Rect::new(RIGHT_X, ROWS_Y + i as f32 * (ROW + 12.0), RIGHT_W, ROW)
 }
 
+/// The rows of the menu's own settings, which are one more.
+fn line(i: usize) -> Rect {
+    let h = 52.0;
+    Rect::new(LIST.x, LIST.y + i as f32 * (LIST.h - h) / 3.0, LIST.w, h)
+}
+
 /// The big keys along the bottom, from the left.
-const KEYS: [Act; 5] = [Act::AddScreen, Act::Keyboard, Act::Paste, Act::LockAll, Act::HideAll];
+const KEYS: [Act; 6] = [Act::AddScreen, Act::Keyboard, Act::Paste, Act::Recenter, Act::LockAll, Act::HideAll];
 
 fn key_rect(i: usize) -> Rect {
-    let w = (SIZE.0 - 2.0 * PAD - 4.0 * 14.0) / 5.0;
+    let w = (SIZE.0 - 2.0 * PAD - 5.0 * 14.0) / 6.0;
     Rect::new(PAD + i as f32 * (w + 14.0), SIZE.1 - PAD - 84.0, w, 84.0)
 }
 
@@ -297,10 +307,11 @@ fn side_targets(v: &View, t: &mut Vec<(Act, Rect)>) {
     t.extend(tabs.iter().enumerate().map(|(i, tab)| (Act::Turn(*tab), Rect::new(RIGHT_X + 4.0 + i as f32 * 98.0, PAD + 4.0, 98.0, 36.0))));
     match page {
         Page::Menu { .. } => {
-            let choice = |r: Rect, i: usize| Rect::new(r.x + r.w - 208.0 + i as f32 * 100.0, r.y + 13.0, 100.0, 44.0);
-            t.extend([0, 1].map(|i| (Act::Hand(i), choice(row(0), i))));
-            t.extend([false, true].map(|on| (Act::Always(on), choice(row(1), on as usize))));
-            t.extend([(Act::Stats, half(0, row(2).y, ROW)), (Act::Reset, half(1, row(2).y, ROW))]);
+            let choice = |r: Rect, i: usize| Rect::new(r.x + r.w - 208.0 + i as f32 * 100.0, r.y + 6.0, 100.0, 40.0);
+            t.extend([0, 1].map(|i| (Act::Hand(i), choice(line(0), i))));
+            t.extend([false, true].map(|on| (Act::Always(on), choice(line(1), on as usize))));
+            t.push((Act::AutoRecenter, line(2)));
+            t.extend([(Act::Stats, half(0, line(3).y, line(3).h)), (Act::Reset, half(1, line(3).y, line(3).h))]);
         }
         Page::Alerts { apps, more, .. } => {
             t.push((Act::AllApps, Rect { h: 52.0, ..LIST }));
@@ -595,10 +606,10 @@ impl Pen<'_> {
         match page {
             Page::Menu { .. } => {
                 for (i, label) in ["Worn on", "Shows"].iter().enumerate() {
-                    let r = row(i);
+                    let r = line(i);
                     self.card(r, None);
-                    self.text(Face::Body(600.0), 18.0, r.x + 20.0, r.y + 35.0, INK, label);
-                    self.c.well(px(Rect::new(r.x + r.w - 212.0, r.y + 9.0, 208.0, 52.0)), 18.0 * S);
+                    self.text(Face::Body(600.0), 17.0, r.x + 18.0, r.y + r.h / 2.0, INK, label);
+                    self.c.well(px(Rect::new(r.x + r.w - 212.0, r.y + 2.0, 208.0, 48.0)), 18.0 * S);
                 }
             }
             Page::Shortcuts if v.shortcuts.is_empty() => {
@@ -616,11 +627,12 @@ impl Pen<'_> {
                 (Act::Turn(t), _) => self.option(a, r, t == page.tab(), ["Menu", "Alerts", "Shortcuts"][t as usize]),
                 (Act::Hand(i), Page::Menu { hand, .. }) => self.option(a, r, i == *hand, ["Left", "Right"][i]),
                 (Act::Always(on), Page::Menu { always, .. }) => self.option(a, r, on == *always, if on { "Always" } else { "On look" }),
+                (Act::AutoRecenter, _) => self.switch(a, r, v.status.auto_recenter, "Recenter when shown again"),
                 (Act::Stats, _) => self.switch(a, r, v.stats.is_some(), "PC stats"),
                 (Act::Reset, _) => {
                     self.card(r, Some(a));
-                    self.text(Face::Body(600.0), 17.0, r.x + 18.0, r.y + 24.0, INK, "Put it back");
-                    self.text(Face::Body(400.0), 15.0, r.x + 18.0, r.y + 48.0, SOFT, "Grip moves the menu");
+                    self.text(Face::Body(600.0), 17.0, r.x + 18.0, r.y + 17.0, INK, "Put it back");
+                    self.text(Face::Body(400.0), 14.0, r.x + 18.0, r.y + 37.0, SOFT, "Grip moves the menu");
                 }
                 (Act::AllApps, Page::Alerts { all, .. }) => self.switch(a, r, *all, "All apps, not only Discord"),
                 (Act::App(i), Page::Alerts { apps, .. }) => {
@@ -777,22 +789,27 @@ impl Pen<'_> {
     }
 
     fn key(&mut self, i: usize) {
-        let s = self.v.status;
         let a = KEYS[i];
-        let (icon, label, on) = match a {
-            Act::AddScreen => (icon::PLUS, "Add screen", false),
-            Act::Keyboard => (KEYBOARD, "Keyboard", s.keyboard_open),
-            Act::Paste => (PASTE, "Paste to game", false),
-            Act::LockAll if s.all_locked => (icon::LOCK, "Unlock all", true),
-            Act::LockAll => (icon::UNLOCK, "Lock all", false),
-            Act::HideAll if s.all_hidden => (icon::SHOW, "Show all", true),
-            _ => (icon::HIDE, "Hide all", false),
-        };
+        let (icon, label, on) = face(a, self.v.status);
         let key = self.key_look(a, on);
         let ink = if let Key::On(c) = key { ink_on(c) } else { INK };
         let (x, y) = self.c.key(px(key_rect(i)), 22.0 * S, key).center();
         self.c.icon(icon, (x, y - 14.0 * S), 26.0 * S, ink);
         self.c.text_centered(Face::Body(600.0), 17.0 * S, (x, y + 19.0 * S), ink, label);
+    }
+}
+
+/// What is on a big key, and whether it is lit.
+fn face(a: Act, s: Status) -> (&'static str, &'static str, bool) {
+    match a {
+        Act::AddScreen => (icon::PLUS, "Add screen", false),
+        Act::Keyboard => (KEYBOARD, "Keyboard", s.keyboard_open),
+        Act::Paste => (PASTE, "Paste to game", false),
+        Act::Recenter => (RECENTER, "Recenter", false),
+        Act::LockAll if s.all_locked => (icon::LOCK, "Unlock all", true),
+        Act::LockAll => (icon::UNLOCK, "Lock all", false),
+        Act::HideAll if s.all_hidden => (icon::SHOW, "Show all", true),
+        _ => (icon::HIDE, "Hide all", false),
     }
 }
 
@@ -866,11 +883,11 @@ impl Part {
             Act::Pick(i) => Part::Pick(i),
             Act::Clock => Part::Clock,
             Act::Media(_) | Act::Share => Part::Strip,
-            Act::AddScreen | Act::Keyboard | Act::Paste | Act::LockAll | Act::HideAll => {
+            Act::AddScreen | Act::Keyboard | Act::Paste | Act::Recenter | Act::LockAll | Act::HideAll => {
                 Part::Key(KEYS.iter().position(|k| *k == a).unwrap_or(0))
             }
             Act::Mute | Act::Settings | Act::Open(_) | Act::Close | Act::Allow => Part::Side,
-            Act::Turn(_) | Act::Hand(_) | Act::Always(_) | Act::Stats | Act::Reset => Part::Side,
+            Act::Turn(_) | Act::Hand(_) | Act::Always(_) | Act::Stats | Act::Reset | Act::AutoRecenter => Part::Side,
             Act::AllApps | Act::App(_) | Act::MoreApps | Act::Edit(_) => Part::Side,
         }
     }
@@ -883,13 +900,13 @@ impl Part {
             Part::Stats => a.stats == b.stats && a.theme.accent == b.theme.accent,
             Part::Batteries => a.bars == b.bars && a.theme.accent == b.theme.accent,
             Part::Side => {
-                let seen = |v: &View| (v.access, v.muted, v.others, v.stats.is_some(), v.theme.accent);
+                let seen = |v: &View| (v.access, v.muted, v.others, v.stats.is_some(), v.status.auto_recenter, v.theme.accent);
                 a.side == b.side && a.shortcuts == b.shortcuts && seen(a) == seen(b) && touch(a) == touch(b)
             }
             Part::Shortcuts => a.shortcuts == b.shortcuts && touch(a) == touch(b),
             Part::Edit => (&a.shortcuts, a.editing, a.theme.accent) == (&b.shortcuts, b.editing, b.theme.accent) && touch(a) == touch(b),
             Part::Pick(i) => picked(a, i) == picked(b, i) && a.theme.accent == b.theme.accent && touch(a) == touch(b),
-            Part::Key(_) => (a.status, a.theme.accent) == (b.status, b.theme.accent) && touch(a) == touch(b),
+            Part::Key(i) => (face(KEYS[i], a.status), a.theme.accent) == (face(KEYS[i], b.status), b.theme.accent) && touch(a) == touch(b),
             Part::Strip => {
                 (&a.song, a.share, a.unheard, a.theme.accent) == (&b.song, b.share, b.unheard, b.theme.accent) && touch(a) == touch(b)
             }
@@ -1017,6 +1034,7 @@ mod tests {
             Box::new(|v| v.muted = true),
             Box::new(move |v| v.side = Side::Message(row("Mika"))),
             Box::new(|v| v.side = Side::Settings(Page::Menu { hand: 0, always: true })),
+            Box::new(|v| v.status.auto_recenter = true),
             Box::new(|v| v.stats = Some(Stats { cpu: Some(100), gpu: Some(7), vram: Some(100), ram: None })),
             Box::new(|v| v.side = Side::Settings(Page::Alerts { all: false, apps: (0..5).map(|i| (format!("A long app name {i}"), i < 2)).collect(), more: true })),
             Box::new(|v| (v.side, v.others) = (Side::Settings(Page::Shortcuts), true)),

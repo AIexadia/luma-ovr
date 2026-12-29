@@ -400,6 +400,8 @@ impl Wrist {
             Act::Paste => return out.push(Command::PasteToGame),
             Act::LockAll => return out.push(Command::ToggleLockAll),
             Act::HideAll => return out.push(Command::ToggleHideAll),
+            Act::Recenter => return out.push(Command::Recenter),
+            Act::AutoRecenter => return out.push(Command::ToggleAutoRecenter),
             Act::Media(p) => return self.deck.press(p),
             Act::Close => return self.page = Page::Messages,
             Act::Settings => {
@@ -806,6 +808,7 @@ mod tests {
             (Act::Paste, Command::PasteToGame),
             (Act::LockAll, Command::ToggleLockAll),
             (Act::HideAll, Command::ToggleHideAll),
+            (Act::Recenter, Command::Recenter),
         ] {
             r.press(a);
             assert_eq!(r.out.pop(), Some(c));
@@ -814,6 +817,8 @@ mod tests {
         assert_eq!((r.wrist.view.time.as_str(), r.wrist.view.half), ("9:47", "PM"));
         r.press(Act::Settings);
         r.press(Act::Hand(1));
+        r.press(Act::AutoRecenter);
+        assert_eq!(r.out.pop(), Some(Command::ToggleAutoRecenter));
         r.press(Act::Always(true));
         assert_eq!(r.wrist.worn_on(), Some(1));
         assert_eq!(r.out.last(), Some(&Command::Save));
