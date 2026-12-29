@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.20.0
+
+- **Voice typing:** in VRChat, your message no longer goes out while you are still thinking. It waits for 2.5 seconds of silence, or 5 if your sentence isn't finished. If you go on within 4 seconds after that, your words join the same message.
+- You can change that time with - and + on the keyboard's **Settings** page.
+- Speech that is too long for one VRChat message is now split at the end of a sentence where possible.
+
 ## 0.19.0
 
 - **Zoom:** the binocular zoom has been removed. You can still zoom what a screen shows by holding both triggers on it.
