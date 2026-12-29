@@ -286,6 +286,24 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Versions 0.6 to 0.18 had a zoom of the view, with settings of its own.
+    #[test]
+    fn settings_of_the_zoom_that_is_gone_do_no_harm() {
+        with_file("old-zoom", |load, file| {
+            let c = load(
+                r#"{ "glide": 0.3, "widgets": {
+                    "gesture": { "on": false, "bar_edge": "Left" },
+                    "zoom": { "on": true, "hand": 1, "takes": [], "lower": true,
+                        "look": { "place": "Hand", "zoom": 4.0, "size": 40.0, "frame": true, "left_hand": false, "steady": true } }
+                } }"#,
+            );
+            assert_eq!(c.glide, 0.3);
+            assert_eq!(c.widgets["gesture"]["bar_edge"], "Left");
+            c.save(file).unwrap();
+            assert_eq!(Config::load(file), c);
+        });
+    }
+
     #[test]
     fn survives_missing_damaged_and_partial_files() {
         with_file("damaged", |load, file| {

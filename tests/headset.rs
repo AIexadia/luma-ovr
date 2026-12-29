@@ -186,7 +186,7 @@ impl Sim {
     fn complete(config: Config) -> Sim {
         let clock = || Clock { hour: 21, minute: 41, hours24: true, month: 12, day: 26, weekday: 6 };
         let wrist = Wrist::new(&Default::default(), Default::default(), clock);
-        Sim::wearing(config, vec![Box::new(RealKeyboard::new(&Default::default())), Box::new(wrist), Box::new(Gesture::new(&Default::default())), Box::new(Gesture::zoom(&Default::default(), Default::default()))])
+        Sim::wearing(config, vec![Box::new(RealKeyboard::new(&Default::default())), Box::new(wrist), Box::new(Gesture::new(&Default::default()))])
     }
 
     fn wearing(config: Config, widgets: Vec<Box<dyn Widget>>) -> Sim {
@@ -1281,31 +1281,6 @@ fn a_recorded_wrist_tap_hides_everything_and_brings_it_back() {
     s.framing = false;
     s.tap_wrist();
     assert_eq!((s.pose(SCREEN), s.pose(KEYS)), was);
-}
-
-/// With the controllers at the eyes nothing may be pointed at, and the game
-/// gets the buttons back as soon as they come down.
-#[test]
-fn the_zoom_takes_both_hands_only_while_they_are_up() {
-    const ZOOM: Layer = Layer::Widget(3);
-    let mut s = Sim::complete(Config::default());
-    s.dashboard(Action::OpenZoom);
-    // The big button on the right.
-    s.aim_at(1, ZOOM, Vec2::new(0.75, 0.754), s.aspect(ZOOM));
-    s.click(1);
-    assert!(s.layer(ZOOM).unwrap().sort > ZOOM_SORT, "the menu can be reached");
-    s.aim(1, s.pose(SCREEN).pos + Vec3::Y * 0.2);
-    let was = s.devices.clone();
-    s.devices = vec![device("left", Vec3::new(-0.07, 1.6, -0.1)), device("right", Vec3::new(0.07, 1.6, -0.1))];
-    s.run(5);
-    assert_eq!(s.stage.wants_buttons(), [true; 2]);
-    assert!(!s.stage.hands_free() && s.layer(Layer::Beam(1)).is_none());
-    assert!(s.stage.layers().iter().all(|l| l.sort < ZOOM_SORT));
-    s.devices = was;
-    s.hands = Default::default();
-    s.run(5);
-    assert_eq!(s.stage.wants_buttons(), [false; 2]);
-    assert!(s.stage.hands_free());
 }
 
 /// Not a check: `cargo test --test headset -- --ignored` saves these to ./preview.

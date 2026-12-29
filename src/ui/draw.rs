@@ -72,7 +72,6 @@ pub mod icon {
     pub const HERE: &str = "M3 5h18v11H3zM12 23v-5M9 20.5l3-3l3 3";
     pub const CAMERA: &str = "M3 8h4l2-3h6l2 3h4v11H3zM12 10a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7";
     pub const TAP: &str = "M12 11.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5M7.5 18.5a6.4 6.4 0 1 1 9 0M4.6 21.4a10.5 10.5 0 1 1 14.8 0";
-    pub const ZOOM: &str = "M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M15.2 15.2L20.5 20.5M10.5 7.8v5.4M7.8 10.5h5.4";
     pub const UPDATE: &str = "M12 4v11M7.5 10.5l4.5 4.5l4.5-4.5M5 20h14";
     pub const CHECK: &str = "M5 13l4.5 4.5L19 7";
     pub const QUIT: &str = "M12 3v8M7 6a8 8 0 1 0 10 0";

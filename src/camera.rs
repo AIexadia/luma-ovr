@@ -32,22 +32,22 @@ const FADE: f32 = 0.4;
 /// The start of SteamVR's compositor table, up to the calls used here. The
 /// order comes from `VR_IVRCompositor_FnTable` in openvr_capi.h.
 #[repr(C)]
-pub struct CompositorTable {
-    pub unused: [usize; 35],
-    pub get_mirror: Option<unsafe extern "C" fn(i32, *mut c_void, *mut *mut c_void) -> i32>,
-    pub release_mirror: Option<unsafe extern "C" fn(*mut c_void)>,
+struct CompositorTable {
+    unused: [usize; 35],
+    get_mirror: Option<unsafe extern "C" fn(i32, *mut c_void, *mut *mut c_void) -> i32>,
+    release_mirror: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 const COMPOSITOR: &CStr = c"IVRCompositor_029";
 
 /// SteamVR's own picture of one eye: the game with every overlay on top.
 /// Must be dropped before the connection to SteamVR.
-pub struct Mirror {
+struct Mirror {
     api: &'static CompositorTable,
     view: *mut c_void,
 }
 
 impl Mirror {
-    pub fn open(vr: &Vr, gfx: &Gfx, left: bool) -> Result<Mirror, String> {
+    fn open(vr: &Vr, gfx: &Gfx, left: bool) -> Result<Mirror, String> {
         let table = vr.interface(COMPOSITOR).ok_or("this version of SteamVR is too old to take pictures")?;
         let api = unsafe { &*(table as *const CompositorTable) };
         let mut view = std::ptr::null_mut();
@@ -60,7 +60,7 @@ impl Mirror {
     }
 
     /// The view, its size, and whether reading it gives light.
-    pub fn look(&self) -> Result<(ID3D11ShaderResourceView, (u32, u32), bool), String> {
+    fn look(&self) -> Result<(ID3D11ShaderResourceView, (u32, u32), bool), String> {
         let text = |e: windows::core::Error| e.to_string();
         unsafe {
             let view = ID3D11ShaderResourceView::from_raw_borrowed(&self.view).ok_or("no mirror picture")?;

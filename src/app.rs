@@ -5,7 +5,6 @@ use crate::capture::{monitors, Capture};
 use crate::drag::{self, Grip, PutBack};
 use crate::game::PasteToGame;
 use crate::gfx::{Cutout, Gfx, Target};
-use crate::spyglass::Spyglass;
 use crate::touch::Fingers;
 use crate::vr::{Autostart, Input, Overlay, Vr};
 use crate::window::{self, WindowCapture};
@@ -21,7 +20,6 @@ use luma_ovr::media::SharedDeck;
 use luma_ovr::stats::SharedGauge;
 use luma_ovr::paste::News;
 use luma_ovr::pointer::to_absolute;
-use luma_ovr::scope::SharedWish;
 use luma_ovr::stage::{Button, Desktop, Frame, Landing, Layer, Shown, Stage};
 use luma_ovr::ui::{self, Dashboard, Panel};
 use luma_ovr::gesture::Gesture;
@@ -484,9 +482,6 @@ impl Quad {
 pub struct App {
     // Dropped in this order: textures before the connection to SteamVR.
     camera: Camera,
-    spyglass: Spyglass,
-    /// What the zoom's menu wants from it.
-    zoom: SharedWish,
     quads: HashMap<Layer, Quad>,
     pc: Pc,
     stage: Stage,
@@ -560,17 +555,13 @@ impl App {
         let quads = HashMap::from([(Layer::Dashboard, Quad::new(dashboard))]);
         // The wrist menu writes the song here, and the keyboard tells VRChat.
         let caption = Caption::default();
-        let zoom = SharedWish::default();
         let widgets: Vec<Box<dyn Widget>> = vec![
             Box::new(Keyboard::new(&saved(&config, "keyboard")).captioned(caption.clone()).hearing(voice).replying(inbox.clone())),
             Box::new(Wrist::new(&saved(&config, "wrist"), inbox, crate::notify::clock).playing(deck, caption).measured_by(gauge)),
             Box::new(Gesture::new(&saved(&config, "gesture"))),
-            Box::new(Gesture::zoom(&saved(&config, "zoom"), zoom.clone())),
         ];
         Ok(App {
             camera: Camera::new(&vr)?,
-            spyglass: Spyglass::new(&vr)?,
-            zoom,
             quads,
             pc: Pc {
                 feeds: HashMap::new(),
@@ -660,11 +651,7 @@ impl App {
         }
         let framing = self.camera.busy();
         let tab = self.quads[&Layer::Dashboard].overlay.mouse(Dashboard::SIZE.1 as f32);
-        let held = ["left", "right"].map(|h| devices.iter().find(|d| d.id == h).and_then(|d| d.pose));
         self.stage.tick(Frame { dt, head, hands, devices, dashboard_open, framing, tab }, &mut self.pc);
-        // Not in a picture, nor while SteamVR's dashboard is in front.
-        let looking = seeing.filter(|_| !self.camera.busy());
-        self.spyglass.tick(&self.vr, &self.pc.gfx, &self.zoom, looking, held, &self.stage.settings().theme, dt);
         if std::mem::take(&mut self.pc.picture_wanted) {
             self.camera.arm();
         }

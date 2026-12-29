@@ -6,7 +6,6 @@ use crate::paste::News;
 use crate::place::Placement;
 use crate::space::Pose;
 use crate::ui::Theme;
-use glam::Vec2;
 use serde::{Deserialize, Serialize};
 use tiny_skia::Pixmap;
 
@@ -48,8 +47,6 @@ pub struct World<'a> {
     /// A hand holds or presses something, or both hands belong to SteamVR's
     /// dashboard or the camera.
     pub hands_busy: bool,
-    /// The thumbsticks, for a widget that `holds_hands`.
-    pub sticks: [Vec2; 2],
     pub status: Status,
     pub bars: Bars,
     /// Push here to have the app do something.
@@ -254,12 +251,6 @@ pub trait Widget {
     /// True if a press here should carry the panel, as if by the grip. Not
     /// asked while its bar is switched off.
     fn is_handle(&self, _x: f32, _y: f32) -> bool {
-        false
-    }
-
-    /// True while both controllers belong to this widget, wherever they point.
-    /// Their buttons then do nothing in the game or on any panel.
-    fn holds_hands(&self) -> bool {
         false
     }
 

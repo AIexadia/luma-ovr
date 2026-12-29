@@ -17,8 +17,6 @@ mod game;
 #[cfg(windows)]
 mod gauge;
 #[cfg(windows)]
-mod game_view;
-#[cfg(windows)]
 mod direct;
 #[cfg(windows)]
 mod desk;
@@ -41,8 +39,6 @@ mod openvr_sys;
 mod player;
 #[cfg(windows)]
 mod renew;
-#[cfg(windows)]
-mod spyglass;
 #[cfg(windows)]
 mod vr;
 #[cfg(windows)]

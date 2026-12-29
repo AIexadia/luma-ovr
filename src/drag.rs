@@ -201,10 +201,6 @@ pub mod props {
             window::area(w).unwrap_or_else(|| panic!("no window: open, minimised, visible {seen:?}, ended {ended:?}"))
         }
 
-        pub fn process(&self) -> u32 {
-            self.child.id()
-        }
-
         pub fn title(&self) -> String {
             window::title(self.window)
         }

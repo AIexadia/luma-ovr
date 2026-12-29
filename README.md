@@ -38,10 +38,10 @@ and press **Bring all here**.
 
 ### Drag bars
 
-Screens, the keyboard, the wrist menu and the menus for the wrist tap and the
-zoom have a bar in your accent color to drag them by with the trigger. The one on
-the wrist menu moves the menu on your arm, where it then stays. **Put it back** in
-its settings undoes that.
+Screens, the keyboard, the wrist menu and the menu for the wrist tap have a bar
+in your accent color to drag them by with the trigger. The one on the wrist menu
+moves the menu on your arm, where it then stays. **Put it back** in its settings
+undoes that.
 
 To change the bars, press the sliders on the wrist menu and then **Bars**. The first
 half is about the bar on that menu, the second about those of all other windows:
@@ -109,39 +109,6 @@ you tap, so speed stands in for that.
 
 While that menu is open nothing hides, and it says what was different when a try
 does not match. **Loose**, **Close** and **Exact** set how strict it is.
-
-### Zoom
-
-Hold both controllers up to your eyes like binoculars and tap them together
-twice: a window opens that shows what is ahead of you enlarged. Do it again to
-close it. While your hands are up, push a stick up or down to zoom from 2 to 10
-times. It only knows your own tap: press **Zoom** in the dashboard tab and record
-it as you did the wrist tap. How the controllers are held to each other and to
-your headset both count, so it only works at your eyes, and the wrist tap only
-works away from them.
-
-Four corners mark the spot that is enlarged, and the window hangs just below it.
-SteamVR only shares the finished view with every overlay already in it, so a
-window right over that spot would only show itself. In the menu you can put the
-window above the spot instead, change its size, hide the corners, steady the
-picture, and have it close when you lower your hands.
-
-Two more places cover the spot, so they take their picture from the game's own
-window on your desktop, which has no overlays in it:
-
-- **Center** is straight ahead.
-- **Hand** floats above your right controller, or your left if you switch that
-  on, and enlarges what is behind it, like a magnifying glass.
-
-For these two, keep the game's window open on the desktop. It may be behind other
-windows, but not minimized. A larger window gives a sharper zoom, and a taller
-one shows more above and below; past its edges the zoom is dark. The app works
-out by itself which part of your view the window shows. If the game shows
-something else there, or has no window, the zoom goes below the spot instead and
-its menu says so.
-
-The zoom enlarges what the game already drew, so it cannot bring out detail that
-was not there. A higher render resolution in SteamVR makes it sharper.
 
 ### Theme
 
