@@ -9,13 +9,7 @@ fn icon() {
     // An .ico file is a small table followed by ordinary PNGs.
     let big = ui::app_icon(&ui::READY[0].1);
     let sizes = [256u32, 64, 48, 32, 16];
-    let pngs = sizes.map(|s| {
-        let mut p = tiny_skia::Pixmap::new(s, s).unwrap();
-        let k = s as f32 / 256.0;
-        let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
-        p.draw_pixmap(0, 0, big.as_ref(), &paint, tiny_skia::Transform::from_scale(k, k), None);
-        p.encode_png().unwrap()
-    });
+    let pngs = sizes.map(|s| ui::shrunk(&big, s).encode_png().unwrap());
     let mut out = vec![0, 0, 1, 0, sizes.len() as u8, 0];
     let mut at = 6 + 16 * sizes.len() as u32;
     for (s, png) in sizes.iter().zip(&pngs) {
@@ -80,7 +74,9 @@ fn main() {
     Dashboard.draw(&View { updates: None, saving: false, ..v.clone() }, Touch::default()).save_png("preview/dashboard-update.png").unwrap();
     let v = View { theme: ui::READY[0].1, update: Now { phase: Phase::Newest, ..Now::default() }, auto_update: false, ..v };
     Dashboard.draw(&v, touch(Action::UpdateNow)).save_png("preview/updates.png").unwrap();
-    ui::app_icon(&ui::READY[0].1).save_png("preview/icon.png").unwrap();
+    for (name, theme) in ui::READY {
+        ui::app_icon(&theme).save_png(format!("preview/icon-{name}.png")).unwrap();
+    }
     ui::dot(&v.theme).save_png("preview/dot.png").unwrap();
     ui::photo::corner(&ui::READY[1].1).save_png("preview/photo-corner.png").unwrap();
     for h in [ui::photo::Hint::RaiseHands, ui::photo::Hint::PullTrigger, ui::photo::Hint::Saved, ui::photo::Hint::Failed] {

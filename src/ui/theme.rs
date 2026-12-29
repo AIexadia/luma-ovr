@@ -57,6 +57,16 @@ pub const READY: [(&str, Theme); 8] = [
 const ACCENT_L: (f32, f32) = (0.7, 0.95);
 
 impl Theme {
+    /// The accent made lighter, `strength` times as strong, and turned along the
+    /// wheel toward the yellow of warm light, never past it (in radians).
+    pub fn shade(&self, lighter: f32, strength: f32, warmer: f32) -> Rgb {
+        const YELLOW: f32 = 1.55;
+        let a = Tone::of(self.accent);
+        let away = (YELLOW - a.h).sin().atan2((YELLOW - a.h).cos());
+        let h = a.h + warmer.min(away.abs()) * away.signum();
+        Tone { l: (a.l + lighter).min(0.97), c: a.c * strength, h }.rgb()
+    }
+
     /// Made safe, for one that comes from a file.
     pub fn checked(self) -> Theme {
         let unit = |v: f32, or: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { or };

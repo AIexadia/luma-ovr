@@ -7,6 +7,7 @@ pub mod drag;
 pub mod gesture;
 mod grip;
 pub mod keyboard;
+mod mark;
 pub mod mixing;
 mod picker;
 pub mod photo;
@@ -19,6 +20,7 @@ pub mod wrist;
 pub use dashboard::Dashboard;
 pub use draw::{Canvas, Rect};
 pub use grip::Grip;
+pub use mark::{app_icon, shrunk};
 pub use picker::{Picker, PER_PAGE};
 pub use settings::Settings;
 pub use theme::{Mix, Mixer, Theme, READY};
@@ -203,15 +205,6 @@ pub fn dot(theme: &Theme) -> Pixmap {
     c.circle(32.0, 32.0, 28.0, draw::with(theme.accent, 90));
     c.circle(32.0, 32.0, 17.0, [20, 21, 24, 200]);
     c.circle(32.0, 32.0, 14.0, [255, 255, 255, 255]);
-    c.finish()
-}
-
-/// The app's icon: a bent, glowing screen on dark glass.
-pub fn app_icon(theme: &Theme) -> Pixmap {
-    let mut c = Canvas::new(256, 256, theme);
-    c.glass(Rect::new(8.0, 8.0, 240.0, 240.0), 58.0);
-    c.bent_screen(Rect::new(48.0, 80.0, 160.0, 80.0), 0.6, draw::with(theme.accent, 255));
-    c.pill(Rect::new(92.0, 192.0, 72.0, 14.0), theme.accent);
     c.finish()
 }
 

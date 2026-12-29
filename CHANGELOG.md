@@ -1,5 +1,9 @@
 # Changelog
 
+## Next
+
+- **Icon:** the app has a new one, a glowing curved screen. In the SteamVR dashboard it comes in your theme's colors.
+
 ## 0.11.0
 
 - **Drag bars:** choose whether they sit at the bottom, top, left or right. The new **Bars** page in the wrist menu's settings has the default for all windows, and each window can have its own place in its own settings. The wrist menu's bar has a place of its own too. The switches that hide the bars moved to the same page.
