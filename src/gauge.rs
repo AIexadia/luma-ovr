@@ -257,10 +257,19 @@ mod tests {
             println!("{:?}", c.engines.map(values).unwrap_or_default().iter().take(4).collect::<Vec<_>>());
             println!("{:?}", c.used.map(values));
             for k in &mut c.kernel {
-                let node = D3DKMT_QUERYSTATISTICS_0 { QueryNode: D3DKMT_QUERYSTATISTICS_QUERY_NODE { NodeId: 0 } };
-                let mut q = D3DKMT_QUERYSTATISTICS { Type: D3DKMT_QUERYSTATISTICS_NODE, AdapterLuid: k.card, Anonymous: node, ..Default::default() };
-                let said = unsafe { D3DKMTQueryStatistics(&raw mut q) };
-                println!("kernel: parts {:?}, used {:?}, load {:?}, ran {:?}, said {said:?}", k.parts(), k.used(), k.load(), k.ran);
+                println!("size {}, answer {} at {}", size_of::<D3DKMT_QUERYSTATISTICS>(), size_of::<D3DKMT_QUERYSTATISTICS_RESULT>(), std::mem::offset_of!(D3DKMT_QUERYSTATISTICS, QueryResult));
+                let mut said = Vec::new();
+                for t in 0..19 {
+                    for n in 0..2 {
+                        let node = D3DKMT_QUERYSTATISTICS_0 { QueryNode: D3DKMT_QUERYSTATISTICS_QUERY_NODE { NodeId: n } };
+                        let mut q = D3DKMT_QUERYSTATISTICS { Type: D3DKMT_QUERYSTATISTICS_TYPE(t), AdapterLuid: k.card, Anonymous: node, ..Default::default() };
+                        let r = unsafe { D3DKMTQueryStatistics(&raw mut q) };
+                        let words: [u64; 6] = unsafe { std::ptr::read((&raw const q.QueryResult).cast()) };
+                        said.push(format!("\n type {t} number {n}: {:x} {words:x?}", r.0));
+                    }
+                }
+                let said = said.concat();
+                println!("kernel: parts {:?}, used {:?}, load {:?}, ran {:?}, said {said}", k.parts(), k.used(), k.load(), k.ran);
             }
             // Some of the cards listed have no engines to speak of.
             assert!(c.kernel.iter().any(|k| k.used().is_some()) && c.kernel.iter_mut().any(|k| k.load().is_some()));
