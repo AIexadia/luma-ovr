@@ -186,11 +186,17 @@ pub mod props {
                 .unwrap();
             for _ in 0..500 {
                 std::thread::sleep(Duration::from_millis(20));
-                if let Some(window) = window::of_process(child.id()).filter(|w| window::area(*w).is_some()) {
+                if let Some(window) = window::of_process(child.id()).filter(|w| window::class(*w) == "LumaProp" && window::area(*w).is_some()) {
                     return Prop { child, window };
                 }
             }
             panic!("the window that {role} never opened: {:?}", window::of_process(child.id()).map(window::class));
+        }
+
+        pub fn area(&mut self) -> [i32; 4] {
+            let (w, ended) = (self.window, self.child.try_wait());
+            let seen = unsafe { (IsWindow(Some(w)).as_bool(), IsIconic(w).as_bool(), IsWindowVisible(w).as_bool()) };
+            window::area(w).unwrap_or_else(|| panic!("no window: open, minimised, visible {seen:?}, ended {ended:?}"))
         }
 
         pub fn title(&self) -> String {
@@ -316,7 +322,7 @@ pub mod props {
             // Not for ever, should whoever opened it be gone.
             SetTimer(Some(w), 1, 120_000, None);
             let mut m = MSG::default();
-            while GetMessageW(&mut m, None, 0, 0).as_bool() && m.message != WM_TIMER {
+            while GetMessageW(&mut m, None, 0, 0).as_bool() && (m.message, m.hwnd, m.wParam.0) != (WM_TIMER, w, 1) {
                 let _ = TranslateMessage(&m);
                 DispatchMessageW(&m);
             }

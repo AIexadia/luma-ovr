@@ -817,7 +817,7 @@ mod tests {
         let (_alone, _desk) = (fake::alone(), window::DESK.lock());
         window::stay_ready();
         // The one that gives lies partly over the one that takes.
-        let (takes, gives) = (Prop::open("takes", (300, 200)), Prop::open("gives", (100, 100)));
+        let (mut takes, mut gives) = (Prop::open("takes", (300, 200)), Prop::open("gives", (100, 100)));
         let folder = std::env::temp_dir().join(format!("luma-ovr-drag-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let mut config = Config::default();
@@ -848,13 +848,13 @@ mod tests {
             labels
         };
         // A spot on a window, as the screens show it.
-        let on = |p: &Prop, x: f32, px: (i32, i32)| {
-            let [_, _, w, h] = window::area(p.window).unwrap().map(|v| v as f32);
+        let on = |p: &mut Prop, x: f32, px: (i32, i32)| {
+            let [_, _, w, h] = p.area().map(|v| v as f32);
             let tall = h / w;
             Vec3::new(x - 0.5 + px.0 as f32 / w, 1.6 + tall / 2.0 - px.1 as f32 / h * tall, -1.6)
         };
-        let (file, text) = (on(&gives, -0.7, SPOT.0), on(&gives, -0.7, SPOT.1));
-        let (there, gap) = (on(&takes, 0.7, (200, 150)), Vec3::new(0.0, 1.6, -1.6));
+        let (file, text) = (on(&mut gives, -0.7, SPOT.0), on(&mut gives, -0.7, SPOT.1));
+        let (there, gap) = (on(&mut takes, 0.7, (200, 150)), Vec3::new(0.0, 1.6, -1.6));
         go(gap, false, 60);
 
         // Selecting text runs past the edge, and stays with its window.
@@ -897,7 +897,7 @@ mod tests {
         }
 
         // A window by its title bar follows, and goes back from the gap.
-        let bar = on(&gives, -0.7, (200, 12));
+        let bar = on(&mut gives, -0.7, (200, 12));
         let before = window::area(gives.window);
         go(bar, false, 20);
         go(bar, true, 8);
