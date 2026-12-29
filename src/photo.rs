@@ -9,9 +9,9 @@ use std::collections::VecDeque;
 /// Seconds the gesture must be held before the frame opens.
 const HOLD: f32 = 0.35;
 /// Seconds the hands may lose the gesture before the frame closes.
-const GRACE: f32 = 0.5;
+const GRACE: f32 = 0.25;
 /// Seconds a frame waits with a finger on the trigger.
-const PATIENCE: f32 = 2.0;
+const PATIENCE: f32 = 1.0;
 /// Seconds before the gesture can open another frame.
 const REST: f32 = 1.0;
 /// The same after a picture, to leave time to look at it.
@@ -20,9 +20,11 @@ const REST_AFTER: f32 = 2.2;
 /// the hand.
 const LOOK_BACK: f32 = 0.12;
 /// Seconds to wait for hands after being asked to take a picture.
-const ARMED: f32 = 20.0;
+const ARMED: f32 = 8.0;
 const LAG: f32 = 0.05;
 const MIN_SIDE: f32 = 0.05;
+/// The gesture opens nothing smaller than this.
+const OPEN_SIDE: f32 = 0.07;
 /// Room left between a hand and the corner it holds, in metres.
 const MARGIN: f32 = 0.015;
 /// A head tilted less than this still takes a level picture.
@@ -38,6 +40,9 @@ pub struct Palm {
     pub corner: Vec3,
     /// Straight out of the hand, to either side.
     pub normal: Vec3,
+    /// The way straight fingers point, and the way a thumb held out does.
+    pub fingers: Vec3,
+    pub thumb: Vec3,
 }
 
 impl Palm {
@@ -45,12 +50,25 @@ impl Palm {
     /// stay put while the fingers move.
     pub fn new(wrist: Vec3, thumb: Vec3, index: Vec3, little: Vec3) -> Option<Palm> {
         let normal = (index - wrist).cross(little - wrist).try_normalize()?;
-        Some(Palm { corner: (thumb + index) / 2.0, normal })
+        let fingers = ((index + little) / 2.0 - wrist).try_normalize()?;
+        let side = index - little;
+        let out = (side - fingers * side.dot(fingers)).try_normalize()?;
+        Some(Palm { corner: (thumb + index) / 2.0, normal, fingers, thumb: out })
     }
 
     /// The same, for a hand whose joints were given relative to `at`.
     pub fn seen_from(self, at: Pose) -> Palm {
-        Palm { corner: at.offset(self.corner).pos, normal: at.rot * self.normal }
+        Palm { corner: at.offset(self.corner).pos, normal: at.rot * self.normal, fingers: at.rot * self.fingers, thumb: at.rot * self.thumb }
+    }
+
+    /// How well the L of thumb and index finger opens towards `other`, the
+    /// opposite corner of a frame: 1 or more anywhere between the two, 0 for
+    /// hands that merely point ahead side by side.
+    fn opens_to(&self, other: Vec3) -> f32 {
+        let across = (other - self.corner).normalize_or_zero();
+        let (a, b) = (self.fingers.dot(across), self.thumb.dot(across));
+        // Past either edge of the L is not inside it, but hands are not exact.
+        if a.min(b) < -0.3 { 0.0 } else { a + b }
     }
 }
 
@@ -145,7 +163,7 @@ impl Framer {
         let wanted = raised(head, hands).then(|| between(head, eye, hands)).flatten();
 
         if !self.busy() {
-            let ready = gesture && self.rest == 0.0 && wanted.is_some_and(|f| f.size.min_element() > MIN_SIDE) && hands.iter().all(|h| framing(h, head));
+            let ready = gesture && self.rest == 0.0 && wanted.is_some_and(|f| f.size.min_element() > OPEN_SIDE) && hands.iter().all(|h| framing(h, head)) && paired(head, hands, 0.7);
             self.held = if ready { self.held + dt } else { 0.0 };
             if self.held < HOLD {
                 return None;
@@ -182,7 +200,7 @@ impl Framer {
         let by_hand = self.armed.is_none();
         // A finger settling on the trigger holds the frame still.
         let on_trigger = by_hand && hands.iter().any(|h| h.fingers.is_some_and(|f| f[1] > 0.4));
-        let kept = wanted.is_some() && (!by_hand || hands.iter().all(still_framing));
+        let kept = wanted.is_some() && (!by_hand || hands.iter().all(still_framing) && paired(head, hands, 0.3));
         self.lost = if kept && !on_trigger { 0.0 } else { self.lost + dt };
         if shutter {
             if let Some(f) = self.recent.front().map(|r| r.1).or(self.frame) {
@@ -224,6 +242,17 @@ fn framing(h: &Hand, head: Pose) -> bool {
     let (Some([thumb, index, middle, ring, little]), Some(p)) = (h.fingers, h.pose) else { return false };
     let across = (p.rot * Vec3::NEG_Z).dot((p.pos - head.pos).normalize_or_zero()).abs() < 0.6;
     thumb < 0.4 && index < 0.25 && (middle + ring + little) / 3.0 > 0.6 && across
+}
+
+/// Whether the two Ls make a rectangle: each opens towards the other hand, by
+/// at least `least`, and lies flat to the eyes. Relaxed hands, and hands holding
+/// things in a game, can have the same fingers out but not this.
+fn paired(head: Pose, hands: &[Hand; 2], least: f32) -> bool {
+    let [Some(a), Some(b)] = hands.map(|h| h.palm) else { return false };
+    [(a, b), (b, a)].iter().all(|(p, other)| {
+        let flat = p.normal.dot((head.pos - p.corner).normalize_or_zero()).abs();
+        p.opens_to(other.corner) > least && flat > least / 2.0
+    })
 }
 
 /// Looser, so that the frame does not flicker, and blind to the finger that
@@ -348,8 +377,24 @@ mod tests {
         Hand { pose: Some(Pose { pos, rot: Quat::from_rotation_x(FRAC_PI_2) }), fingers: Some(fingers), ..Hand::default() }
     }
 
+    /// A palm flat to the eyes, at the lower left (1) or the upper right (-1).
+    fn flat_palm(corner: Vec3, side: f32) -> Option<Palm> {
+        Some(Palm { corner, normal: Vec3::Z, fingers: Vec3::Y * side, thumb: Vec3::X * side })
+    }
+
     fn pair(half: Vec2) -> [Hand; 2] {
-        [hand(Vec3::new(-half.x, 1.7 - half.y, -0.4), L), hand(Vec3::new(half.x, 1.7 + half.y, -0.4), L)]
+        [-1.0, 1.0].map(|s| {
+            let at = Vec3::new(half.x * s, 1.7 + half.y * s, -0.4);
+            Hand { palm: flat_palm(at, -s), ..hand(at, L) }
+        })
+    }
+
+    fn turn_palms(hands: [Hand; 2], turn: [Quat; 2]) -> [Hand; 2] {
+        std::array::from_fn(|i| {
+            let p = hands[i].palm.unwrap();
+            let palm = Palm { normal: turn[i] * p.normal, fingers: turn[i] * p.fingers, thumb: turn[i] * p.thumb, ..p };
+            Hand { palm: Some(palm), ..hands[i] }
+        })
     }
 
     fn run(f: &mut Framer, hands: &[Hand; 2], seconds: f32) -> Vec<Event> {
@@ -386,6 +431,58 @@ mod tests {
         assert!((0..300).all(|_| off.update(HEAD, HEAD, &pair(half), false, DT).is_none()));
     }
 
+    /// The fingers of the gesture, but the hands do not make a rectangle:
+    /// what used to pop up a frame when looking down at resting hands.
+    #[test]
+    fn the_right_fingers_are_not_enough() {
+        let base = pair(Vec2::new(0.15, 0.1));
+        // Controllers held as usual, pointing ahead with the thumbs up, seen
+        // from above so that the fingers run across the view.
+        let resting = {
+            let head = Pose { rot: Quat::from_rotation_x(-1.1), ..HEAD };
+            let hands = [-1.0f32, 1.0].map(|s| {
+                let at = Vec3::new(0.12 * s, 1.3, -0.2 - 0.05 * s);
+                let palm = Palm { corner: at, normal: Vec3::X, fingers: Vec3::NEG_Z, thumb: Vec3::Y };
+                Hand { pose: Some(Pose { pos: at, rot: Quat::IDENTITY }), palm: Some(palm), fingers: Some(L), ..Hand::default() }
+            });
+            // Palms down as well, as over a table.
+            let down = hands.map(|h| Hand { palm: h.palm.map(|p| Palm { normal: Vec3::Y, thumb: Vec3::X * p.corner.x.signum() * -1.0, ..p }), ..h });
+            [(head, hands), (head, down)]
+        };
+        for (head, hands) in resting {
+            let mut f = Framer::default();
+            assert!((0..300).all(|_| f.update(head, head, &hands, true, DT).is_none()), "{hands:?}");
+        }
+        let half_turn = Quat::from_rotation_z(std::f32::consts::PI);
+        for turn in [[half_turn, Quat::IDENTITY], [half_turn; 2]] {
+            assert_eq!(run(&mut Framer::default(), &turn_palms(base, turn), 3.0), []);
+        }
+    }
+
+    #[test]
+    fn a_sloppy_gesture_still_opens_it() {
+        for half in [Vec2::new(0.15, 0.1), Vec2::new(0.25, 0.07), Vec2::new(0.07, 0.15)] {
+            for (z, x) in [(0.35, 0.0), (-0.35, 0.0), (0.0, 0.5), (0.2, -0.5)] {
+                for other in [1.0, -1.0] {
+                    let q = |s: f32| Quat::from_rotation_z(z * s) * Quat::from_rotation_x(x * s);
+                    let hands = turn_palms(pair(half), [q(1.0), q(other)]);
+                    assert_eq!(run(&mut Framer::default(), &hands, 0.5), [Event::Opened], "{half} {z} {x} {other}");
+                }
+            }
+        }
+    }
+
+    /// Fingers unchanged, only the hands lowered into an ordinary hold.
+    #[test]
+    fn turning_the_hands_away_closes_it_at_once() {
+        let hands = pair(Vec2::new(0.15, 0.1));
+        let mut f = Framer::default();
+        run(&mut f, &hands, 1.0);
+        let ahead = Palm { corner: Vec3::ZERO, normal: Vec3::X, fingers: Vec3::NEG_Z, thumb: Vec3::Y };
+        let away = hands.map(|h| Hand { palm: h.palm.map(|p| Palm { corner: p.corner, ..ahead }), ..h });
+        assert_eq!(run(&mut f, &away, 0.3), [Event::Closed]);
+    }
+
     #[test]
     fn trigger_takes_the_frame_from_before_the_hand_shook() {
         let mut f = Framer::default();
@@ -410,8 +507,8 @@ mod tests {
         let mut f = Framer::default();
         run(&mut f, &hands, 1.0);
         let open = hands.map(|h| Hand { fingers: Some([0.0; 5]), ..h });
-        assert_eq!(run(&mut f, &open, 0.3), []);
-        assert_eq!(run(&mut f, &open, 0.4), [Event::Closed]);
+        assert_eq!(run(&mut f, &open, 0.2), []);
+        assert_eq!(run(&mut f, &open, 0.1), [Event::Closed]);
         run(&mut f, &hands, 2.0);
         assert!(f.frame().is_some());
         let mut cancel = hands;
@@ -453,7 +550,7 @@ mod tests {
         let mid = Vec3::new(0.05, 1.45, -0.4);
         [(-1.0, 1.0), (1.0, if one_palm_out { -1.0 } else { 1.0 })].map(|(s, face)| {
             let corner = mid + turn * Vec3::new(0.15 * s, 0.1 * s, 0.0);
-            Hand { palm: Some(Palm { corner, normal: turn * Vec3::Z * face }), ..hand(corner, L) }
+            Hand { palm: Some(Palm { corner, normal: turn * Vec3::Z * face, fingers: turn * Vec3::Y * -s, thumb: turn * Vec3::X * -s }), ..hand(corner, L) }
         })
     }
 
@@ -497,6 +594,7 @@ mod tests {
         let (wrist, index, little) = (Vec3::ZERO, Vec3::new(0.0, 0.03, -0.09), Vec3::new(0.0, -0.03, -0.08));
         let p = Palm::new(wrist, Vec3::new(0.0, 0.05, -0.05), index, little).unwrap();
         assert!(p.normal.dot(Vec3::X).abs() > 0.999);
+        assert!(p.fingers.dot(Vec3::NEG_Z) > 0.99 && p.thumb.dot(Vec3::Y) > 0.99, "{p:?}");
         let at = Pose { pos: Vec3::Y, rot: Quat::from_rotation_y(FRAC_PI_2) };
         let q = p.seen_from(at);
         assert!(q.normal.dot(Vec3::Z).abs() > 0.999);

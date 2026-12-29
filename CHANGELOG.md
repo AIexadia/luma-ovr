@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.5
+
+- **Pictures:** the picture frame no longer pops up when your hands only happen to look like the gesture, and it goes away about twice as fast when you stop.
+
 ## 0.6.4
 
 The first public release.
