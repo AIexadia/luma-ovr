@@ -324,7 +324,7 @@ impl Drop for Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voice::{Heard, Listener};
+    use crate::voice::{Heard, Listener, Manner};
 
     #[test]
     fn a_download_that_is_not_what_was_tested_leaves_nothing_behind() {
@@ -348,17 +348,18 @@ mod tests {
     fn understands_real_speech() {
         let wav = fs::read(std::env::var("VOICE_WAV").unwrap()).unwrap();
         let mut sound: Vec<f32> = wav[44..].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
-        sound.extend([0.0; RATE]);
+        sound.extend([0.0; 6 * RATE]);
+        let manner = Manner { wait: 2.5, join: 4.0, turn: 0 };
         let clock = Instant::now();
         let mut ear = Engine::load(Path::new(&std::env::var("VOICE_FOLDER").unwrap())).unwrap();
         println!("loaded in {:?}", clock.elapsed());
         let clock = Instant::now();
         let mut out = Vec::new();
         let mut l = Listener::default();
-        sound.chunks(480).for_each(|c| l.hear(&mut ear, c, |h| out.push(h)));
+        sound.chunks(480).for_each(|c| l.hear(&mut ear, c, manner, |h| out.push(h)));
         println!("{:.1} s of sound took {:?}\n{out:#?}", sound.len() as f32 / RATE as f32, clock.elapsed());
         let clock = Instant::now();
-        vec![0.0; RATE * 60].chunks(480).for_each(|c| l.hear(&mut ear, c, |_| panic!("heard something in silence")));
+        vec![0.0; RATE * 60].chunks(480).for_each(|c| l.hear(&mut ear, c, manner, |_| panic!("heard something in silence")));
         println!("a minute of silence took {:?}", clock.elapsed());
         assert!(out.iter().any(|h| matches!(h, Heard::Phrase(p) if p.split(' ').count() > 3)));
     }

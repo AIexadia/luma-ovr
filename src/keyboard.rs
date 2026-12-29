@@ -29,9 +29,14 @@ const LOST: f32 = 2.5;
 const TYPING: f32 = 1.5;
 /// How much of the line is remembered when it is not for VRChat.
 const ECHO: usize = 200;
-/// Seconds of silence after which what was said goes out by itself, on top of
-/// the pause that ends a phrase.
-const SEND_AFTER: f32 = 1.4;
+/// The choices for how many seconds of silence send what was said.
+const WAIT: (f32, f32) = (1.0, 6.0);
+/// Seconds of silence that end a sentence for the PC, where it is typed then.
+const WAIT_PC: f32 = 1.0;
+/// Seconds after a message went out by itself in which more words still join
+/// it, and how much of a message has to be free for that.
+const JOIN: f32 = 4.0;
+const JOIN_ROOM: usize = 40;
 /// Seconds a problem with voice typing is shown.
 const COMPLAIN: f32 = 12.0;
 /// The most characters Discord takes in one message.
@@ -58,6 +63,8 @@ struct Saved {
     mine: Option<Vec<String>>,
     /// What was said to VRChat goes out after a pause, without Enter.
     speech_sends: bool,
+    /// Seconds of silence that takes.
+    speech_wait: f32,
     /// Where the drag bar is. None goes by the general setting.
     bar_edge: Option<Edge>,
 }
@@ -77,6 +84,7 @@ impl Default for Saved {
             layout: Layout::names().next().unwrap_or_default().into(),
             mine: None,
             speech_sends: true,
+            speech_wait: 2.5,
             bar_edge: None,
         }
     }
@@ -87,6 +95,7 @@ impl Saved {
         let or = Saved::default();
         let within = |v: f32, (lo, hi): (f32, f32), or: f32| if v.is_finite() { v.clamp(lo, hi) } else { or };
         self.width = within(self.width, (MIN_WIDTH, MAX_WIDTH), or.width);
+        self.speech_wait = within(self.speech_wait, WAIT, or.speech_wait);
         self.leash.metres = within(self.leash.metres, SLACK, or.leash.metres);
         self.leash.degrees = within(self.leash.degrees, (5.0, 90.0), or.leash.degrees);
         if !self.turns {
@@ -166,10 +175,16 @@ pub struct Keyboard {
     asked: bool,
     /// Characters before the caret that are the unfinished phrase.
     spoken: usize,
-    /// Someone typed into the phrase, so the rest of it is left out.
-    cut: bool,
-    /// Seconds since the last phrase, while it waits to be sent.
-    pause: Option<f32>,
+    /// Words at the start of that phrase which already went out.
+    gone: usize,
+    /// The line holds something said that goes out at the next pause.
+    ready: bool,
+    /// The line before the last phrase, and that phrase's `gone`.
+    before: (Vec<char>, usize),
+    /// The message that went out by itself just now. More words join it.
+    sent: Option<String>,
+    /// A message that is being gone on with, as friends have it.
+    reopened: Option<String>,
     /// Seconds a problem with voice typing has been on show.
     complained: f32,
     /// Seconds until VRChat is looked for again.
@@ -240,8 +255,11 @@ impl Keyboard {
             phase: Phase::default(),
             asked: false,
             spoken: 0,
-            cut: false,
-            pause: None,
+            gone: 0,
+            ready: false,
+            before: (Vec::new(), 0),
+            sent: None,
+            reopened: None,
             complained: 0.0,
             knock: 0.0,
             theme: Theme::default(),
@@ -429,6 +447,12 @@ impl Keyboard {
                 self.page = self.settings_page();
                 world.out.push(Command::Save);
             }
+            Spot::Sooner | Spot::Later => {
+                let by = if spot == Spot::Later { 0.5 } else { -0.5 };
+                self.saved.speech_wait = (self.saved.speech_wait + by).clamp(WAIT.0, WAIT.1);
+                self.page = self.settings_page();
+                world.out.push(Command::Save);
+            }
             Spot::PlaceBar(e) => {
                 self.saved.bar_edge = e;
                 self.page = self.settings_page();
@@ -445,7 +469,7 @@ impl Keyboard {
     fn settings_page(&self) -> Page {
         let model = matches!(self.phase, Phase::Off | Phase::Starting | Phase::Listening { .. });
         let layout = Layout::names().position(|n| n == self.saved.layout).unwrap_or(Layout::names().count());
-        Page::Settings { layout, mine: self.saved.mine.is_some(), sends: self.saved.speech_sends, model, edge: self.saved.bar_edge, bars: self.bar.is_some() }
+        Page::Settings { layout, mine: self.saved.mine.is_some(), sends: self.saved.speech_sends, wait: self.saved.speech_wait, model, edge: self.saved.bar_edge, bars: self.bar.is_some() }
     }
 
     /// Turns to another page, or shows the keys of this one afresh.
@@ -557,7 +581,7 @@ impl Keyboard {
             self.asked = true;
         } else if self.phase != Phase::Nowhere {
             self.asked = false;
-            self.cut = false;
+            (self.gone, self.sent) = (0, None);
             self.voice.want(Wish::Listen);
         }
     }
@@ -576,15 +600,13 @@ impl Keyboard {
         for heard in self.voice.take() {
             self.hear(heard, out);
         }
-        if !self.listens() {
+        if self.listens() {
+            let room = self.sent.as_ref().is_some_and(|s| s.chars().count() + JOIN_ROOM <= LIMIT);
+            let wait = if self.chat || self.reply.is_some() { self.saved.speech_wait } else { WAIT_PC };
+            self.voice.be(wait, if room { JOIN } else { 0.0 });
+        } else {
             self.keep_spoken(out);
-        }
-        let speech = self.phase == Phase::Listening { speech: true };
-        let Some(pause) = &mut self.pause else { return };
-        *pause = if speech || self.spoken > 0 { 0.0 } else { *pause + dt };
-        if *pause > SEND_AFTER {
-            self.pause = None;
-            self.finish_line();
+            self.send_spoken();
         }
     }
 
@@ -592,11 +614,19 @@ impl Keyboard {
         let (words, done) = match heard {
             Heard::Sofar(w) => (w, false),
             Heard::Phrase(w) => (w, true),
+            Heard::Pause => return self.send_spoken(),
+            Heard::Again => {
+                if let Some(sent) = self.sent.take().filter(|_| self.line.chars.is_empty()) {
+                    // The message was not over. Take it up where it was.
+                    let (chars, gone) = std::mem::take(&mut self.before);
+                    self.line = Line { caret: chars.len(), chars };
+                    self.gone = gone;
+                    self.ready = true;
+                    self.reopened = self.chatbox.take_back(&sent).then_some(sent);
+                }
+                return;
+            }
         };
-        if self.cut {
-            self.cut = !done;
-            return;
-        }
         if self.sending {
             return;
         }
@@ -605,23 +635,12 @@ impl Keyboard {
         self.line.chars.drain(from..self.line.caret);
         self.line.caret = from;
         self.spoken = 0;
-        let mut words: Vec<char> = words.chars().collect();
-        if self.chat && self.line.chars.len() + 1 + words.len() > LIMIT {
-            // No room beside what is there: that goes first.
-            self.finish_line();
-            while words.len() > LIMIT {
-                // More than one message holds. Unfinished, its end shows.
-                let start = if done { LIMIT } else { words.len() - LIMIT };
-                let cut = if done { words[..start].iter().rposition(|c| *c == ' ') } else { words[start..].iter().position(|c| *c == ' ').map(|i| i + start) };
-                let rest = words.split_off(cut.unwrap_or(start));
-                let first = std::mem::replace(&mut words, rest);
-                words.drain(..words.iter().take_while(|c| **c == ' ').count());
-                if done && self.link.heard() != Some(false) {
-                    self.chatbox.finish(first.into_iter().collect());
-                }
-            }
-            // Not sent, for want of VRChat: what is there stays.
-            words.truncate(LIMIT.saturating_sub(self.line.chars.len() + 1));
+        let mut words: Vec<char> = words.split(' ').skip(self.gone).collect::<Vec<_>>().join(" ").chars().collect();
+        if self.chat {
+            self.make_room(&mut words);
+        }
+        if done {
+            self.before = (self.line.chars.clone(), std::mem::take(&mut self.gone));
         }
         if !words.is_empty() {
             let before = self.line.caret.checked_sub(1).map(|i| self.line.chars[i]);
@@ -639,6 +658,55 @@ impl Keyboard {
         }
     }
 
+    /// Sends the start of what is there while it is too long for one message
+    /// together with these words, up to the end of a sentence if there is one.
+    fn make_room(&mut self, words: &mut Vec<char>) {
+        loop {
+            let mut all = self.line.chars.clone();
+            if !all.is_empty() && !words.is_empty() {
+                all.push(' ');
+            }
+            let own = all.len();
+            all.extend(words.iter());
+            if all.len() <= LIMIT {
+                return;
+            }
+            if self.link.heard() == Some(false) || self.line.caret < self.line.chars.len() {
+                // Nobody gets it, or someone is editing: what is there stays.
+                return words.truncate(LIMIT.saturating_sub(own));
+            }
+            let ends = |marks: &[char]| (LIMIT / 4..=LIMIT).rev().find(|i| all[*i] == ' ' && marks.contains(&all[i - 1]));
+            let space = || (1..=LIMIT).rev().find(|i| all[*i] == ' ');
+            let cut = ends(&['.', '?', '!']).or_else(|| ends(&[',', ';', ':'])).or_else(space).unwrap_or(LIMIT);
+            self.chatbox.finish(all[..cut].iter().collect());
+            let after = |from: &[char]| from.iter().copied().skip_while(|c| *c == ' ').collect::<Vec<char>>();
+            if cut < own {
+                self.line.chars = after(&self.line.chars[cut.min(self.line.chars.len())..]);
+            } else {
+                self.line.chars.clear();
+                self.gone += words[..cut - own].split(|c| *c == ' ').count();
+                *words = after(&words[cut - own..]);
+            }
+            self.line.caret = self.line.chars.len();
+        }
+    }
+
+    /// Whoever spoke is done: that sends the message, if they want it so.
+    fn send_spoken(&mut self) {
+        if !std::mem::take(&mut self.ready) || !self.chat || !self.saved.speech_sends {
+            return;
+        }
+        let text = self.line.text();
+        if self.reopened.take().is_some_and(|t| t == text) {
+            // It was only a noise. Nobody needs to get the same again.
+            self.line.clear();
+            self.chatbox.stop();
+            self.sent = Some(text);
+        } else if self.finish_line() {
+            self.sent = Some(text);
+        }
+    }
+
     /// The words of the phrase on show are final now.
     fn keep_spoken(&mut self, out: &mut Vec<Command>) {
         let n = std::mem::take(&mut self.spoken);
@@ -650,7 +718,7 @@ impl Keyboard {
             self.line.chars.truncate(LONGEST);
             self.line.caret = self.line.caret.min(LONGEST);
         } else if self.chat {
-            self.pause = self.saved.speech_sends.then_some(0.0);
+            self.ready = true;
         } else {
             let said = &self.line.chars[self.line.caret - n..self.line.caret];
             out.extend(said.iter().map(|c| Command::Char { c: *c, mods: Mods::default() }));
@@ -793,8 +861,8 @@ impl Keyboard {
         self.drop_picture();
         self.fetching = false;
         self.reply = None;
-        self.cut |= std::mem::take(&mut self.spoken) > 0;
-        self.pause = None;
+        self.voice.start_over();
+        (self.spoken, self.gone, self.ready, self.sent, self.reopened) = (0, 0, false, None, None);
         self.chat = on;
         self.line.clear();
         self.chatbox.stop();
@@ -805,10 +873,11 @@ impl Keyboard {
     fn stroke(&mut self, s: Stroke, out: &mut Vec<Command>) -> bool {
         if self.spoken > 0 {
             self.keep_spoken(out);
-            self.cut = true;
+            self.voice.start_over();
+            self.gone = 0;
         }
         // Whoever types also decides when to send.
-        self.pause = None;
+        (self.ready, self.sent, self.reopened) = (false, None, None);
         let mods = s.mods();
         let words = mods.ctrl && !mods.alt && !mods.win;
         let shortcut = mods.ctrl || mods.alt || mods.win;
@@ -1062,8 +1131,7 @@ impl Widget for Keyboard {
             self.voice.want(Wish::Rest);
         }
         self.asked = false;
-        self.spoken = 0;
-        self.pause = None;
+        (self.spoken, self.gone, self.ready, self.sent, self.reopened) = (0, 0, false, None, None);
         self.show(Page::Keys);
         self.end_reply();
         self.line.clear();
@@ -1516,80 +1584,113 @@ mod tests {
         Heard::Phrase(t.into())
     }
 
+    /// Hears this in the present manner.
+    fn say(r: &mut Rig, v: &SharedVoice, heard: Heard) {
+        v.tell(v.manner().turn, heard);
+        r.run(1);
+    }
+
     #[test]
     fn what_is_said_to_vrchat_shows_as_it_is_said_and_goes_after_a_pause() {
         let (mut r, v, _vrchat) = listening(true);
-        v.tell(sofar("Hello their"));
-        r.run(1);
+        say(&mut r, &v, sofar("Hello their"));
         assert_eq!(r.k.line.text(), "Hello their");
-        v.tell(sofar("Hello there, how"));
-        r.run(1);
-        v.tell(phrase("Hello there, how are you?"));
-        r.run(1);
-        v.tell(sofar("Good"));
-        r.run(1);
+        say(&mut r, &v, sofar("Hello there, how"));
+        say(&mut r, &v, phrase("Hello there, how are you?"));
+        say(&mut r, &v, sofar("Good"));
         assert_eq!(r.k.line.text(), "Hello there, how are you? Good", "mistakes are put right, and phrases join up");
-        v.tell(phrase("Good to see you."));
-        r.run(300);
-        assert!(!r.k.line.chars.is_empty(), "still speaking");
-        v.set(Phase::Listening { speech: false });
-        r.run((SEND_AFTER / DT) as usize - 5);
-        assert!(!r.k.line.chars.is_empty());
-        r.run(10);
+        r.run(2000);
+        assert!(!r.k.line.chars.is_empty(), "only a pause ends it");
+        say(&mut r, &v, phrase("Good to see you."));
+        say(&mut r, &v, Heard::Pause);
         assert!(r.k.line.chars.is_empty(), "sent");
+        assert_eq!(r.k.sent.as_deref(), Some("Hello there, how are you? Good to see you."));
         assert!(r.typed().is_empty(), "nothing goes to the PC");
         // Without that setting it waits for Enter.
         r.k.saved.speech_sends = false;
-        v.tell(phrase("And now?"));
-        r.run(1000);
+        say(&mut r, &v, phrase("And now?"));
+        say(&mut r, &v, Heard::Pause);
         assert_eq!(r.k.line.text(), "And now?");
         r.key(keys::Cap::Key(Key::Enter));
         assert!(r.k.line.chars.is_empty());
     }
 
     #[test]
+    fn more_words_soon_after_join_the_message_that_went_out() {
+        let (mut r, v, _vrchat) = listening(true);
+        assert_eq!(v.manner().join, 0.0, "nothing to join yet");
+        for h in [phrase("Hi."), phrase("I was thinking."), Heard::Pause] {
+            say(&mut r, &v, h);
+        }
+        assert!(r.k.line.chars.is_empty() && v.manner().join == JOIN);
+        say(&mut r, &v, Heard::Again);
+        say(&mut r, &v, sofar("I was thinking we could"));
+        assert_eq!(r.k.line.text(), "Hi. I was thinking we could");
+        say(&mut r, &v, phrase("I was thinking we could go."));
+        say(&mut r, &v, Heard::Pause);
+        assert_eq!(r.k.sent.as_deref(), Some("Hi. I was thinking we could go."));
+        // A cough does not send it twice.
+        r.run(1000);
+        say(&mut r, &v, Heard::Again);
+        say(&mut r, &v, phrase("I was thinking we could go."));
+        say(&mut r, &v, Heard::Pause);
+        assert!(r.k.line.chars.is_empty() && r.k.reopened.is_none() && r.k.chatbox.tick(100.0).iter().all(|m| !matches!(m, crate::chatbox::Message::Input { .. })));
+        // Nothing joins what someone has typed after.
+        r.write("x");
+        assert_eq!(r.k.sent, None);
+        r.run(1);
+        assert_eq!(v.manner().join, 0.0);
+    }
+
+    #[test]
     fn typing_into_a_phrase_keeps_it_as_it_is() {
         let (mut r, v, _vrchat) = listening(true);
-        v.tell(sofar("so bet"));
-        r.run(1);
+        say(&mut r, &v, sofar("so bet"));
+        let turn = v.manner().turn;
         r.key(keys::Cap::Key(Key::Backspace));
-        v.tell(sofar("so bet it"));
-        v.tell(phrase("So be it."));
+        v.tell(turn, sofar("so bet it"));
+        v.tell(turn, Heard::Pause);
         r.run(1);
-        assert_eq!(r.k.line.text(), "so be");
-        v.set(Phase::Listening { speech: false });
-        r.run(1000);
+        assert_eq!(r.k.line.text(), "so be", "what was heard before the key is dealt with");
+        say(&mut r, &v, Heard::Pause);
         assert_eq!(r.k.line.text(), "so be", "whoever types decides when to send");
-        v.tell(phrase("Next."));
-        r.run(1);
+        say(&mut r, &v, phrase("Next."));
         assert_eq!(r.k.line.text(), "so be Next.");
     }
 
     #[test]
-    fn long_speech_is_cut_between_words() {
+    fn long_speech_is_cut_between_sentences() {
         let (mut r, v, _vrchat) = listening(true);
-        let long = "word ".repeat(70).trim().to_string();
-        v.tell(sofar(&long));
-        r.run(1);
-        assert!(r.k.line.chars.len() <= LIMIT && r.k.line.text().starts_with("word word"), "{}", r.k.line.text());
-        v.tell(phrase(&long));
-        r.run(1);
+        let first = "This is the first thing I wanted to say, and it is not short at all.";
+        let second = "This is the second thing, which is just as long as the one before it.";
+        say(&mut r, &v, sofar(&format!("{first} {second}")));
+        assert_eq!(r.k.gone, 0);
+        say(&mut r, &v, sofar(&format!("{first} {second} And there")));
+        assert_eq!(r.k.line.text(), "And there");
+        say(&mut r, &v, phrase(&format!("{first} {second} And there is more.")));
+        assert_eq!((r.k.line.text().as_str(), r.k.gone), ("And there is more.", 0));
+        // What stands in the line already is cut the same way.
+        say(&mut r, &v, sofar(&format!("{first} {second}")));
+        assert_eq!(r.k.line.text(), second);
+        say(&mut r, &v, phrase(&format!("{first} {second}")));
+        assert_eq!(r.k.line.text(), second);
+        // Someone who never ends a sentence is cut between words.
+        say(&mut r, &v, phrase("word ".repeat(100).trim()));
         let left = r.k.line.text();
-        assert!(left.starts_with("word") && left.ends_with("word") && left.len() < LIMIT, "{left}");
-        v.tell(phrase(&"more ".repeat(28)));
-        r.run(1);
-        assert!(r.k.line.text().starts_with("more"));
+        assert!(left.starts_with("word") && left.ends_with("word") && left.len() <= LIMIT, "{left}");
     }
 
     #[test]
     fn speech_for_the_pc_is_typed_once_it_is_certain() {
         let (mut r, v, _vrchat) = listening(false);
-        v.tell(sofar("Open"));
+        r.run(1);
+        assert_eq!(v.manner().wait, WAIT_PC);
+        v.tell(v.manner().turn, sofar("Open"));
         r.run(1);
         assert_eq!((r.k.line.text().as_str(), r.typed().as_str()), ("Open", ""));
-        v.tell(phrase("Open the door."));
-        v.tell(phrase("Now."));
-        v.tell(sofar("Please"));
+        v.tell(v.manner().turn, phrase("Open the door."));
+        v.tell(v.manner().turn, phrase("Now."));
+        v.tell(v.manner().turn, sofar("Please"));
         r.run(1);
         assert_eq!(r.typed(), "Open the door. Now.");
         // Switching off keeps what was on show.

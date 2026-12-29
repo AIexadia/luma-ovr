@@ -42,6 +42,8 @@ pub enum Page {
         mine: bool,
         /// What was said is sent after a pause.
         sends: bool,
+        /// Seconds of silence that end a message.
+        wait: f32,
         /// The speech model is installed.
         model: bool,
         /// Where the drag bar was chosen to be.
@@ -89,6 +91,8 @@ pub enum Spot {
     Layout(usize),
     ChangeKeys,
     Sends,
+    Sooner,
+    Later,
     DeleteModel,
     /// Where the drag bar is. None goes by the general setting.
     PlaceBar(Option<Edge>),
@@ -142,6 +146,7 @@ const CHANGE_Y: f32 = 278.0;
 const VOICE_Y: f32 = 380.0;
 const BAR_Y: f32 = 550.0;
 const ROW_H: f32 = 56.0;
+const WAIT: Rect = Rect::new(1224.0, VOICE_Y, 100.0, ROW_H);
 
 /// Where a press takes the drag bar, and the bar itself inside that.
 fn handle(edge: Edge) -> Rect {
@@ -188,12 +193,16 @@ pub fn targets(keys: &[KeyDef], mode: Mode, page: Page, edge: Edge) -> Vec<(Spot
             }
         }
     }
-    if let Page::Settings { mine, model, .. } = page {
+    if let Page::Settings { mine, model, sends, .. } = page {
         for i in 0..Layout::names().count() + mine as usize {
             t.push((Spot::Layout(i), Rect::new(LEFT + i as f32 * 169.5, LAYOUTS_Y, 157.5, ROW_H)));
         }
         t.push((Spot::ChangeKeys, Rect::new(LEFT, CHANGE_Y, 327.0, ROW_H)));
         t.push((Spot::Sends, Rect::new(LEFT, VOICE_Y, 327.0, ROW_H)));
+        if sends {
+            t.push((Spot::Sooner, Rect::new(WAIT.x - 68.0, VOICE_Y, 56.0, ROW_H)));
+            t.push((Spot::Later, Rect::new(WAIT.x + WAIT.w + 12.0, VOICE_Y, 56.0, ROW_H)));
+        }
         if model {
             t.push((Spot::DeleteModel, Rect::new(LEFT, VOICE_Y + 68.0, 327.0, ROW_H)));
         }
@@ -206,7 +215,7 @@ pub fn targets(keys: &[KeyDef], mode: Mode, page: Page, edge: Edge) -> Vec<(Spot
 
 /// The words on the settings page. `strong` ones are headings.
 fn notes(page: Page) -> Vec<(Rect, Look)> {
-    let Page::Settings { layout, mine, model, bars, .. } = page else { return Vec::new() };
+    let Page::Settings { layout, mine, model, bars, sends, .. } = page else { return Vec::new() };
     let beside = |y: f32| Rect::new(400.0, y, 992.0, ROW_H);
     let note = |r: Rect, text: &str, strong: bool| (r, Look::Note { text: text.into(), strong });
     let ready = layout < Layout::names().count();
@@ -222,7 +231,11 @@ fn notes(page: Page) -> Vec<(Rect, Look)> {
             false,
         ),
         note(Rect::new(LEFT, 340.0, 800.0, 34.0), "Voice typing", true),
-        note(beside(VOICE_Y), "In VRChat, sends what you said when you pause. Otherwise Enter sends it.", false),
+        if sends {
+            note(Rect::new(400.0, VOICE_Y, 748.0, ROW_H), "In VRChat, after this much silence. Twice that in mid-sentence.", false)
+        } else {
+            note(beside(VOICE_Y), "In VRChat, only Enter sends what you said.", false)
+        },
     ];
     out.push(note(Rect::new(LEFT, 510.0, 800.0, 34.0), "Drag bar", true));
     let words = if bars { "Default follows the wrist menu's Bars page." } else { "Drag bars are switched off on the wrist menu." };
@@ -342,6 +355,8 @@ fn cells(s: &Scene) -> Vec<Cell> {
                 Spot::Remove => label("Remove", false),
                 Spot::More => label("More keys", false),
                 Spot::Back => label("Back", false),
+                Spot::Sooner => sign(icon::MINUS, false),
+                Spot::Later => sign(icon::PLUS, false),
                 Spot::Narrower => sign(icon::MINUS, false),
                 Spot::Wider => sign(icon::PLUS, false),
                 Spot::Mode(m) => {
@@ -368,6 +383,9 @@ fn cells(s: &Scene) -> Vec<Cell> {
     out.push((TEXT, Look::Text { picture: s.picture.cloned(), before, after, count, accent: s.theme.accent }));
     out.push((HINT, Look::Hint { text: s.hint.to_string(), warn: s.warn }));
     out.extend(notes(s.page));
+    if let Page::Settings { sends: true, wait, .. } = s.page {
+        out.push((WAIT, Look::Slack(format!("{wait:.1} s"))));
+    }
     if s.mode == Mode::Follow && matches!(s.page, Page::Keys | Page::Settings { .. }) {
         out.push((SLACK, Look::Slack(format!("{:.0} cm", s.slack * 100.0))));
     }
@@ -572,7 +590,7 @@ mod tests {
 
     #[test]
     fn nothing_overlaps_or_leaves_the_plate() {
-        let settings = Page::Settings { layout: 0, mine: true, sends: true, model: true, edge: None, bars: true };
+        let settings = Page::Settings { layout: 0, mine: true, sends: true, wait: 2.5, model: true, edge: None, bars: true };
         let edit = Page::Edit { picked: None, swapping: false };
         let mut looks = Vec::new();
         for mode in [Mode::Free, Mode::Locked, Mode::Follow] {
@@ -601,7 +619,7 @@ mod tests {
     #[test]
     fn words_fit_where_they_are() {
         for (layout, mine) in [(0, true), (0, false), (7, true)] {
-            for (r, look) in notes(Page::Settings { layout, mine, sends: true, model: true, edge: None, bars: true }) {
+            for (r, look) in notes(Page::Settings { layout, mine, sends: true, wait: 2.5, model: true, edge: None, bars: true }) {
                 let Look::Note { text, strong } = look else { unreachable!() };
                 assert!(Canvas::text_width(if strong { Face::Title(600.0) } else { Face::Body(400.0) }, 26.0, &text) < r.w, "{text}");
             }

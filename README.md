@@ -236,8 +236,10 @@ copied on the desktop. Select the game's text box first.
 as you write. Turn on OSC in VRChat's action menu first (Options, OSC).
 
 The **microphone** types what you say, in English. With VRChat on, the words
-show above your head while you speak and are sent when you pause; otherwise they
-are typed wherever the PC's cursor is. It uses the microphone chosen in Windows.
+show above your head while you speak and are sent when you pause, normally for
+2.5 seconds, or twice that if the sentence is not over. Go on within 4 seconds
+after that and it joins the same message. Without VRChat, the words are typed
+wherever the PC's cursor is. It uses the microphone chosen in Windows.
 Everything happens on your PC: nothing you say is recorded or sent anywhere,
 except the text that you see. The first time, it asks to download a speech model
 (140 MB, 170 MB on the disk, in the `voice` folder beside the app). While it is
@@ -245,7 +247,7 @@ off it costs nothing. While you speak it uses up to about a sixth of one
 processor core, and about 250 MB of memory until a minute after you stop.
 
 **Settings**, at the bottom right, holds the rest: whether speech is sent after
-a pause, a button to delete the speech model, and which keys there are. Choose
+a pause and how long that pause is, a button to delete the speech model, and which keys there are. Choose
 US, UK, Dvorak, Colemak, German, French or Spanish, or press **Change the keys**
 to make your own: pick a key, then change what it types, swap it with another,
 make it wider or narrower, split it in two or remove it. AltGr gives the third

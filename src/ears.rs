@@ -130,7 +130,8 @@ fn listen(voice: &Voice, folder: &Path, engine: &mut Option<(Engine, Instant)>) 
             if mic.read(&mut sound).is_err() {
                 break;
             }
-            listener.hear(ear, &sound, |h| voice.tell(h));
+            let manner = voice.manner();
+            listener.hear(ear, &sound, manner, |h| voice.tell(manner.turn, h));
             voice.set(Phase::Listening { speech: listener.speaking() });
             if looked.elapsed() > Duration::from_secs(3) {
                 // The person picked another microphone in Windows.
@@ -229,7 +230,7 @@ impl Drop for Microphone {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use luma_ovr::voice::Heard;
+    use luma_ovr::voice::{Heard, Manner};
 
     #[test]
     fn waits_for_a_microphone_and_the_model_without_doing_anything() {
@@ -267,10 +268,10 @@ mod tests {
         let mut wav = Vec::new();
         std::io::Read::read_to_end(&mut Download::open(url).unwrap(), &mut wav).unwrap();
         let mut sound: Vec<f32> = wav[44..].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
-        sound.extend([0.0; RATE]);
+        sound.extend([0.0; 3 * RATE]);
         let (mut l, mut out) = (Listener::default(), Vec::new());
         let clock = Instant::now();
-        sound.chunks(480).for_each(|c| l.hear(&mut ear, c, |h| out.push(h)));
+        sound.chunks(480).for_each(|c| l.hear(&mut ear, c, Manner { wait: 1.0, ..Manner::default() }, |h| out.push(h)));
         println!("{:.1} s took {:?}: {out:?}", sound.len() as f32 / RATE as f32, clock.elapsed());
         assert!(out.iter().any(|h| matches!(h, Heard::Phrase(p) if p.contains("portrait"))));
         drop(ear);

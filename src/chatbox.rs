@@ -87,6 +87,20 @@ impl Chatbox {
         self.finished.push_back(text);
     }
 
+    /// A finished line goes on after all. The new text begins with it, so
+    /// nobody needs time to read the old one first.
+    /// True if it had gone out already.
+    pub fn take_back(&mut self, text: &str) -> bool {
+        let here = self.finished.back().is_some_and(|t| t == text);
+        if here {
+            self.finished.pop_back();
+        }
+        if self.finished.is_empty() {
+            self.wait = self.wait.min(GAP);
+        }
+        !here
+    }
+
     /// Stop typing here. What friends already see stays until VRChat hides it.
     pub fn stop(&mut self) {
         self.typing = false;
@@ -200,6 +214,20 @@ mod tests {
         assert_eq!(next, [Message::Typing(true), Message::Input { text: "hi all".into(), sound: true }]);
         assert!(run(&mut c, 1.6).is_empty());
         assert_eq!(run(&mut c, 0.5), [live("n")]);
+    }
+
+    #[test]
+    fn a_line_that_goes_on_after_all_shows_again_soon() {
+        let mut c = Chatbox::default();
+        let long = "a".repeat(80);
+        c.finish(long.clone());
+        run(&mut c, 0.1);
+        assert!(c.take_back(&long), "too late to stop it");
+        c.edit(format!("{long} b"));
+        assert_eq!(run(&mut c, 1.7), [Message::Typing(true), live(&format!("{long} b"))]);
+        c.finish("c".into());
+        assert!(!c.take_back("c"));
+        assert_eq!(run(&mut c, 10.0), [Message::Typing(false)], "never sent");
     }
 
     #[test]
