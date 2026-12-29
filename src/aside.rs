@@ -116,9 +116,10 @@ pub fn give_back() {
         }
         let _ = SetForegroundWindow(before);
     }
-    // It is quick, but not always done on return.
+    // It is quick, but not always done on return. In between no window is
+    // active, and keys are lost.
     for _ in 0..10 {
-        if active() != ours {
+        if active() == before.0 as isize {
             return;
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -197,6 +198,7 @@ mod tests {
         assert_eq!(crate::window::at((250, 250)), chat, "it is still in front of the others");
 
         // The app's own keyboard.
+        give_back();
         "hi".chars().for_each(|c| crate::typing::char(c, Mods::default()));
         wait(&|| text() == "hi", 2.0);
         assert_eq!(text(), "hi");
