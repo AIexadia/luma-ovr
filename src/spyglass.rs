@@ -343,6 +343,9 @@ mod tests {
             run(&mut s, [None; 2], &|| !shown(""));
             assert!(!shown("") && !shown(".tag") && s.open.is_some(), "it waits for a hand that is lost");
             assert!(run(&mut s, [None, hand], &|| shown("")));
+            // The other test looks at the same pretend SteamVR.
+            wish.look.set(None);
+            assert!(run(&mut s, [None; 2], &|| !shown("")));
         });
         fake::GAME.store(0, Relaxed);
     }
