@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.0
+
+- **Recenter:** a new button on the wrist menu brings every screen along when you turn around or sit down somewhere else, so what was in front of you is in front again. Turn on **Recenter when shown again** in the wrist menu's settings to have it happen whenever you show everything after hiding it.
+- **Drag bars:** the wrist menu now has a bar at the top to drag it to a better spot on your arm. Two switches in its settings hide that bar, or the bars of all other windows. With its bar hidden the trigger no longer drags a window, but the grip always does.
+- **Discord:** the wrist menu now also shows messages from the chat you have open in Discord. Discord stays silent about that chat while its window is the active one, so while you wear the headset and have not used Discord for ten seconds, the app makes it inactive. Its window stays where it is. You can switch this off in the wrist menu's settings, under **Alerts**.
+
 ## 0.9.0
 
 - **Dragging:** carry files, pictures, selected text and browser tabs from one screen to another. Hold the trigger, point at the other screen and let go. A frame shows where it lands, and letting go between screens puts it back.
