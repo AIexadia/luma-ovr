@@ -815,7 +815,7 @@ mod tests {
     /// the real mouse, so it runs on build machines only.
     #[test]
     fn drags_a_file_from_one_program_to_another() {
-        use crate::drag::props::{Prop, SPOT};
+        use crate::drag::props::{Prop, SLOW, SPOT};
         use luma_ovr::stage::HandInput;
         if std::env::var_os("CI").is_none() {
             return;
@@ -871,13 +871,24 @@ mod tests {
         println!("captured (drag): selecting left {:?} and {:?}", gives.title(), takes.title());
         assert_eq!((gives.title(), takes.title()), ("selected".into(), "takes".into()));
 
-        // A file is taken along.
-        go(file, false, 20);
-        go(file, true, 8);
-        assert!(go(there, true, 40) > 0, "nothing was carried");
-        go(there, false, 40);
-        println!("captured (drag): a file left {:?} and {:?}", gives.title(), takes.title());
-        assert_eq!((gives.title(), takes.title()), ("gave 1".into(), "got props.txt".into()));
+        // A file is taken along, also by a program that is slow to start. The
+        // first time may be slow by itself, as Windows loads what it needs.
+        for (name, slow) in [("gives", false), (SLOW, true)] {
+            gives.rename(name);
+            takes.rename("takes");
+            go(file, false, 20);
+            let so_far = go(file, true, 8);
+            let since = Instant::now();
+            while go(there, true, 1) == so_far {
+                assert!(since.elapsed() < Duration::from_secs(5), "nothing was carried");
+            }
+            let took = since.elapsed();
+            go(there, true, 40);
+            go(there, false, 40);
+            println!("captured (drag): after {took:?} a file left {:?} and {:?}", gives.title(), takes.title());
+            assert_eq!((gives.title(), takes.title()), ("gave 1".into(), "got props.txt".into()));
+            assert!(!slow || took > Duration::from_millis(500), "it was not slow");
+        }
 
         // Thrown quickly, as people do.
         gives.rename("gives");
