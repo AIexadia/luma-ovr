@@ -193,7 +193,13 @@ notify: if a private chat stays quiet, open another one in Discord until its
 next message has come. A server's channel that you mute later is quiet again
 after the app restarts, a private chat once you connect anew.
 
-The app only listens, and never writes to or changes anything in Discord. The
+Once connected, open a message and press **Reply** to answer it with the app's
+keyboard. Nothing is sent until you press Enter. Discord then comes to the front
+for a moment while the app types your reply into that chat, and your game gets
+the focus back. What was on your clipboard, and any message you had begun to
+write in Discord, come back too.
+
+Apart from replies you send this way, the app only listens. The
 permission and the numbers of your private chats are in `discord.key`, which only
 your Windows account can read. Switching it off gives the permission back.
 Discord has not approved the app for everybody yet, so it lets in only accounts

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.0
+
+- **Discord:** open a message in the wrist menu and press **Reply** to answer it with the app's keyboard. Enter sends it. Discord comes to the front for a moment while your reply is typed into the right chat, then your game gets the focus back. What was on your clipboard, and any message you had begun to write in Discord, come back too. It needs **Connect to Discord** to be on, under **Alerts** in the wrist menu's settings.
+
 ## 0.13.0
 
 - **Discord:** the app can now get messages straight from the Discord app, without Windows notifications, and also from the chat you have open. Turn on **Connect to Discord** under **Alerts** in the wrist menu's settings, then press **Authorize** in Discord. For now only accounts invited as testers can connect. This replaces the attempt from 0.10.0, which did not work.
