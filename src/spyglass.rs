@@ -154,7 +154,16 @@ impl Spyglass {
             }
         };
         let from = o.eyes[if source.as_ref().is_some_and(|s| s.left) { 0 } else { 1 }];
-        let l = lens(&look, from, far, off).ok_or("the view could not be worked out")?;
+        let l = match lens(&look, from, far, off) {
+            Some(l) => l,
+            // The hand is beside or behind the head, where no eye sees. Wait for it.
+            None if by_hand => {
+                (o.steady, o.placed) = (Steady::default(), None);
+                self.hide();
+                return Ok(());
+            }
+            None => return Err("the view could not be worked out".into()),
+        };
         let pixels = look.pixels();
         if self.target.as_ref().is_none_or(|t| t.size != pixels) {
             self.target = Some(gfx.target(pixels).map_err(|e| e.to_string())?);
@@ -343,6 +352,11 @@ mod tests {
             run(&mut s, [None; 2], &|| !shown(""));
             assert!(!shown("") && !shown(".tag") && s.open.is_some(), "it waits for a hand that is lost");
             assert!(run(&mut s, [None, hand], &|| shown("")));
+            for behind in [Vec3::new(0.1, -0.2, 0.5), Vec3::new(0.6, -0.2, 0.0)] {
+                assert!(run(&mut s, [None, Some(Pose { pos: behind, ..Pose::IDENTITY })], &|| !shown("")), "{behind}");
+                assert!(!shown(".tag") && s.open.is_some() && !wish.failed.get(), "it waits for a hand that is out of sight");
+                assert!(run(&mut s, [None, hand], &|| shown("")));
+            }
             // The other test looks at the same pretend SteamVR.
             wish.look.set(None);
             assert!(run(&mut s, [None; 2], &|| !shown("")));
