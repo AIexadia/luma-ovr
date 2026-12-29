@@ -2,7 +2,7 @@
 //! settings on a second half.
 use super::draw::*;
 use super::Theme;
-use crate::scope::Look;
+use crate::scope::{Look, FRAME_LINE, SHAPE};
 use crate::tap::{Closeness, TAKES};
 use crate::widget::Edge;
 use tiny_skia::Pixmap;
@@ -16,9 +16,9 @@ const ASIDE: f32 = 620.0;
 const SLIDERS: [(Act, &str, f32); 2] = [(Act::Zoom, "Zoom", 188.0), (Act::Size, "Size of the window", 318.0)];
 /// Knob radius; its centre stays this far inside the track.
 const R: f32 = 24.0;
-const EYES: [(bool, &str); 2] = [(true, "Left"), (false, "Right")];
+const SIDES: [(bool, &str); 2] = [(false, "Below"), (true, "Above")];
 const SWITCHES: [(Act, &str); 3] =
-    [(Act::Cover, "Darken the other eye"), (Act::Steady, "Steady the picture"), (Act::Lower, "Close when I lower my hands")];
+    [(Act::Frame, "Frame what is enlarged"), (Act::Steady, "Steady the picture"), (Act::Lower, "Close when I lower my hands")];
 const CHOICES: [(Closeness, &str); 3] = [(Closeness::Loose, "Loose"), (Closeness::Close, "Close"), (Closeness::Exact, "Exact")];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,8 +33,9 @@ pub enum Act {
     // Only for the zoom.
     Zoom,
     Size,
-    LeftEye(bool),
-    Cover,
+    /// Where the window is, seen from what it enlarges.
+    Above(bool),
+    Frame,
     Steady,
     Lower,
     /// Opens the zoom, or closes it.
@@ -122,7 +123,7 @@ fn targets(zoom: bool) -> Vec<(Act, Rect)> {
     if zoom {
         t.extend(SLIDERS.map(|(a, _, y)| (a, Rect::new(RIGHT, y + 28.0, ASIDE, 60.0))));
         let w = (ASIDE - 16.0) / 2.0;
-        t.extend((0..2).map(|i| (Act::LeftEye(EYES[i].0), Rect::new(RIGHT + 8.0 + i as f32 * w, 488.0, w, 74.0))));
+        t.extend((0..2).map(|i| (Act::Above(SIDES[i].0), Rect::new(RIGHT + 8.0 + i as f32 * w, 488.0, w, 74.0))));
         t.extend((0..3).map(|i| (SWITCHES[i].0, Rect::new(RIGHT, 594.0 + i as f32 * 104.0, ASIDE, 94.0))));
         t.push((Act::Look, Rect::new(RIGHT, 914.0, ASIDE, 108.0)));
     }
@@ -264,7 +265,7 @@ pub fn draw(v: &View) -> Pixmap {
                 c.text(Face::Body(600.0), 33.0, (x - w / 2.0 + 22.0, y), ink, text);
             }
             // Drawn with the rest of the zoom's half.
-            Act::Zoom | Act::Size | Act::LeftEye(_) | Act::Cover | Act::Steady | Act::Lower => {}
+            Act::Zoom | Act::Size | Act::Above(_) | Act::Frame | Act::Steady | Act::Lower => {}
         }
     }
     if let Some(edge) = v.bar {
@@ -289,22 +290,22 @@ fn draw_zoom(c: &mut Canvas, v: &View, z: &Zoom) {
         c.pill(Rect::new(RIGHT, mid - 9.0, (x - RIGHT).max(18.0), 18.0), v.theme.accent);
         c.knob(x, mid, if live(act) { R + 4.0 } else { R });
     }
-    c.text(label, 31.0, (RIGHT, 444.0), INK, "The eye that looks through it");
+    c.text(label, 31.0, (RIGHT, 444.0), INK, "Where the window is");
     c.well(Rect::new(RIGHT, 480.0, ASIDE, 90.0), 34.0);
     for (act, r) in targets(true) {
-        if let Act::LeftEye(left) = act {
-            let on = z.look.left_eye == left;
+        if let Act::Above(above) = act {
+            let on = z.look.above == above;
             if on {
                 c.flat(r, 26.0, INK);
             } else if live(act) {
                 c.flat(r, 26.0, [255, 255, 255, 26]);
             }
-            let name = if left { "Left" } else { "Right" };
+            let name = if above { "Above" } else { "Below" };
             c.text_centered(strong, 29.0, r.center(), if on { [0x17, 0x18, 0x1b, 255] } else { SOFT }, name);
         }
         if let Some((_, name)) = SWITCHES.iter().find(|s| s.0 == act) {
             let on = match act {
-                Act::Cover => z.look.cover,
+                Act::Frame => z.look.frame,
                 Act::Steady => z.look.steady,
                 _ => z.lower,
             };
@@ -317,6 +318,23 @@ fn draw_zoom(c: &mut Canvas, v: &View, z: &Zoom) {
 
 fn times(zoom: f32) -> String {
     format!("{zoom:.1}×")
+}
+
+/// Corners around the spot that is enlarged. Nothing may be drawn further in
+/// than their lines, or it would show up in the zoom.
+pub fn spot(theme: &Theme) -> Pixmap {
+    let (w, h) = (512.0, 512.0 * SHAPE);
+    let (line, long) = (w * FRAME_LINE, w * 0.13);
+    let mut c = Canvas::new(w as u32, h as u32, theme);
+    let [r, g, b] = theme.accent;
+    for (inset, color) in [(0.0, [0, 0, 0, 120]), (3.0, [r, g, b, 255])] {
+        for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            let piece = |pw: f32, ph: f32| Rect::new(x * (w - pw), y * (h - ph), pw, ph).inset(inset);
+            c.flat(piece(long, line), 2.0, color);
+            c.flat(piece(line, long), 2.0, color);
+        }
+    }
+    c.finish()
 }
 
 /// Shows how strong the zoom is, under its window, while that changes.

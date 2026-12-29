@@ -1,10 +1,10 @@
-//! The zoom: a window before one eye that shows the middle of the headset's
-//! view enlarged.
+//! The zoom: a window before the eyes that shows part of the headset's view
+//! enlarged.
 //!
 //! SteamVR only hands out the finished picture of an eye, with every overlay
-//! in it. A window before both eyes would cover the very thing it enlarges and
-//! show itself without end. So it works like a telescope: one eye looks through
-//! it, and the picture comes from the other, before which that spot stays clear.
+//! in it. A window over the very spot it enlarges would show itself without
+//! end. So it hangs just below that spot, or above it. A window for one eye
+//! that covers the spot was tried: with both eyes open they fight.
 
 use crate::photo::{window, Eye, Frame, Window};
 use crate::space::Pose;
@@ -13,19 +13,28 @@ use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::rc::Rc;
 
-pub const ZOOMS: (f32, f32) = (1.5, 10.0);
+pub const ZOOMS: (f32, f32) = (2.0, 10.0);
 /// Width of the window in degrees.
-pub const SIZES: (f32, f32) = (20.0, 60.0);
+pub const SIZES: (f32, f32) = (20.0, 50.0);
+/// The thickness of the frame's lines, as a share of its width.
+pub const FRAME_LINE: f32 = 0.025;
 /// Its height as a share of its width.
-const SHAPE: f32 = 0.75;
-/// Metres to the window. Far, so that both eyes have it nearly in one place.
+pub const SHAPE: f32 = 0.75;
+/// Metres to the window.
 const AWAY: f32 = 2.0;
+/// Metres to the frame around the spot. Far, so that it is not seen double
+/// against what lies in it.
+const FAR: f32 = 10.0;
+/// The spot is this share of the way up, and the window hangs the rest down.
+const UP: f32 = 0.35;
 /// How far a steadied view may lag behind the head, in radians.
 const MOST_OFF: f32 = 0.026;
 /// Seconds a steadied view stays behind a head that shakes, and one that turns.
 const LAG: (f32, f32) = (0.3, 0.02);
 /// Kept clear around the enlarged spot, in radians.
 const MARGIN: f32 = 0.012;
+/// Between the spot and the outside of its frame, in radians.
+const FRAME: f32 = 0.0175;
 
 /// How the wearer wants it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -33,16 +42,16 @@ const MARGIN: f32 = 0.012;
 pub struct Look {
     pub zoom: f32,
     pub size: f32,
-    /// The left eye looks through it.
-    pub left_eye: bool,
-    /// Darken what the other eye sees there.
-    pub cover: bool,
+    /// The window is above the spot instead of below it.
+    pub above: bool,
+    /// Draw a frame around the spot.
+    pub frame: bool,
     pub steady: bool,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Look { zoom: 3.0, size: 40.0, left_eye: false, cover: true, steady: true }
+        Look { zoom: 3.0, size: 40.0, above: false, frame: true, steady: true }
     }
 }
 
@@ -81,7 +90,16 @@ impl Look {
         Vec2::new(w, w * SHAPE)
     }
 
-    /// Pixels for one eye: about as fine as today's headsets show.
+    /// How far to look up to the middle of the spot, and to that of the window,
+    /// in radians. Neither moves when the zoom changes.
+    fn turns(&self) -> (f32, f32) {
+        let half = (self.size.to_radians() / 2.0).tan() * SHAPE;
+        let apart = half.atan() + (half / ZOOMS.0).atan() + MARGIN + MOST_OFF;
+        let side = if self.above { -1.0 } else { 1.0 };
+        (apart * UP * side, apart * (UP - 1.0) * side)
+    }
+
+    /// Pixels: about as fine as today's headsets show.
     pub fn pixels(&self) -> (u32, u32) {
         let w = (self.size as u32).div_ceil(8) * 256;
         (w, (w as f32 * SHAPE) as u32)
@@ -104,23 +122,25 @@ pub struct Lens {
     /// The window's middle.
     pub at: Pose,
     pub size: Vec2,
-    /// The enlarged part of the other eye's picture.
+    /// The enlarged part of the eye's picture.
     pub part: Window,
-    /// What stays clear for the other eye: middle and half its size, both as
-    /// shares of the window.
-    pub hole: [Vec2; 2],
+    /// The frame around that part, and how wide it is.
+    pub frame: Pose,
+    pub frame_width: f32,
 }
 
-/// `through` is the eye that looks through it and `from` the one whose picture
-/// is used, both as seen from the head. `off` is where the steadied view points.
-pub fn lens(look: &Look, through: Eye, from: Eye, off: Quat) -> Option<Lens> {
+/// `from` is the eye whose picture is used, as seen from the head. `off` is
+/// where the steadied view points. Both eyes get the same picture, so that it
+/// is as easy to look at as any screen, however strong the zoom.
+pub fn lens(look: &Look, from: Eye, off: Quat) -> Option<Lens> {
     let size = look.metres();
-    let seen = Pose { pos: from.pose.pos + off * Vec3::NEG_Z * AWAY, rot: off };
-    let part = window(Frame { pose: seen, size: size / look.zoom }, from)?;
-    let room = MARGIN + if look.steady { MOST_OFF } else { 0.0 };
-    let aside = from.pose.pos - through.pose.pos;
-    let hole = [Vec2::new(0.5 + aside.x / size.x, 0.5 - aside.y / size.y), (size / look.zoom / 2.0 + AWAY * room) / size];
-    Some(Lens { at: Pose { pos: through.pose.pos + Vec3::NEG_Z * AWAY, rot: Quat::IDENTITY }, size, part, hole })
+    let (spot, window_at) = look.turns();
+    let rot = (off * Quat::from_rotation_x(spot)).normalize();
+    let seen = |far: f32| Pose { pos: from.pose.pos + rot * Vec3::NEG_Z * far, rot };
+    let part = window(Frame { pose: seen(AWAY), size: size / look.zoom }, from)?;
+    let turned = Quat::from_rotation_x(window_at);
+    let frame_width = size.x / look.zoom * FAR / AWAY + 2.0 * FAR * FRAME;
+    Some(Lens { at: Pose { pos: turned * Vec3::NEG_Z * AWAY, rot: turned }, size, part, frame: seen(FAR), frame_width })
 }
 
 /// Takes the shake out of the view, as a head never keeps still enough for a
@@ -156,6 +176,7 @@ impl Steady {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::space::{hit_panel, Ray};
     use glam::Mat4;
 
     const DT: f32 = 1.0 / 90.0;
@@ -183,36 +204,41 @@ mod tests {
     }
 
     #[test]
-    fn it_enlarges_what_is_straight_ahead() {
-        for left_eye in [false, true] {
-            let side = if left_eye { -1.0 } else { 1.0 };
-            let look = Look { left_eye, zoom: 4.0, ..Look::default() };
-            let l = lens(&look, eye(side), eye(-side), Quat::IDENTITY).unwrap();
-            assert!(at(&l, Vec2::splat(0.5)).distance(sees(eye(-side), Vec3::NEG_Z)) < 1e-4);
-            // The window's edge is 20 degrees aside and shows a quarter of that.
-            let edge = Vec3::new(20f32.to_radians().tan() / 4.0, 0.0, -1.0);
-            assert!(at(&l, Vec2::new(1.0, 0.5)).distance(sees(eye(-side), edge)) < 1e-4);
-            assert!((l.at.pos.x - 0.032 * side).abs() < 1e-6, "straight before the eye that looks through it");
+    fn it_enlarges_the_spot_its_frame_is_around() {
+        for above in [false, true] {
+            for side in [-1.0, 1.0] {
+                let l = lens(&Look { above, zoom: 4.0, ..Look::default() }, eye(side), Quat::IDENTITY).unwrap();
+                let ahead = l.frame.rot * Vec3::NEG_Z;
+                assert!(at(&l, Vec2::splat(0.5)).distance(sees(eye(side), ahead)) < 1e-4);
+                assert_eq!(ahead.y > 0.0, !above);
+                assert_eq!(l.at.pos.y < 0.0, !above);
+                // The window's edge is 20 degrees aside and shows a quarter of that.
+                let edge = l.frame.rot * Vec3::new(20f32.to_radians().tan() / 4.0, 0.0, -1.0);
+                assert!(at(&l, Vec2::new(1.0, 0.5)).distance(sees(eye(side), edge)) < 1e-4);
+            }
         }
     }
 
-    /// Otherwise it would enlarge its own cover.
+    /// Otherwise it would show itself.
     #[test]
-    fn the_enlarged_spot_is_never_covered() {
-        for zoom in [1.5, 3.0, 10.0] {
-            for size in [20.0, 60.0] {
-                for (yaw, pitch) in [(0.0, 0.0), (MOST_OFF, 0.0), (-MOST_OFF, 0.0), (0.0, MOST_OFF), (0.0, -MOST_OFF)] {
-                    let look = Look { zoom, size, ..Look::default() };
-                    let off = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch);
-                    let from = eye(-1.0);
-                    let l = lens(&look, eye(1.0), from, off).unwrap();
-                    for corner in [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE] {
-                        // Each corner of the spot, seen on the window's plane.
-                        let half = (corner - 0.5) * look.metres() / zoom;
-                        let dir = off * Vec3::new(half.x, -half.y, -AWAY);
-                        let on = from.pose.pos + dir * (AWAY / -dir.z) - l.at.pos;
-                        let uv = Vec2::new(0.5 + on.x / l.size.x, 0.5 - on.y / l.size.y);
-                        assert!((uv - l.hole[0]).abs().cmplt(l.hole[1]).all(), "zoom {zoom} size {size}");
+    fn neither_the_window_nor_the_frame_covers_the_spot() {
+        for (above, zoom, size) in [false, true].into_iter().flat_map(|a| [2.0, 3.0, 10.0].into_iter().flat_map(move |z| [20.0, 40.0, 50.0].map(|s| (a, z, s)))) {
+            for (yaw, pitch) in [(0.0, 0.0), (MOST_OFF, 0.0), (-MOST_OFF, 0.0), (0.0, MOST_OFF), (0.0, -MOST_OFF)] {
+                let look = Look { zoom, size, above, ..Look::default() };
+                let off = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch);
+                let from = eye(1.0);
+                let l = lens(&look, from, off).unwrap();
+                let half = look.metres() / zoom / AWAY / 2.0;
+                for i in 0..=40 {
+                    let t = i as f32 / 20.0 - 1.0;
+                    for v in [Vec2::new(t, 1.0), Vec2::new(t, -1.0), Vec2::new(1.0, t), Vec2::new(-1.0, t)] {
+                        let dir = l.frame.rot * (v * half).extend(-1.0);
+                        let ray = Ray { origin: from.pose.pos, dir: dir.normalize() };
+                        assert!(hit_panel(ray, l.at, l.size).is_none(), "{look:?}");
+                        // The frame's lines take up this much of its picture.
+                        let uv = hit_panel(ray, l.frame, Vec2::new(l.frame_width, l.frame_width * SHAPE)).unwrap().uv;
+                        let line = Vec2::new(FRAME_LINE, FRAME_LINE / SHAPE);
+                        assert!(uv.cmpgt(line).all() && uv.cmplt(1.0 - line).all(), "{look:?} {uv}");
                     }
                 }
             }
@@ -255,6 +281,6 @@ mod tests {
             assert!((l.zoom_knob() - t).abs() < 1e-4 && (l.size_knob() - t).abs() < 1e-4);
         }
         let l = Look { zoom: f32::NAN, size: 900.0, ..l }.checked();
-        assert_eq!((l.zoom, l.size), (3.0, 60.0));
+        assert_eq!((l.zoom, l.size), (3.0, 50.0));
     }
 }
