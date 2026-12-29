@@ -130,6 +130,9 @@ pub struct Placement {
     carried: bool,
     pub anchor: Anchor,
     pub leash: Leash,
+    /// Where the person was, upright, when this was the right place for it.
+    /// Only for a panel in the room. None is not known.
+    pub home: Option<Pose>,
     /// The device it follows is a hand that points at it. It then comes
     /// along only for a big turn, or it would run away from the pointer.
     pub aimed_at: bool,
@@ -138,7 +141,7 @@ pub struct Placement {
 
 impl Placement {
     pub fn new(pose: Option<Pose>, anchor: Anchor) -> Placement {
-        Placement { pose, target: None, carried: false, anchor, leash: Leash::default(), aimed_at: false, chase: Chase::default() }
+        Placement { pose, target: None, carried: false, anchor, leash: Leash::default(), home: None, aimed_at: false, chase: Chase::default() }
     }
 
     /// None until the panel has been put somewhere, or its device is seen.
@@ -156,8 +159,23 @@ impl Placement {
         self.carried
     }
 
-    /// Puts it down at once.
+    /// Puts it down at once, somewhere new.
     pub fn put(&mut self, pose: Pose) {
+        self.stop_at(pose);
+        self.home = None;
+    }
+
+    /// Takes it along with the person, who is at `to` now, so that they see
+    /// it where they did from its home.
+    pub fn recenter(&mut self, to: Pose) {
+        if let Some(home) = self.home.replace(to) {
+            let by = |p: Pose| to.then(home.inverse().then(p));
+            self.pose = self.pose.map(by);
+            self.target = self.target.map(by);
+        }
+    }
+
+    fn stop_at(&mut self, pose: Pose) {
         self.pose = Some(pose);
         self.target = None;
     }
@@ -209,7 +227,7 @@ impl Placement {
                         // A drop settles first, then it is rigid.
                         match (self.target, self.pose) {
                             (Some(_), Some(p)) if !p.near(goal) => self.target = Some(goal),
-                            _ => self.put(goal),
+                            _ => self.stop_at(goal),
                         }
                     }
                 }
@@ -227,7 +245,7 @@ impl Placement {
         if let (Some(p), Some(t)) = (self.pose, self.target) {
             let next = if follows { self.chase.step(p, t, dt, lag) } else { p.glide(t, dt, lag) };
             if next.near(t) && !self.carried && !self.chase.going {
-                self.put(t);
+                self.stop_at(t);
                 (self.chase.speed, self.chase.spin, self.chase.moving) = Default::default();
             } else {
                 self.pose = Some(next);

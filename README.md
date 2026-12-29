@@ -59,6 +59,17 @@ open windows. If a window closes, its screen waits and returns with it. Menus
 that a program opens as separate windows only show on a monitor screen. On
 Windows 10, Windows draws a yellow edge around a captured window.
 
+**Recenter** on the wrist menu brings everything along when you turn around or sit
+down somewhere else: what was in front of you is in front of you again, and what
+was to your left is to your left. Height counts too, and locked screens come
+along. Whatever is attached to a hand or tracker stays with it. To have this
+happen by itself whenever you show everything again after hiding it, press the
+sliders on the wrist menu and turn on **Recenter when shown again**.
+
+The app remembers the spot you placed your screens for. Moving one while you stand
+there, even turned to the side, does not change what counts as the front. Moving
+one to somewhere else in the room makes it belong to the new spot.
+
 **Save layout** and then 1, 2 or 3 remembers every screen as it is now; pressing
 the number later brings that back. **Start with SteamVR** is there too. Turn it
 off before deleting the app.
