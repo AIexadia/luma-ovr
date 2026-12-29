@@ -58,6 +58,36 @@ pub fn busiest_engine(counts: &[(String, f64)], card: &str) -> Option<u32> {
     engines.into_values().reduce(f64::max).and_then(|p| percent(p, 100.0))
 }
 
+/// A graphics card as Windows lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    /// From `card_name`.
+    pub id: String,
+    /// Bytes of its own.
+    pub memory: u64,
+}
+
+/// Less than this is not worth calling video memory. Graphics inside the
+/// processor set a little aside and otherwise use the PC's own.
+const REAL_MEMORY: u64 = 1 << 30;
+
+/// The card that does the work, and how full its memory is. `used` is each
+/// card's use in bytes, under names like "luid_0x00000000_0x0000C2F1_phys_0".
+///
+/// Windows can list one card several times, under numbers that nothing ever
+/// runs on. So the one whose memory is in use counts, not the largest.
+pub fn working_card<'a>(cards: &'a [Card], used: &[(String, f64)]) -> Option<(&'a Card, Option<u32>)> {
+    let use_of = |c: &Card| {
+        let mine = used.iter().filter(|(n, _)| n.to_lowercase().strip_prefix("luid_").is_some_and(|n| n.starts_with(&c.id)));
+        mine.map(|(_, bytes)| *bytes).reduce(f64::max)
+    };
+    // Nothing in use anywhere means Windows does not tell.
+    let in_use = cards.iter().filter_map(|c| Some((c, use_of(c)?))).filter(|(_, bytes)| *bytes > 0.0);
+    let (card, bytes) = in_use.max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let full = (card.memory >= REAL_MEMORY).then(|| percent(bytes, card.memory as f64)).flatten();
+    Some((card, full))
+}
+
 /// How the counters name a card.
 pub fn card_name(high: i32, low: u32) -> String {
     format!("0x{high:08x}_0x{low:08x}_")
@@ -80,6 +110,23 @@ mod tests {
         ];
         assert_eq!(busiest_engine(&counts, &card), Some(62));
         assert_eq!(busiest_engine(&counts, &card_name(0, 1)), None);
+    }
+
+    #[test]
+    fn a_card_listed_twice_is_read_where_it_works() {
+        const GB: f64 = (1u64 << 30) as f64;
+        let card = |low, gb: u64| Card { id: card_name(0, low), memory: gb << 30 };
+        // Built into the processor, the real one, and its idle double.
+        let cards = [card(0x11bf6, 0), card(0xfca0, 24), card(0x1b89e, 24)];
+        let used = |low: u32, bytes: f64| (format!("luid_0x00000000_0x{low:08X}_phys_0"), bytes);
+        let all = [used(0x11bf6, 0.1 * GB), used(0xfca0, 18.0 * GB), used(0x1b89e, 0.0)];
+        assert_eq!(working_card(&cards, &all), Some((&cards[1], Some(75))));
+        assert_eq!(working_card(&cards, &all[1..2]), Some((&cards[1], Some(75))), "the double is not counted at all");
+        // Only graphics inside the processor: its load, but no made-up memory.
+        assert_eq!(working_card(&cards[..1], &all), Some((&cards[0], None)));
+        assert_eq!(working_card(&cards, &[]), None);
+        assert_eq!(working_card(&cards, &all[2..]), None);
+        assert_eq!(working_card(&[], &all), None);
     }
 
     #[test]

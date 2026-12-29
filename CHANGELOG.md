@@ -1,5 +1,9 @@
 # Changelog
 
+## Next
+
+- **PC load:** the wrist menu could read the wrong graphics card on PCs where Windows lists more than one, or the same one twice. It now follows the card that does the work, and shows a dash when Windows gives no reading.
+
 ## 0.8.0
 
 - **Updates:** new versions now come by themselves and go in when you close the app. Press **Updates** in the dashboard tab to see what is new, restart into it right away, or switch this off.
