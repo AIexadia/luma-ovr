@@ -95,6 +95,13 @@ whether to steady the picture, and whether lowering your hands closes it.
 The zoom enlarges what the game already drew, so it cannot bring out detail that
 was not there. A higher render resolution in SteamVR makes it sharper.
 
+### Theme
+
+Press the **Theme** button in the dashboard tab to change the colors of every
+menu, the keyboard and the pointers. Pick a ready-made theme, or move the sliders
+to mix your own accent and glass. What you mix is kept as **Yours**, also while
+you try another one. Words stay readable with any color.
+
 ### Wrist menu
 
 Turn your left wrist towards your face, as if to check a watch. The menu shows
