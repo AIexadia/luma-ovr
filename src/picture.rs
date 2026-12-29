@@ -108,18 +108,7 @@ fn read_dib(b: &[u8]) -> Option<Pixmap> {
 }
 
 fn write_dib(map: &Pixmap) -> Vec<u8> {
-    let (w, h) = (map.width(), map.height());
-    let row = (w as usize * 3).next_multiple_of(4);
-    let size = row * h as usize;
-    let mut out = Vec::with_capacity(40 + size);
-    for n in [40, w, h, 24 << 16 | 1, 0, size as u32, 0, 0, 0, 0] {
-        out.extend(n.to_le_bytes());
-    }
-    for line in map.pixels().chunks_exact(w as usize).rev() {
-        out.extend(line.iter().flat_map(|p| [p.blue(), p.green(), p.red()]));
-        out.resize(out.len().next_multiple_of(4), 0);
-    }
-    out
+    crate::photo::dib((map.width(), map.height()), map.data())
 }
 
 #[cfg(test)]
