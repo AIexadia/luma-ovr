@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.0
+
+- **Updates:** new versions now come by themselves and go in when you close the app. Press **Updates** in the dashboard tab to see what is new, restart into it right away, or switch this off.
+
 ## 0.7.0
 
 - **Themes:** give the whole app your own colors. Open the Luma OVR tab in the SteamVR dashboard and press **Theme** to pick one of eight looks, including purple, or mix your own accent and glass with sliders.

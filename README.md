@@ -213,9 +213,10 @@ character of a key, as on real keyboards of those layouts.
 
 ## Build it
 
-`cargo build --release` on Windows. If you make your own version of the app, put
-your repository in `RELEASES` in `src/update.rs`, or it updates to this one. `cargo run --example preview` draws the
-app's panels to `preview/` on any system.
+`cargo build --release` on Windows. `cargo run --example preview` draws the
+app's panels to `preview/` on any system. If you make your own version of the
+app, put your repository in `RELEASES` in `src/update.rs`, or it updates to this
+one.
 
 SteamVR bindings in `src/openvr_sys.rs` are generated from `openvr_capi.h` with
 `bindgen`. The default controller bindings come from `assets/input/gen.py`.
