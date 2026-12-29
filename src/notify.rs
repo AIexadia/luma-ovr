@@ -87,7 +87,15 @@ fn look(kept: &mut Option<UserNotificationListener>, others: &mut HashMap<(u32, 
             still.insert((id, at), app);
             continue;
         }
-        if let Ok((title, text)) = words(&n) {
+        let read = words(&n);
+        if is_discord(&app) {
+            match &read {
+                Ok(_) => crate::aside::note("Discord notified"),
+                // It is tried again and again.
+                Err(e) => crate::log_once("unread", &format!("a notification from Discord could not be read: {}", e.code())),
+            }
+        }
+        if let Ok((title, text)) = read {
             let from = if is_discord(&app) { sender(&title) } else { title };
             new.push(Message { id, from, app, text, at });
         }
