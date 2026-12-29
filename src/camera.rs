@@ -182,6 +182,9 @@ impl Camera {
         match self.framer.update(head, eye.pose, &seen, config.photo_gesture && free, dt) {
             Some(Event::Opened) => {
                 self.printed = None;
+                // To find out why, if it opens when nobody meant it to.
+                let how = if self.framer.armed() { "the button" } else { "the hands" };
+                crate::log(&format!("picture frame opened by {how}, fingers {:.1?}", seen.map(|h| h.fingers)));
                 // Opened now so that SteamVR has filled it by the time it is needed.
                 match Mirror::open(vr, gfx, config.photo_left_eye) {
                     Ok(m) => self.mirror = Some(m),
