@@ -897,15 +897,20 @@ mod tests {
         }
 
         // A window by its title bar follows, and goes back from the gap.
+        // Build machines only move an outline, unless told otherwise.
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::*;
+            SystemParametersInfoW(SPI_SETDRAGFULLWINDOWS, 1, None, SPIF_SENDCHANGE).unwrap();
+        }
         let bar = on(&mut gives, -0.7, (200, 12));
         let before = window::area(gives.window);
         go(bar, false, 20);
-        go(bar, true, 8);
-        go(there, true, 40);
+        let so_far = go(bar, true, 8);
+        let labels = go(there, true, 40) - so_far;
         let away = window::area(gives.window);
         go(gap, true, 40);
         go(gap, false, 60);
-        println!("captured (drag): a window went from {before:?} to {away:?} and back to {:?}", window::area(gives.window));
+        println!("captured (drag): {labels} labels, a window went from {before:?} to {away:?} and back to {:?}", window::area(gives.window));
         assert_ne!(before, away);
         assert_eq!(before, window::area(gives.window));
         drop(app);
