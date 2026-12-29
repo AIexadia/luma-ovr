@@ -251,6 +251,17 @@ impl Canvas {
         self.rounded(r, radius, (width + 1.0, 1.0), ink, |d| (0.5 - d).clamp(0.0, 1.0) - (0.5 - d - width).clamp(0.0, 1.0));
     }
 
+    /// A bright line around a rectangle that shines outwards and a little in.
+    pub fn halo(&mut self, r: Rect, radius: f32, shine: f32, c: Rgb) {
+        const LINE: f32 = 5.0;
+        self.rounded(r, radius, (LINE + shine, shine), &[(0.0, with(c, 255))], |d| {
+            let off = if d > 0.0 { d } else { (-d - LINE).max(0.0) };
+            let glow = (1.0 - off / shine).clamp(0.0, 1.0).powi(3) * if d > 0.0 { 0.55 } else { 0.35 };
+            let line = (0.5 - d).clamp(0.0, 1.0) - (0.5 - d - LINE).clamp(0.0, 1.0);
+            line + glow * (1.0 - line)
+        });
+    }
+
     pub fn circle(&mut self, x: f32, y: f32, r: f32, c: Rgba) {
         self.fill(Rect::new(x - r, y - r, 2.0 * r, 2.0 * r), r, &[(0.0, c)]);
     }
@@ -369,8 +380,13 @@ impl Canvas {
     pub fn cover(&mut self, r: Rect, radius: f32, side: u32, px: &[u8]) {
         let Some(size) = IntSize::from_wh(side, side) else { return };
         let Some(map) = Pixmap::from_vec(px.to_vec(), size) else { return };
+        self.photo(r, radius, &map);
+    }
+
+    /// A picture that fills a rounded rectangle.
+    pub fn photo(&mut self, r: Rect, radius: f32, map: &Pixmap) {
         let Some(path) = round_rect(r, radius) else { return };
-        let fit = Transform::from_translate(r.x, r.y).pre_scale(r.w / side as f32, r.h / side as f32);
+        let fit = Transform::from_translate(r.x, r.y).pre_scale(r.w / map.width() as f32, r.h / map.height() as f32);
         let shader = Pattern::new(map.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1.0, fit);
         let paint = Paint { shader, anti_alias: true, ..Paint::default() };
         self.map.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);

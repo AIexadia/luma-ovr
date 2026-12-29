@@ -15,6 +15,8 @@ mod game;
 #[cfg(windows)]
 mod gauge;
 #[cfg(windows)]
+mod drag;
+#[cfg(windows)]
 mod gfx;
 #[cfg(windows)]
 mod touch;

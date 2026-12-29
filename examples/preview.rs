@@ -84,6 +84,19 @@ fn main() {
     ui::beam().save_png("preview/beam.png").unwrap();
     keyboard();
     gesture();
+    carried();
+}
+
+fn carried() {
+    use ui::drag::{self, Label};
+    let theme = ui::READY[1].1;
+    let cutout = tiny_skia::Pixmap::decode_png(&ui::app_icon(&ui::READY[2].1).encode_png().unwrap()).unwrap();
+    let name = "Holiday pictures - a folder with quite a long name".to_string();
+    let labels = [("onto", Label::Onto(name.clone())), ("nowhere", Label::Nowhere), ("refused", Label::Refused), ("blocked", Label::Blocked(name))];
+    for (i, (file, l)) in labels.iter().enumerate() {
+        drag::carried(l, Some(&cutout).filter(|_| i < 2), &theme).save_png(format!("preview/carried-{file}.png")).unwrap();
+    }
+    drag::frame(0.5625, true, &theme).save_png("preview/landing.png").unwrap();
 }
 
 fn keyboard() {

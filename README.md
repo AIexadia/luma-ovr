@@ -23,6 +23,11 @@ and left or right to resize it. The orange bar under the screen also grabs it.
 Grab it with both hands and move them apart or together to stretch or shrink it;
 this works for the keyboard and the wrist menu too.
 
+Drag files, pictures, selected text or browser tabs from one screen to another as
+on a desk: hold the trigger, point at the other screen and let go. A frame shows
+where it will land. Let go between screens to put it back. Windows does not allow
+drops into programs that run as administrator.
+
 To zoom what is on a screen, point at it with both hands, hold both triggers and
 move them apart or together, like two fingers on a phone. That works in programs
 that understand touch, such as browsers, photos and maps.

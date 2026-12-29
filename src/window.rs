@@ -18,6 +18,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 fn process(w: HWND) -> u32 {
@@ -39,13 +40,22 @@ fn program(w: HWND) -> Option<String> {
     path.rsplit('\\').next().map(String::from)
 }
 
-fn describe(w: HWND) -> Option<Source> {
+/// What its title bar says now.
+pub fn title(w: HWND) -> String {
     let mut buf = [0u16; 512];
     let len = unsafe { GetWindowTextW(w, &mut buf) } as usize;
-    let title = String::from_utf16_lossy(&buf[..len]);
+    String::from_utf16_lossy(&buf[..len])
+}
+
+/// The kind of window, by the name its program gave it.
+pub fn class(w: HWND) -> String {
+    let mut buf = [0u16; 512];
     let len = unsafe { GetClassNameW(w, &mut buf) } as usize;
-    let class = String::from_utf16_lossy(&buf[..len]);
-    Some(Source::Window { exe: program(w)?, class, title })
+    String::from_utf16_lossy(&buf[..len])
+}
+
+fn describe(w: HWND) -> Option<Source> {
+    Some(Source::Window { exe: program(w)?, class: class(w), title: title(w) })
 }
 
 /// Windows a person would recognise as such: visible, titled, and not a part
@@ -191,9 +201,19 @@ pub fn area(w: HWND) -> Option<[i32; 4]> {
     (!minimised && r.right > r.left && r.bottom > r.top).then_some([r.left, r.top, r.right - r.left, r.bottom - r.top])
 }
 
+/// How much larger than normal Windows draws things.
+pub fn scale() -> f32 {
+    unsafe { GetDpiForSystem() as f32 / 96.0 }
+}
+
+/// The window the mouse would reach at a spot.
+pub fn at((x, y): (i32, i32)) -> HWND {
+    unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) }
+}
+
 /// Whether the mouse would reach this window, or a menu of it, at that spot.
 pub fn uncovered(w: HWND, x: i32, y: i32) -> bool {
-    let top = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+    let top = at((x, y));
     top == w || !top.is_invalid() && process(top) == process(w) && !is_real(top)
 }
 

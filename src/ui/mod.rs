@@ -3,6 +3,7 @@
 
 mod dashboard;
 mod draw;
+pub mod drag;
 pub mod gesture;
 pub mod keyboard;
 pub mod mixing;

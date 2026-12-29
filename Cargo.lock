@@ -282,6 +282,7 @@ dependencies = [
  "tar",
  "tiny-skia",
  "windows",
+ "windows-core",
  "winresource",
  "zip",
 ]

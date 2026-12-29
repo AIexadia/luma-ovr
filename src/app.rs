@@ -2,8 +2,9 @@
 
 use crate::camera::Camera;
 use crate::capture::{monitors, Capture};
+use crate::drag::{self, Grip, PutBack};
 use crate::game::PasteToGame;
-use crate::gfx::{Gfx, Target};
+use crate::gfx::{Cutout, Gfx, Target};
 use crate::spyglass::Spyglass;
 use crate::touch::Fingers;
 use crate::vr::{Autostart, Input, Overlay, Vr};
@@ -21,7 +22,7 @@ use luma_ovr::stats::SharedGauge;
 use luma_ovr::paste::News;
 use luma_ovr::pointer::to_absolute;
 use luma_ovr::scope::SharedWish;
-use luma_ovr::stage::{Button, Desktop, Frame, Layer, Shown, Stage};
+use luma_ovr::stage::{Button, Desktop, Frame, Landing, Layer, Shown, Stage};
 use luma_ovr::ui::{self, Dashboard, Panel};
 use luma_ovr::gesture::Gesture;
 use luma_ovr::keyboard::Keyboard;
@@ -83,6 +84,23 @@ impl Feed {
     }
 }
 
+/// The mouse button that a hand holds down on a screen.
+struct Press {
+    screen: u64,
+    grip: Grip,
+    /// Where the screen's window was. It may move or grow along with the
+    /// mouse, and must not take the mouse with it in turn.
+    area: [i32; 4],
+    /// The part of the screen's picture that was pressed.
+    cutout: Option<Cutout>,
+    /// The screen that something is held over, since when, and when its window
+    /// was last brought to the front.
+    over: Option<(u64, u32)>,
+    raised_at: Option<Instant>,
+    /// The last window asked whether it takes drops, and its answer.
+    asked: Option<(HWND, bool)>,
+}
+
 /// Everything the stage may do to the PC.
 struct Pc {
     // Dropped first: textures before the device.
@@ -96,6 +114,9 @@ struct Pc {
     paste: PasteToGame,
     pointed: Option<(u64, Vec2)>,
     sent: Option<(i32, i32)>,
+    press: Option<Press>,
+    /// Something carried is on its way back.
+    put_back: Option<PutBack>,
     fingers: Fingers,
     /// Pinching something that cannot be reached: nothing until let go.
     no_pinch: bool,
@@ -188,17 +209,40 @@ impl Pc {
     fn follow(&mut self) -> bool {
         let Some((id, uv)) = self.pointed else { return false };
         let Some(f) = self.feeds.get(&id) else { return false };
-        let Some(area) = f.area() else { return false };
-        let at = |i: usize, t: f32| area[i] + ((t.clamp(0.0, 1.0) * area[i + 2] as f32) as i32).min(area[i + 2] - 1);
-        if f.window().is_some_and(|w| !window::uncovered(w, at(0, uv.x), at(1, uv.y))) {
+        let Some(area) = self.area(id) else { return false };
+        let (x, y) = pixel(uv, area);
+        let held = || self.press.as_ref().is_some_and(|p| p.screen == id && p.grip.has_mouse());
+        if f.window().is_some_and(|w| !window::uncovered(w, x, y)) && !held() {
             return false;
         }
-        let to = to_absolute(uv, area, mouse::desktop());
+        self.move_to(to_absolute(uv, area, mouse::desktop()));
+        true
+    }
+
+    fn move_to(&mut self, to: (i32, i32)) {
         if self.sent != Some(to) {
             mouse::move_to(to);
             self.sent = Some(to);
         }
-        true
+    }
+
+    /// Where a screen is on the virtual desktop, for the mouse.
+    fn area(&self, screen: u64) -> Option<[i32; 4]> {
+        match &self.press {
+            Some(p) if p.screen == screen => Some(p.area),
+            _ => self.feeds.get(&screen)?.area(),
+        }
+    }
+
+    /// Lets go of what is on its way back, now if `at_once`.
+    fn finish_putting_back(&mut self, at_once: bool) {
+        if let Some(mut p) = self.put_back.take() {
+            if at_once {
+                p.finish();
+            } else if !p.step() {
+                self.put_back = Some(p);
+            }
+        }
     }
 
     /// Where a pinch touches the desktop. None if another window is in the way.
@@ -243,13 +287,86 @@ impl Desktop for Pc {
         list
     }
 
+    fn name(&self, screen: u64) -> Option<String> {
+        let now = self.feeds.get(&screen)?.window().map(window::title);
+        now.filter(|t| !t.is_empty())
+    }
+
     fn point(&mut self, screen: u64, uv: Vec2) {
         self.pointed = Some((screen, uv));
-        self.follow();
+        if self.put_back.is_none() {
+            self.follow();
+        }
+    }
+
+    fn carries(&mut self) -> bool {
+        self.press.as_ref().is_some_and(|p| p.grip.load().is_some())
+    }
+
+    fn carry_to(&mut self, screen: u64, uv: Vec2) -> Landing {
+        self.pointed = Some((screen, uv));
+        let window = self.feeds.get(&screen).and_then(Feed::window);
+        let area = self.area(screen);
+        let Some(p) = &mut self.press else { return Landing::Blocked };
+        let frames = p.over.filter(|o| o.0 == screen).map_or(0, |o| o.1 + 1);
+        if frames == 0 {
+            p.raised_at = None;
+        }
+        p.over = Some((screen, frames));
+        let load = p.grip.load();
+        // A window that is carried is under the mouse all the way.
+        let free = |at: (i32, i32)| {
+            window.is_none_or(|w| window::uncovered(w, at.0, at.1) || load == Some(drag::Load::Window(window::at(at))))
+        };
+        let mut spot = area.map(|a| pixel(uv, a));
+        if let Some(w) = window.filter(|_| !spot.is_some_and(free)) {
+            // It takes a moment, and may not work. Do not keep hammering.
+            if p.raised_at.is_none_or(|t| t.elapsed() > Duration::from_millis(500)) {
+                p.raised_at = Some(Instant::now());
+                window::raise(w);
+            }
+            spot = spot.filter(|s| free(*s));
+        }
+        let (Some(area), Some(spot)) = (area, spot) else { return Landing::Blocked };
+        if load == Some(drag::Load::Item) {
+            let top = window::at(spot);
+            if p.asked.is_none_or(|a| a.0 != top) {
+                p.asked = Some((top, drag::refuses(top)));
+            }
+        }
+        let refused = load == Some(drag::Load::Item) && p.asked.is_some_and(|a| a.1);
+        // Programs only take notice of a mouse that moves, so it trembles by a
+        // pixel when it arrives.
+        let mut to = uv;
+        if frames < 8 && frames % 2 == 1 {
+            to.x += if uv.x > 0.5 { -1.5 } else { 1.5 } / area[2] as f32;
+        }
+        self.move_to(to_absolute(to, area, mouse::desktop()));
+        if refused { Landing::Refused } else { Landing::Ready }
+    }
+
+    fn put_back(&mut self, screen: u64, uv: Vec2) {
+        self.carry_to(screen, uv);
+        if let Some(p) = self.press.take() {
+            self.put_back = Some(PutBack::new(p.grip));
+        }
+    }
+
+    fn carried_picture(&mut self) -> Option<Pixmap> {
+        let cutout = self.press.as_mut()?.cutout.take()?;
+        match self.gfx.look_at(&cutout) {
+            Ok(p) => p,
+            Err(e) => {
+                crate::log_once("cutout", &format!("no picture of what is carried: {e}"));
+                None
+            }
+        }
     }
 
     fn button(&mut self, screen: u64, button: Button, down: bool) {
+        self.finish_putting_back(true);
         if !down {
+            self.press = None;
             return mouse::button(button, false);
         }
         if !self.follow() {
@@ -262,6 +379,12 @@ impl Desktop for Pc {
             }
         }
         self.note_click();
+        if let (Some((_, uv)), Some(area)) = (self.pointed, self.area(screen)) {
+            let target = self.feeds.get(&screen).and_then(Feed::target);
+            let cutout = target.and_then(|t| self.gfx.cut_out(t, uv, window::scale()).ok());
+            let grip = Grip::new(button, pixel(uv, area));
+            self.press = Some(Press { screen, grip, area, cutout, over: None, raised_at: None, asked: None });
+        }
         mouse::button(button, true);
     }
 
@@ -283,6 +406,7 @@ impl Desktop for Pc {
             self.sent = None;
             return;
         };
+        self.finish_putting_back(true);
         if self.no_pinch {
             return;
         }
@@ -331,6 +455,12 @@ impl Desktop for Pc {
     fn start_with_steamvr(&mut self, on: bool) -> Result<(), String> {
         self.autostart.set(&self.manifest, on)
     }
+}
+
+/// The pixel of the virtual desktop at a spot on a screen.
+fn pixel(uv: Vec2, area: [i32; 4]) -> (i32, i32) {
+    let at = |i: usize, t: f32| area[i] + ((t.clamp(0.0, 1.0) * area[i + 2] as f32) as i32).min(area[i + 2] - 1);
+    (at(0, uv.x), at(1, uv.y))
 }
 
 /// An overlay, the texture it shows and what was last asked of it.
@@ -453,6 +583,8 @@ impl App {
                 paste: PasteToGame::new(vr.scene()),
                 pointed: None,
                 sent: None,
+                press: None,
+                put_back: None,
                 fingers: Fingers::default(),
                 no_pinch: false,
                 clicks_logged: 0,
@@ -474,6 +606,10 @@ impl App {
         // Whatever happened, let go of the mouse and keep the settings.
         let frame = Frame { dt: 0.0, head: None, hands: Default::default(), devices: Vec::new(), dashboard_open: false, framing: false, tab: Vec::new() };
         self.stage.tick(frame, &mut self.pc);
+        while self.pc.put_back.is_some() {
+            self.pc.finish_putting_back(false);
+            std::thread::sleep(Duration::from_millis(8));
+        }
         self.save(&self.stage.config());
         result
     }
@@ -502,6 +638,7 @@ impl App {
         self.last_tick = Instant::now();
         self.pc.update(self.stage.screens());
         self.pc.paste.tick(dt);
+        self.pc.finish_putting_back(false);
         if !self.pc.gfx.alive() {
             return Err("the graphics driver was reset".into());
         }
@@ -667,6 +804,113 @@ mod tests {
     use crate::vr::fake::{self, seen};
     use glam::{Quat, Vec3};
     use luma_ovr::space::Pose;
+
+    /// A hand that drags between the windows of two other programs. It moves
+    /// the real mouse, so it runs on build machines only.
+    #[test]
+    fn drags_a_file_from_one_program_to_another() {
+        use crate::drag::props::{Prop, SPOT};
+        use luma_ovr::stage::HandInput;
+        if std::env::var_os("CI").is_none() {
+            return;
+        }
+        let (_alone, _desk) = (fake::alone(), window::DESK.lock());
+        window::stay_ready();
+        // The one that gives lies partly over the one that takes.
+        let (takes, gives) = (Prop::open("takes", (300, 200)), Prop::open("gives", (100, 100)));
+        let folder = std::env::temp_dir().join(format!("luma-ovr-drag-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut config = Config::default();
+        config.screens = [(&gives, -0.7), (&takes, 0.7)].map(|(p, x)| {
+            let place = Some(Pose { pos: Vec3::new(x, 1.6, -1.6), rot: Quat::IDENTITY });
+            ScreenConfig { source: p.source(), place, width: 1.0, curve: 0.0, ..Default::default() }
+        }).to_vec();
+        config.save(&folder.join("settings.json")).unwrap();
+        let mut app = App::new(fake::vr(), &folder, Default::default(), Default::default(), Default::default(), Default::default(), Default::default()).unwrap();
+
+        let mut labels = 0;
+        // Moves the hand to a spot in the room over some frames.
+        let mut hand = Vec3::new(0.0, 0.5, -1.6);
+        let mut go = |to: Vec3, click: bool, frames: u32| {
+            let from = hand;
+            for i in 1..=frames {
+                hand = from.lerp(to, (i as f32 / 8.0).min(1.0));
+                let pos = Vec3::new(0.1, 1.3, -0.1);
+                let aim = Some(Pose { pos, rot: Quat::from_rotation_arc(Vec3::NEG_Z, (hand - pos).normalize()) });
+                let hands = [HandInput::default(), HandInput { aim, click, ..Default::default() }];
+                let head = Some(Pose { pos: Vec3::new(0.0, 1.6, 0.0), rot: Quat::IDENTITY });
+                app.pc.update(app.stage.screens());
+                app.pc.finish_putting_back(false);
+                app.stage.tick(Frame { dt: 0.011, head, hands, devices: Vec::new(), dashboard_open: false, framing: false, tab: Vec::new() }, &mut app.pc);
+                labels += app.stage.pictures().iter().filter(|p| p.0 == Layer::Carried).count();
+                std::thread::sleep(Duration::from_millis(11));
+            }
+            labels
+        };
+        // A spot on a window, as the screens show it.
+        let on = |p: &Prop, x: f32, px: (i32, i32)| {
+            let [_, _, w, h] = window::area(p.window).unwrap().map(|v| v as f32);
+            let tall = h / w;
+            Vec3::new(x - 0.5 + px.0 as f32 / w, 1.6 + tall / 2.0 - px.1 as f32 / h * tall, -1.6)
+        };
+        let (file, text) = (on(&gives, -0.7, SPOT.0), on(&gives, -0.7, SPOT.1));
+        let (there, gap) = (on(&takes, 0.7, (200, 150)), Vec3::new(0.0, 1.6, -1.6));
+        go(gap, false, 60);
+
+        // Selecting text runs past the edge, and stays with its window.
+        go(text, false, 20);
+        go(text, true, 8);
+        assert_eq!(go(there, true, 40), 0);
+        go(there, false, 10);
+        println!("captured (drag): selecting left {:?} and {:?}", gives.title(), takes.title());
+        assert_eq!((gives.title(), takes.title()), ("selected".into(), "takes".into()));
+
+        // A file is taken along.
+        go(file, false, 20);
+        go(file, true, 8);
+        assert!(go(there, true, 40) > 0, "nothing was carried");
+        go(there, false, 40);
+        println!("captured (drag): a file left {:?} and {:?}", gives.title(), takes.title());
+        assert_eq!((gives.title(), takes.title()), ("gave 1".into(), "got props.txt".into()));
+
+        // Thrown quickly, as people do.
+        gives.rename("gives");
+        takes.rename("takes");
+        go(file, false, 20);
+        go(file, true, 4);
+        go(there, true, 9);
+        go(there, false, 40);
+        println!("captured (drag): a throw left {:?} and {:?}", gives.title(), takes.title());
+        assert_eq!((gives.title(), takes.title()), ("gave 1".into(), "got props.txt".into()));
+
+        // Let go of in the gap, after it was over the other window.
+        takes.rename("takes");
+        for wait in [4, 40] {
+            gives.rename("gives");
+            go(file, false, 20);
+            go(file, true, 8);
+            go(there, true, 30);
+            go(gap, true, 8 + wait);
+            go(gap, false, 60);
+            println!("captured (drag): the gap left {:?} and {:?}", gives.title(), takes.title());
+            assert_eq!((gives.title(), takes.title()), ("gave 0".into(), "takes".into()));
+        }
+
+        // A window by its title bar follows, and goes back from the gap.
+        let bar = on(&gives, -0.7, (200, 12));
+        let before = window::area(gives.window);
+        go(bar, false, 20);
+        go(bar, true, 8);
+        go(there, true, 40);
+        let away = window::area(gives.window);
+        go(gap, true, 40);
+        go(gap, false, 60);
+        println!("captured (drag): a window went from {before:?} to {away:?} and back to {:?}", window::area(gives.window));
+        assert_ne!(before, away);
+        assert_eq!(before, window::area(gives.window));
+        drop(app);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     /// The whole app with real graphics and windows, and a pretend SteamVR.
     #[test]

@@ -26,6 +26,10 @@ struct Pc {
     at: Option<(u64, Vec2)>,
     /// How far apart two fingers were, frame by frame.
     fingers: Vec<Option<f32>>,
+    /// What is dragged can go to other windows.
+    carries: bool,
+    /// Screens that take no drops, and why.
+    shut: HashMap<u64, Landing>,
 }
 
 impl Desktop for Pc {
@@ -40,6 +44,25 @@ impl Desktop for Pc {
     }
     fn button(&mut self, screen: u64, b: Button, down: bool) {
         self.did.push(format!("{b:?} {} {screen}", if down { "down" } else { "up" }));
+    }
+    fn carries(&mut self) -> bool {
+        self.carries
+    }
+    fn carry_to(&mut self, screen: u64, uv: Vec2) -> Landing {
+        self.at = Some((screen, uv));
+        if self.did.last().is_none_or(|d| *d != format!("over {screen}")) {
+            self.did.push(format!("over {screen}"));
+        }
+        self.shut.get(&screen).copied().unwrap_or(Landing::Ready)
+    }
+    fn put_back(&mut self, screen: u64, _: Vec2) {
+        self.did.push(format!("back to {screen}"));
+    }
+    fn carried_picture(&mut self) -> Option<Pixmap> {
+        Some(luma_ovr::ui::app_icon(&Default::default()))
+    }
+    fn name(&self, _: u64) -> Option<String> {
+        None
     }
     fn wheel(&mut self, screen: u64, amount: i32, sideways: bool) {
         self.did.push(format!("wheel {screen} {} {sideways}", amount.signum()));
@@ -436,6 +459,121 @@ fn both_triggers_pinch_what_is_on_the_screen() {
     s.dashboard = true;
     s.run(2);
     assert_eq!(s.pc.did, ["pinch 1"]);
+}
+
+/// Two screens side by side with a gap, and the right hand dragging something
+/// from the left one, seen from the head. The left one is number 1.
+fn dragging(carries: bool) -> Sim {
+    let mut c = two();
+    for (s, x) in c.screens.iter_mut().zip([-0.7, 0.7]) {
+        s.place = Some(Pose { pos: Vec3::new(x, 1.6, -1.6), rot: Quat::IDENTITY });
+        s.width = 1.0;
+    }
+    let mut s = Sim::with(c);
+    s.pc.carries = carries;
+    s.aim(1, Vec3::new(-0.7, 1.6, -1.6));
+    s.run(20);
+    s.hands[1].click = true;
+    s.run(3);
+    s.aim(1, Vec3::new(-0.5, 1.6, -1.6));
+    s.run(5);
+    assert_eq!(s.pc.did, ["Left down 1"]);
+    s
+}
+
+const OVER_2: Vec3 = Vec3::new(0.6, 1.7, -1.6);
+const GAP: Vec3 = Vec3::new(0.0, 1.6, -1.6);
+
+#[test]
+fn something_carried_goes_from_one_screen_to_another() {
+    let mut s = dragging(true);
+    s.aim(1, GAP);
+    s.run(10);
+    assert!(s.layer(Layer::Carried).is_some() && s.layer(Layer::Landing).is_none());
+    s.aim(1, OVER_2);
+    s.run(20);
+    let (id, uv) = s.pc.at.unwrap();
+    assert!(id == 2 && uv.distance(Vec2::new(0.4, 0.5 - 0.1 / 0.5625)) < 5e-3, "{uv}");
+    let (frame, screen) = (s.layer(Layer::Landing).unwrap(), s.layer(Layer::Screen(2)).unwrap());
+    assert!(frame.sort > screen.sort && frame.width > screen.width);
+    assert!(s.layer(Layer::Carried).unwrap().sort < s.layer(Layer::Dot(1)).unwrap().sort);
+    s.hands[1].click = false;
+    s.run(40);
+    assert_eq!(s.pc.did, ["Left down 1", "over 2", "Left up 2"]);
+    assert!(s.layer(Layer::Carried).is_none() && s.layer(Layer::Landing).is_none());
+    // And everything works as before.
+    s.click(1);
+    assert_eq!(s.pc.did[3..], ["Left down 2", "Left up 2"]);
+}
+
+#[test]
+fn a_quick_throw_still_gives_the_window_time_to_notice() {
+    let mut s = dragging(true);
+    s.aim(1, OVER_2);
+    s.run(1);
+    s.hands[1].click = false;
+    // The hand is already elsewhere when it lands.
+    s.run(1);
+    s.aim(1, GAP);
+    s.run(8);
+    assert_eq!(s.pc.did, ["Left down 1", "over 2"]);
+    s.run(20);
+    assert_eq!(s.pc.did, ["Left down 1", "over 2", "Left up 2"]);
+}
+
+#[test]
+fn letting_go_over_nothing_puts_it_back() {
+    let mut s = dragging(true);
+    s.aim(1, OVER_2);
+    s.run(20);
+    s.aim(1, GAP);
+    s.run(10);
+    assert_eq!(s.pc.did, ["Left down 1", "over 2"], "a gap is crossed without a detour");
+    s.run(30);
+    assert_eq!(s.pc.did.last().unwrap(), "over 1");
+    s.hands[1].click = false;
+    s.run(30);
+    assert_eq!(s.pc.did[1..], ["over 2", "over 1", "back to 1"]);
+}
+
+#[test]
+fn drags_that_carry_nothing_stay_on_their_screen() {
+    let mut s = dragging(false);
+    s.aim(1, OVER_2);
+    s.run(30);
+    let (id, uv) = s.pc.at.unwrap();
+    assert!(id == 1 && uv.x > 1.0);
+    assert!(s.layer(Layer::Carried).is_none());
+    s.hands[1].click = false;
+    s.run(5);
+    assert_eq!(s.pc.did, ["Left down 1", "Left up 1"]);
+}
+
+#[test]
+fn nothing_is_dropped_where_it_cannot_land_or_when_the_hands_are_taken() {
+    for shut in [Landing::Refused, Landing::Blocked] {
+        let mut s = dragging(true);
+        s.pc.shut.insert(2, shut);
+        s.aim(1, OVER_2);
+        s.run(20);
+        s.hands[1].click = false;
+        s.run(80);
+        assert_eq!(s.pc.did[1..], ["over 2", "back to 1"], "{shut:?}");
+    }
+    for how in 0..4 {
+        let mut s = dragging(true);
+        s.aim(1, OVER_2);
+        s.run(20);
+        match how {
+            0 => s.head = None,
+            1 => s.dashboard = true,
+            2 => s.hands[1].aim = None,
+            _ => s.pc.closed.push(1),
+        }
+        s.run(3);
+        assert_eq!(s.pc.did[1..], ["over 2", "back to 1"], "{how}");
+        assert!(s.stage.hands_free());
+    }
 }
 
 #[test]
@@ -1005,6 +1143,10 @@ fn draws_pictures_of_the_room() {
     s.dashboard(Action::AddScreen);
     s.aim_at(1, Layer::Picker, Vec2::new(0.5, 0.4), 960.0 / 900.0);
     s.photograph("room-picker", head(), (1400, 1100), 2.4);
+    let mut s = dragging(true);
+    s.aim(1, OVER_2);
+    s.run(30);
+    s.photograph("room-carried", head(), (1400, 900), 2.2);
     let mut s = Sim::complete(Config::default());
     s.look_at_wrist();
     s.photograph("room-wrist", s.head.unwrap(), (1000, 900), 1.4);

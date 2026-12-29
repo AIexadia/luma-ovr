@@ -69,7 +69,8 @@ windows = { version = "0.62", features = [
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.62", features = ["Data_Xml_Dom", "Win32_System_Memory"] }
+windows-core = "0.62"
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Shell_Common"] }
 
 [profile.release]
 lto = "thin"

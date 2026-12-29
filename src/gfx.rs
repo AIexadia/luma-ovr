@@ -372,6 +372,15 @@ impl Gfx {
     }
 }
 
+/// A small part of a screen's picture.
+pub struct Cutout {
+    texture: ID3D11Texture2D,
+    size: (u32, u32),
+}
+
+/// Its size in pixels, where Windows draws things at normal size.
+const CUTOUT: (f32, f32) = (168.0, 112.0);
+
 /// Taking pictures of the headset's view.
 impl Gfx {
     /// Draws the zoom for both eyes from one eye's view of `size` pixels.
@@ -397,6 +406,25 @@ impl Gfx {
         self.draw(to, &self.photograph, eye, full(to.size), Constants { photo, ..Default::default() }, false);
     }
 
+    /// Keeps the part of a screen's picture around a spot, to look at later.
+    pub fn cut_out(&self, t: &Target, uv: glam::Vec2, scale: f32) -> Result<Cutout> {
+        let part = |t: f32, most: u32, size: f32| {
+            let size = ((size * scale) as u32).clamp(1, most);
+            let from = (t.clamp(0.0, 1.0) * most as f32 - size as f32 / 2.0).clamp(0.0, (most - size) as f32) as u32;
+            (from, size)
+        };
+        let ((x, w), (y, h)) = (part(uv.x, t.size.0, CUTOUT.0), part(uv.y, t.size.1, CUTOUT.1));
+        let texture = self.readable((w, h))?;
+        let part = D3D11_BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
+        unsafe { self.ctx.CopySubresourceRegion(&texture, 0, 0, 0, 0, &t.texture, 0, Some(&part)) };
+        Ok(Cutout { texture, size: (w, h) })
+    }
+
+    pub fn look_at(&self, c: &Cutout) -> Result<Option<Pixmap>> {
+        let px = self.pixels(&c.texture, c.size)?;
+        Ok(tiny_skia::IntSize::from_wh(c.size.0, c.size.1).and_then(|s| Pixmap::from_vec(px, s)))
+    }
+
     /// A smaller copy with the same rounded, lit edges as the screens.
     pub fn print(&self, photo: &Target, most: u32) -> Result<Target> {
         let (w, h) = photo.size;
@@ -414,24 +442,33 @@ impl Gfx {
 
     /// Fetches a target's pixels, as solid RGBA. Waits for the graphics card.
     pub fn read(&self, t: &Target) -> Result<Vec<u8>> {
+        let copy = self.readable(t.size)?;
+        unsafe { self.ctx.CopyResource(&copy, &t.texture) };
+        self.pixels(&copy, t.size)
+    }
+
+    /// A texture whose pixels the app can fetch.
+    fn readable(&self, size: (u32, u32)) -> Result<ID3D11Texture2D> {
         let d = D3D11_TEXTURE2D_DESC {
             Usage: D3D11_USAGE_STAGING,
             CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-            ..desc(t.size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_FLAG(0), false)
+            ..desc(size, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_FLAG(0), false)
         };
+        let mut copy = None;
+        unsafe { self.device.CreateTexture2D(&d, None, Some(&mut copy))? };
+        Ok(copy.expect("a texture"))
+    }
+
+    fn pixels(&self, copy: &ID3D11Texture2D, size: (u32, u32)) -> Result<Vec<u8>> {
         unsafe {
-            let mut copy = None;
-            self.device.CreateTexture2D(&d, None, Some(&mut copy))?;
-            let copy = copy.expect("a texture");
-            self.ctx.CopyResource(&copy, &t.texture);
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-            self.ctx.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
-            let mut out = Vec::with_capacity(t.size.0 as usize * t.size.1 as usize * 4);
-            for y in 0..t.size.1 as usize {
-                let row = std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), t.size.0 as usize * 4);
+            self.ctx.Map(copy, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            let mut out = Vec::with_capacity(size.0 as usize * size.1 as usize * 4);
+            for y in 0..size.1 as usize {
+                let row = std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), size.0 as usize * 4);
                 out.extend(row.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]));
             }
-            self.ctx.Unmap(&copy, 0);
+            self.ctx.Unmap(copy, 0);
             Ok(out)
         }
     }

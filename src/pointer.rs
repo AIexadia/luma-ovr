@@ -25,6 +25,11 @@ impl ClickSteady {
         self.dragging = false;
     }
 
+    /// Where the button went down, once the hand has clearly moved since.
+    pub fn dragged_from(&self) -> Option<Vec2> {
+        self.pressed_at.filter(|_| self.dragging)
+    }
+
     pub fn filter(&mut self, uv: Vec2, panel_size: Vec2) -> Vec2 {
         match self.pressed_at {
             Some(start) if !self.dragging => {

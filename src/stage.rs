@@ -10,6 +10,7 @@ use crate::pointer::{ClickSteady, Fresh, Squeeze, Wheel};
 use crate::snap::snap;
 use crate::space::{beam_pose, hit_curved, hit_panel, hit_plane, Hit, Pose, Ray};
 use crate::update::{Now, Phase, SharedUpdates, Wish};
+use crate::ui::drag::{self, Label};
 use crate::ui::{self, mixing, Action, Mix, Mixer, Theme, Choice, Dashboard, Panel, Picker, Settings, Stays, Toolbar, Touch, View};
 use crate::widget::{Command, Device, Key, Mods, Pointer, Status, Widget, World};
 use glam::{Quat, Vec2, Vec3};
@@ -49,6 +50,17 @@ const PINCH_WAIT: f32 = 0.15;
 const CLOSE: f32 = 0.12;
 /// Seconds of pointing below a screen before its hidden toolbar comes out.
 const BAR_PEEKS: f32 = 0.3;
+/// Metres past the edge of a screen that still count as on it, for something
+/// that is carried.
+const BRINK: f32 = 0.03;
+/// Seconds over a screen before its window comes to the front for what is
+/// carried, and over nothing before that goes back to where it was taken.
+const PASSING: f32 = 0.04;
+const NOWHERE: f32 = 0.25;
+/// Seconds a program gets to notice what is held over it before it is dropped,
+/// and the longest a drop may take.
+const NOTICE: f32 = 0.2;
+const DROPPED: f32 = 0.7;
 /// Where the zoom is drawn, in SteamVR's order.
 pub const ZOOM_SORT: u32 = 60;
 
@@ -94,6 +106,16 @@ pub struct Frame {
     pub tab: Vec<Tab>,
 }
 
+/// What happens to something carried that is let go of now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landing {
+    Ready,
+    /// Windows lets nothing be dropped there.
+    Refused,
+    /// The window cannot be reached, at least not yet.
+    Blocked,
+}
+
 /// The PC the screens show. Screens are named by the number `Stage` gave them.
 pub trait Desktop {
     /// Height over width of the screen's picture, or None while there is none.
@@ -103,6 +125,18 @@ pub trait Desktop {
     fn point(&mut self, screen: u64, uv: Vec2);
     /// Presses or releases where the mouse was last pointed.
     fn button(&mut self, screen: u64, button: Button, down: bool);
+    /// The held button carries something that other windows may take: a file,
+    /// a tab, text. Not a selection, a slider or the like.
+    fn carries(&mut self) -> bool;
+    /// Moves what is carried over a screen, not always the one it came from.
+    /// Told every frame.
+    fn carry_to(&mut self, screen: u64, uv: Vec2) -> Landing;
+    /// Lets go of what is carried without a drop. It was taken from `uv`.
+    fn put_back(&mut self, screen: u64, uv: Vec2);
+    /// What it looks like: the picture around the spot where it was taken.
+    fn carried_picture(&mut self) -> Option<Pixmap>;
+    /// What a screen's window calls itself now.
+    fn name(&self, screen: u64) -> Option<String>;
     fn wheel(&mut self, screen: u64, amount: i32, sideways: bool);
     /// Two fingers on the screen, told every frame, then None to lift them.
     fn pinch(&mut self, screen: u64, fingers: Option<[Vec2; 2]>);
@@ -126,6 +160,10 @@ pub enum Layer {
     Settings,
     Picker,
     Widget(usize),
+    /// The frame around the screen that something carried will land on.
+    Landing,
+    /// What is carried, beside the pointer.
+    Carried,
     Beam(usize),
     Dot(usize),
     Dashboard,
@@ -230,6 +268,24 @@ enum Held {
     Widget(usize),
 }
 
+/// Something from a screen that the mouse carries, on its way to another.
+struct Carry {
+    hand: usize,
+    button: Button,
+    /// The screen it was taken from, and where there.
+    from: u64,
+    home: Vec2,
+    /// The screen it is over, where there, and for how long. None is nowhere.
+    on: Option<u64>,
+    uv: Vec2,
+    since: f32,
+    /// Where the mouse was last sent, and what that said.
+    sent: u64,
+    landing: Landing,
+    /// Seconds since the button was let go.
+    dropping: Option<f32>,
+}
+
 /// Something held by both hands, which grows as they move apart.
 struct Stretch {
     thing: Thing,
@@ -302,6 +358,18 @@ pub struct Stage {
     stretch: Option<Stretch>,
     /// The screen with fingers on it.
     pinching: Option<u64>,
+    carry: Option<Carry>,
+    /// What is carried, and the label it was last drawn with.
+    cutout: Option<Pixmap>,
+    label: Option<(Label, Theme)>,
+    carried: Fade,
+    carried_at: Pose,
+    carried_width: f32,
+    /// The screen in the frame. The frame's own look: height over width in
+    /// thousandths, whether things can land, and the theme.
+    landing: Fade,
+    landing_on: Option<u64>,
+    frame: Option<(u32, bool, Theme)>,
     /// The hand that moves the mouse.
     active: usize,
     tab_at: Option<Action>,
@@ -351,6 +419,15 @@ impl Stage {
             put_away: Vec::new(),
             stretch: None,
             pinching: None,
+            carry: None,
+            cutout: None,
+            label: None,
+            carried: Fade::default(),
+            carried_at: Pose::IDENTITY,
+            carried_width: 0.0,
+            landing: Fade::default(),
+            landing_on: None,
+            frame: None,
             hands: Default::default(),
             active: 1,
             tab_at: None,
@@ -510,6 +587,7 @@ impl Stage {
             }
             self.use_both(pc);
         }
+        self.show_carried(&*pc);
         self.follow_focus();
         self.glide();
         self.draw(frame.dashboard_open);
@@ -722,6 +800,10 @@ impl Stage {
             let hit = hit_curved(ray, pose, size, curve).or_else(|| hit_plane(ray, pose, size))?;
             Some((t, hit))
         };
+        if let Some(c) = self.carry.as_ref().filter(|c| c.hand == hand) {
+            let (on, hit) = self.carry_aim(c, ray);
+            return Some((Thing::Screen(on.unwrap_or(c.from)), hit));
+        }
         match self.hands[hand].held {
             Held::Nothing | Held::Key { .. } => self.cast(hand, ray),
             Held::Mouse { screen, .. } | Held::Wait { screen, .. } | Held::Pinch { screen, .. } => plane(Thing::Screen(screen)),
@@ -735,6 +817,33 @@ impl Stage {
                 Some((thing, hit_curved(ray, pose, size, curve).or_else(|| hit_plane(ray, pose, size)).unwrap_or(loose)))
             }
         }
+    }
+
+    /// The nearest screen a hand points at, through any menus before it.
+    fn screen_at(&self, ray: Ray) -> Option<(u64, Hit)> {
+        let hits = self.screens.iter().filter_map(|s| {
+            let (pose, size, curve) = self.shape(Thing::Screen(s.id))?;
+            Some((s.id, hit_curved(ray, pose, size, curve)?))
+        });
+        hits.filter(|h| h.1.distance < REACH).min_by(|a, b| a.1.distance.total_cmp(&b.1.distance))
+    }
+
+    /// The screen that something carried is over, if any.
+    fn carry_aim(&self, c: &Carry, ray: Ray) -> (Option<u64>, Hit) {
+        if let Some((id, hit)) = self.screen_at(ray) {
+            return (Some(id), hit);
+        }
+        // Just past the edge is still on it.
+        let near = c.on.and_then(|id| {
+            let (pose, size, _) = self.shape(Thing::Screen(id))?;
+            let hit = hit_plane(ray, pose, size)?;
+            let past = ((hit.uv - hit.uv.clamp(Vec2::ZERO, Vec2::ONE)) * size).length();
+            (past < BRINK).then_some((Some(id), hit))
+        });
+        near.unwrap_or_else(|| {
+            let distance = ray.origin.distance(self.carried_at.pos);
+            (None, Hit { uv: c.home, distance, point: ray.origin + ray.dir * distance })
+        })
     }
 
     /// The screen whose hidden toolbar a free hand points at.
@@ -795,6 +904,12 @@ impl Stage {
                     Button::Right => now.right,
                     Button::Middle => now.middle,
                 };
+                if down && self.carry.is_none() {
+                    self.start_carrying(i, Ray::from_pose(aim), pc);
+                }
+                if self.carry.as_ref().is_some_and(|c| c.hand == i) {
+                    return self.carry_on(i, aim, down, now.stick, pc);
+                }
                 if !down {
                     self.let_go(i, pc);
                 }
@@ -934,6 +1049,125 @@ impl Stage {
         }
     }
 
+    /// Follows a drag off its screen, if it carries something. A selection or
+    /// a slider stays on its screen however far the hand goes.
+    fn start_carrying(&mut self, i: usize, ray: Ray, pc: &mut dyn Desktop) {
+        let Held::Mouse { screen: from, button } = self.hands[i].held else { return };
+        let Some(home) = self.hands[i].steady.dragged_from() else { return };
+        let left = self.screen_at(ray).is_none_or(|(id, _)| id != from);
+        if !left || !pc.carries() {
+            return;
+        }
+        if let Some((pose, size, _)) = self.shape(Thing::Screen(from)) {
+            self.carried_at = Pose { pos: hit_plane(ray, pose, size).map_or(pose.pos, |h| h.point), ..pose };
+        }
+        self.cutout = pc.carried_picture();
+        self.label = None;
+        self.carry = Some(Carry { hand: i, button, from, home, on: Some(from), uv: home, since: 0.0, sent: from, landing: Landing::Ready, dropping: None });
+    }
+
+    fn carry_on(&mut self, i: usize, aim: Pose, down: bool, stick: Vec2, pc: &mut dyn Desktop) {
+        let Some(mut c) = self.carry.take() else { return };
+        if self.screen(c.from).is_none_or(|s| !s.live) {
+            // Its window is gone, and with it what was carried.
+            self.carry = Some(c);
+            return self.let_go(i, pc);
+        }
+        c.since += self.dt;
+        if let Some(t) = &mut c.dropping {
+            // Where it was let go. The hand may already be elsewhere.
+            *t += self.dt;
+        } else {
+            let (on, hit) = self.carry_aim(&c, Ray::from_pose(aim));
+            if on != c.on {
+                (c.on, c.since) = (on, 0.0);
+                if on.is_some_and(|id| id != c.sent) {
+                    c.landing = Landing::Ready;
+                    pc.buzz(i, 0.3);
+                }
+            }
+            c.uv = hit.uv;
+            self.follow_pointer(hit);
+            c.dropping = (!down).then_some(0.0);
+        }
+        match c.on {
+            Some(id) if id == c.sent || c.since > PASSING => (c.sent, c.landing) = (id, pc.carry_to(id, c.uv)),
+            None if c.since > NOWHERE => {
+                c.sent = c.from;
+                pc.carry_to(c.from, c.home);
+            }
+            _ => {}
+        }
+        let (on, landing, dropping, there) = (c.on, c.landing, c.dropping, c.on == Some(c.sent));
+        let (button, since) = (c.button, c.since);
+        self.carry = Some(c);
+        if there && dropping.is_none() {
+            self.roll(i, on.unwrap_or_default(), stick, pc);
+        }
+        let Some(waited) = dropping else { return };
+        match on {
+            Some(id) if there && landing == Landing::Ready => {
+                if since > NOTICE {
+                    self.carry = None;
+                    self.hands[i].held = Held::Nothing;
+                    self.hands[i].steady.release();
+                    pc.button(id, button, false);
+                    pc.buzz(i, 0.5);
+                    self.set_focus(id);
+                }
+            }
+            Some(_) if landing != Landing::Refused && waited < DROPPED => {}
+            _ => {
+                self.let_go(i, pc);
+                pc.buzz(i, 0.2);
+            }
+        }
+    }
+
+    /// Hangs what is carried by the pointer, facing the head.
+    fn follow_pointer(&mut self, hit: Hit) {
+        let z = (self.head.pos - hit.point).normalize_or(Vec3::Z);
+        let x = Vec3::Y.cross(z).normalize_or(self.head.rot * Vec3::X);
+        let rot = Quat::from_mat3(&glam::Mat3::from_cols(x, z.cross(x), z));
+        // The same apparent size near and far.
+        self.carried_width = (0.34 * hit.distance).clamp(0.12, 1.4);
+        self.carried_at = Pose { pos: hit.point, rot };
+    }
+
+    /// What the label beside the pointer says, once it has left its screen.
+    fn label(&self, pc: &dyn Desktop) -> Option<Label> {
+        let c = self.carry.as_ref().filter(|c| c.on != Some(c.from))?;
+        let name = |id: u64| pc.name(id).or_else(|| Some(self.screen(id)?.c.source.title())).unwrap_or_default();
+        Some(match (c.on, c.landing) {
+            (None, _) => Label::Nowhere,
+            (Some(_), Landing::Refused) => Label::Refused,
+            (Some(id), Landing::Blocked) => Label::Blocked(name(id)),
+            (Some(id), Landing::Ready) => Label::Onto(name(id)),
+        })
+    }
+
+    fn show_carried(&mut self, pc: &dyn Desktop) {
+        let label = self.label(pc);
+        self.carried.open = label.is_some();
+        let on = self.carry.as_ref().and_then(|c| c.on.filter(|id| *id != c.from));
+        self.landing.open = on.is_some();
+        self.landing_on = on.or(self.landing_on);
+        let theme = self.config.theme;
+        if let Some(shape) = on.and_then(|id| self.screen(id)).map(|s| (s.aspect * 1000.0).round() as u32) {
+            let look = (shape, matches!(label, Some(Label::Onto(_))), theme);
+            if self.frame != Some(look) {
+                self.frame = Some(look);
+                self.pictures.push((Layer::Landing, drag::frame(shape as f32 / 1000.0, look.1, &theme)));
+            }
+        }
+        if let Some(now) = label.map(|l| (l, theme)) {
+            if self.label.as_ref() != Some(&now) {
+                self.pictures.push((Layer::Carried, drag::carried(&now.0, self.cutout.as_ref(), &theme)));
+                self.label = Some(now);
+            }
+        }
+    }
+
     fn click(&mut self, i: usize, screen: u64, uv: Vec2, button: Button, pc: &mut dyn Desktop) {
         // Land exactly where the pointer is before pressing.
         pc.point(screen, uv);
@@ -1067,6 +1301,10 @@ impl Stage {
     }
 
     fn let_go(&mut self, i: usize, pc: &mut dyn Desktop) {
+        if let Some(c) = self.carry.take_if(|c| c.hand == i) {
+            pc.put_back(c.from, c.home);
+            self.hands[i].held = Held::Nothing;
+        }
         match std::mem::replace(&mut self.hands[i].held, Held::Nothing) {
             Held::Mouse { screen, button } => pc.button(screen, button, false),
             Held::Widget(w) => self.tell(w, i, Pointer::Leave, pc),
@@ -1111,9 +1349,14 @@ impl Stage {
         let Some(size) = self.screen(id).map(Screen::size) else { return };
         let uv = self.hands[i].steady.filter(hit.uv, size);
         pc.point(id, uv);
-        let (up, side) = (self.hands[i].wheel.0.step(now.stick.y, self.dt), self.hands[i].wheel.1.step(now.stick.x, self.dt));
+        self.roll(i, id, now.stick, pc);
+    }
+
+    /// Scrolls with the stick.
+    fn roll(&mut self, i: usize, id: u64, stick: Vec2, pc: &mut dyn Desktop) {
+        let (up, side) = (self.hands[i].wheel.0.step(stick.y, self.dt), self.hands[i].wheel.1.step(stick.x, self.dt));
         // One direction at a time, or diagonal thumbs scroll pages sideways.
-        if now.stick.y.abs() >= now.stick.x.abs() {
+        if stick.y.abs() >= stick.x.abs() {
             if up != 0 {
                 pc.wheel(id, up, false);
             }
@@ -1175,7 +1418,8 @@ impl Stage {
         };
         self.bar_idle = if calling { 0.0 } else { self.bar_idle + self.dt };
         match elsewhere {
-            Some(id) if !on_it && !self.settings.open => {
+            // Not for something carried, which only passes.
+            Some(id) if !on_it && !self.settings.open && self.carry.is_none() => {
                 self.focus_wait += self.dt;
                 if self.focus_wait > BAR_MOVES || !self.bar.open {
                     self.bar_idle = if hides(id) { BAR_STAYS } else { 0.0 };
@@ -1222,7 +1466,7 @@ impl Stage {
             self.settings_ahead += (clear - self.settings_ahead) * t;
         }
         self.picker_at.update(dt, lag, &find);
-        for f in [&mut self.bar, &mut self.settings, &mut self.picker] {
+        for f in [&mut self.bar, &mut self.settings, &mut self.picker, &mut self.carried, &mut self.landing] {
             ease(&mut f.amount, f.open, dt);
         }
     }
@@ -1640,6 +1884,13 @@ impl Stage {
         for s in &self.screens {
             let Some(pose) = s.at.pose().filter(|_| s.fade > 0.0) else { continue };
             let mut g = vec![Shown { curve: s.c.curve, ..shown(Layer::Screen(s.id), pose, s.c.width, s.c.opacity * s.fade) }];
+            if self.landing_on == Some(s.id) && self.landing.amount > 0.0 {
+                let width = s.c.width * drag::GROWN;
+                // As round as the screen, so just as bent for its size.
+                let curve = (s.c.curve * drag::GROWN).min(1.0);
+                let frame = shown(Layer::Landing, pose.offset(Vec3::Z * 0.004), width, self.landing.amount * s.fade);
+                g.push(Shown { curve, ..frame });
+            }
             if self.focus == Some(s.id) {
                 if let Some(p) = Self::toolbar_pose(s).filter(|_| self.bar.amount > 0.0) {
                     g.push(shown(Layer::Toolbar, p, TOOLBAR_WIDTH, self.bar.amount * s.fade));
@@ -1671,7 +1922,14 @@ impl Stage {
         for (i, s) in out.iter_mut().enumerate() {
             s.sort = 10 + i as u32 + if i < under { 0 } else { gap };
         }
-        let top = 10 + out.len() as u32 + gap;
+        let mut top = 10 + out.len() as u32 + gap;
+        if self.carried.amount > 0.0 {
+            // Above the pointer: the beam comes from below.
+            let w = self.carried_width;
+            let p = self.carried_at.offset(Vec3::new(0.0, w * (drag::ASPECT / 2.0 + 0.06), 0.02));
+            out.push(Shown { sort: top, ..shown(Layer::Carried, p, w, self.carried.amount) });
+            top += 1;
+        }
         for (i, h) in self.hands.iter().enumerate().filter(|(_, h)| h.pointing) {
             let Some(ray) = h.last.aim.map(Ray::from_pose) else { continue };
             let Some((thing, hit)) = self.aim(i, ray) else { continue };
