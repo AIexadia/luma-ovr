@@ -47,7 +47,6 @@ pub fn watch(inbox: &SharedInbox) {
 /// `wanted` says None when it is over.
 fn run(wanted: impl Fn() -> Option<bool>, discord: impl Fn(HWND) -> bool, mut patience: Patience) -> Result<()> {
     let ours = unsafe { CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None) }?;
-    let _ = unsafe { ShowWindow(ours, SW_SHOWNA) };
     OURS.store(ours.0 as isize, Relaxed);
     let mut last = Instant::now();
     // The last windows asked about, as asking takes a moment.
@@ -70,10 +69,16 @@ fn run(wanted: impl Fn() -> Option<bool>, discord: impl Fn(HWND) -> bool, mut pa
         if !wanted {
             // Back at the desk, everything is as it was left.
             give_back();
+            if unsafe { GetForegroundWindow() } != ours {
+                let _ = unsafe { ShowWindow(ours, SW_HIDE) };
+            }
             patience = Patience::default();
             continue;
         }
         let active = unsafe { GetForegroundWindow() };
+        if active != ours {
+            let _ = unsafe { ShowWindow(ours, SW_HIDE) };
+        }
         let mouse = crate::mouse::position();
         let desk = Desk {
             discord_active: known(&mut front, active),
@@ -84,6 +89,9 @@ fn run(wanted: impl Fn() -> Option<bool>, discord: impl Fn(HWND) -> bool, mut pa
         };
         if patience.tick(dt.as_secs_f32(), desk) {
             BEFORE.store(active.0 as isize, Relaxed);
+            // Only now, as other programs take a window that shows for the
+            // app's main one, and ask that one to close.
+            let _ = unsafe { ShowWindow(ours, SW_SHOWNA) };
             crate::window::activate(ours);
             if unsafe { GetForegroundWindow() } == active {
                 crate::log_once("aside", "Windows kept Discord active, so the chat that is open there may not notify");
@@ -139,7 +147,10 @@ fn hand_on_keys() {
                 crate::typing::again(key);
             }
         }
-        unsafe { DispatchMessageW(&m) };
+        // Closing it would only stop this from working.
+        if m.message != WM_CLOSE {
+            unsafe { DispatchMessageW(&m) };
+        }
     }
 }
 
