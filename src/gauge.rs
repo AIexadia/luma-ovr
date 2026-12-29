@@ -2,7 +2,7 @@
 //! wrist menu shows, and on a thread that gives way to everything else.
 
 use std::time::{Duration, Instant};
-use luma_ovr::stats::{busiest_engine, card_name, percent, SharedGauge, Stats};
+use luma_ovr::stats::{busiest_engine, card_name, percent, working_card, Card, SharedGauge, Stats};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
@@ -50,12 +50,12 @@ const NOT_CAPPED: u32 = 0x8000;
 
 struct Meter {
     times: Option<(u64, u64)>,
-    card: Option<Card>,
+    cards: Option<Cards>,
 }
 
 impl Meter {
     fn new() -> Meter {
-        Meter { times: times(), card: Card::open() }
+        Meter { times: times(), cards: Cards::open() }
     }
 
     fn read(&mut self) -> Stats {
@@ -65,7 +65,7 @@ impl Meter {
             percent(all - idle.saturating_sub(was_idle) as f64, all)
         });
         self.times = now;
-        let (gpu, vram) = self.card.as_ref().map_or((None, None), Card::read);
+        let (gpu, vram) = self.cards.as_ref().map_or((None, None), Cards::read);
         Stats { cpu, gpu, vram, ram: ram() }
     }
 }
@@ -85,20 +85,28 @@ fn ram() -> Option<u32> {
     Some(m.dwMemoryLoad)
 }
 
-/// The graphics card with the most memory of its own, which runs the games.
-struct Card {
-    name: String,
-    memory: f64,
+/// The graphics cards, and what Windows counts about them.
+struct Cards {
+    all: Vec<Card>,
     query: PDH_HQUERY,
     engines: Option<PDH_HCOUNTER>,
     used: Option<PDH_HCOUNTER>,
 }
 
-impl Card {
-    fn open() -> Option<Card> {
+impl Cards {
+    fn open() -> Option<Cards> {
         let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
-        let cards = (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok()).filter_map(|a| unsafe { a.GetDesc1() }.ok());
-        let desc = cards.max_by_key(|d| d.DedicatedVideoMemory)?;
+        let found = (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok()).filter_map(|a| unsafe { a.GetDesc1() }.ok());
+        let mut names = Vec::new();
+        let all = found
+            .map(|d| {
+                let card = Card { id: card_name(d.AdapterLuid.HighPart, d.AdapterLuid.LowPart), memory: d.DedicatedVideoMemory as u64 };
+                let name = String::from_utf16_lossy(&d.Description);
+                names.push(format!("{} ({}, {} MB)", name.trim_end_matches('\0'), card.id, card.memory >> 20));
+                card
+            })
+            .collect();
+        crate::log_once("cards", &format!("graphics cards: {}", names.join(", ")));
         let mut query = PDH_HQUERY::default();
         let failed = unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) };
         if failed != 0 {
@@ -115,31 +123,33 @@ impl Card {
         };
         let engines = add(w!("\\GPU Engine(*)\\Utilization Percentage"));
         let used = add(w!("\\GPU Adapter Memory(*)\\Dedicated Usage"));
-        let card = Card {
-            name: card_name(desc.AdapterLuid.HighPart, desc.AdapterLuid.LowPart),
-            memory: desc.DedicatedVideoMemory as f64,
-            query,
-            engines,
-            used,
-        };
         unsafe { PdhCollectQueryData(query) };
-        Some(card)
+        Some(Cards { all, query, engines, used })
     }
 
-    /// How busy it is, and how full its memory.
+    /// How busy the card that does the work is, and how full its memory.
     fn read(&self) -> (Option<u32>, Option<u32>) {
-        if unsafe { PdhCollectQueryData(self.query) } != 0 {
+        let failed = unsafe { PdhCollectQueryData(self.query) };
+        if failed != 0 {
+            crate::log_once("gpu read", &format!("the graphics card's load cannot be read now: {failed:x}"));
             return (None, None);
         }
-        let gpu = self.engines.map(values).and_then(|v| busiest_engine(&v, &self.name));
         let used = self.used.map(values).unwrap_or_default();
-        let mine = |n: &str| n.to_lowercase().strip_prefix("luid_").is_some_and(|n| n.starts_with(&self.name));
-        let used = used.iter().find(|(n, _)| mine(n));
-        (gpu, used.and_then(|(_, bytes)| percent(*bytes, self.memory)))
+        let engines = self.engines.map(values).unwrap_or_default();
+        // Without a card to go by, the busiest engine of all is close enough.
+        let (id, vram) = working_card(&self.all, &used).unwrap_or(("0x".into(), None));
+        let gpu = busiest_engine(&engines, &id);
+        if gpu.is_none() || vram.is_none() {
+            let sample: Vec<_> = engines.iter().map(|e| &e.0).take(3).collect();
+            crate::log_once("gpu none", &format!("no full reading of card {id}: load {gpu:?}, memory {vram:?}; in use {used:?}; {} engines, such as {sample:?}", engines.len()));
+        } else {
+            crate::log_once("gpu first", &format!("card {id}: load {gpu:?}, memory {vram:?}; in use {used:?}"));
+        }
+        (gpu, vram)
     }
 }
 
-impl Drop for Card {
+impl Drop for Cards {
     fn drop(&mut self) {
         unsafe { PdhCloseQuery(self.query) };
     }
@@ -178,10 +188,13 @@ mod tests {
             assert!(s.cpu.is_some_and(|p| p <= 100) && s.ram.is_some_and(|p| (1..=100).contains(&p)));
             std::thread::sleep(Duration::from_millis(300));
         }
-        if let Some(c) = &m.card {
-            println!("card {} with {} bytes, counters {:?} {:?}", c.name, c.memory, c.engines, c.used);
+        if let Some(c) = &m.cards {
+            println!("{:?}, counters {:?} {:?}", c.all, c.engines, c.used);
             println!("{:?}", c.engines.map(values).unwrap_or_default().iter().take(4).collect::<Vec<_>>());
             println!("{:?}", c.used.map(values));
+            println!("read {:?}", c.read());
+            // Even the software card on a test machine has engines.
+            assert!(c.engines.is_none() || c.read().0.is_some());
         }
     }
 
