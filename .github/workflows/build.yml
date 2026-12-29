@@ -1,6 +1,7 @@
 name: Build
 on:
   push:
+    branches: ['**'] # not the tags that releases make
   workflow_dispatch:
 
 permissions:
@@ -46,8 +47,10 @@ jobs:
           Copy-Item 'tools/Pack for a friend.cmd' -Destination $app
           $cmd = Join-Path $app 'Pack for a friend.cmd'
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-          $zip = Join-Path $app "Builds/Luma OVR $version.zip"
-          foreach ($f in 'settings.json', 'settings.tmp', 'log.txt', 'voice/model.onnx', 'input/mine.json', 'Builds/Luma OVR 0.1.0.zip') {
+          $env:PACK_TO = Join-Path $env:RUNNER_TEMP 'packed'
+          $null = New-Item -ItemType Directory $env:PACK_TO
+          $zip = Join-Path $env:PACK_TO "Luma-OVR-$version.zip"
+          foreach ($f in 'settings.json', 'settings.tmp', 'log.txt', 'voice/model.onnx', 'input/mine.json') {
             $null = New-Item -Force -Path (Join-Path $app $f) -Value 'private'
           }
           $running = [IO.File]::Open((Join-Path $app 'Luma OVR.exe'), 'Open', 'Read', 'Read')
@@ -61,16 +64,42 @@ jobs:
           $list = { param($d) Get-ChildItem -LiteralPath $d -Recurse -File | ForEach-Object { "$([IO.Path]::GetRelativePath($d, $_.FullName)) $((Get-FileHash -LiteralPath $_.FullName).Hash)" } | Sort-Object }
           $theirs = & $list (Join-Path $out 'Luma OVR')
           $theirs
-          Get-Content (Join-Path $out 'Luma OVR/Read me first.txt') -TotalCount 5
           $extra = Compare-Object (& $list (Resolve-Path 'dist/Luma OVR').Path) $theirs
           if (@($extra).Count -ne 1 -or $extra.InputObject -notlike 'Read me first.txt *') { $extra | Out-String; throw 'the zip is not what it should be' }
-          $made = @(Get-ChildItem -LiteralPath (Join-Path $app 'Builds')).Name
-          if ("$made" -ne "Luma OVR 0.1.0.zip Luma OVR $version.zip") { throw "in Builds: $made" }
-          $old = (Get-FileHash -LiteralPath $zip).Hash
-          Remove-Item -LiteralPath (Join-Path $app 'openvr_api.dll')
+          $dll = Join-Path $app 'openvr_api.dll'
+          Rename-Item -LiteralPath $dll 'away'
           $null | & $cmd
           if ($LASTEXITCODE -ne 1) { throw 'a missing file went unnoticed' }
-          if ((Get-FileHash -LiteralPath $zip).Hash -ne $old) { throw 'the last good zip was lost' }
+          Rename-Item -LiteralPath (Join-Path $app 'away') 'openvr_api.dll'
+          exit 0
+      # Makes a real release and deletes it, so only when a commit asks for it.
+      - name: Try making a release
+        if: contains(github.event.head_commit.message, '[try release]')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACK_TAG: try-release
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $cmd = Join-Path $env:RUNNER_TEMP "My [test] app's & folder/Pack for a friend.cmd"
+          # An empty one first: it switches off the one that would open a window.
+          git config --global --replace-all credential.helper ''
+          git config --global --add credential.helper '!f() { cat > /dev/null; [ "$1" = get ] && echo "password=$GH_TOKEN"; }; f'
+          try {
+            foreach ($try in 1, 2) {
+              $null | & $cmd
+              if ($LASTEXITCODE) { throw "it failed with $LASTEXITCODE" }
+              $r = gh release view try-release --json name,isDraft,isPrerelease,assets,targetCommitish | ConvertFrom-Json
+              $r | ConvertTo-Json -Depth 4
+              if ($r.isDraft -or @($r.assets).Count -ne 1 -or $r.assets[0].name -notlike 'Luma-OVR-*.zip' -or $r.targetCommitish -ne $env:GITHUB_SHA) { throw 'the release is not what it should be' }
+            }
+            gh release download try-release --dir "$env:RUNNER_TEMP/got"
+            [IO.Compression.ZipFile]::ExtractToDirectory((Get-Item "$env:RUNNER_TEMP/got/*.zip").FullName, "$env:RUNNER_TEMP/got")
+            if ((Get-FileHash "$env:RUNNER_TEMP/got/Luma OVR/Luma OVR.exe").Hash -ne (Get-FileHash 'dist/Luma OVR/Luma OVR.exe').Hash) { throw 'another exe came back' }
+          } finally {
+            gh release delete try-release --cleanup-tag --yes
+          }
+          if (Get-ChildItem ([IO.Path]::GetTempPath()) -Filter '????????-????-????-????-????????????.zip') { throw 'a leftover' }
           exit 0
       # One rolling test build, replaced on every push, so old ones never pile up.
       - name: Publish the test build
