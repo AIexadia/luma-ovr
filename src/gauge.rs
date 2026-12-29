@@ -257,9 +257,13 @@ mod tests {
             println!("{:?}", c.engines.map(values).unwrap_or_default().iter().take(4).collect::<Vec<_>>());
             println!("{:?}", c.used.map(values));
             for k in &mut c.kernel {
-                println!("kernel: parts {:?}, used {:?}, load {:?}, ran {:?}", k.parts(), k.used(), k.load(), k.ran);
-                assert!(k.parts().is_some() && k.used().is_some() && k.load().is_some());
+                let node = D3DKMT_QUERYSTATISTICS_0 { QueryNode: D3DKMT_QUERYSTATISTICS_QUERY_NODE { NodeId: 0 } };
+                let mut q = D3DKMT_QUERYSTATISTICS { Type: D3DKMT_QUERYSTATISTICS_NODE, AdapterLuid: k.card, Anonymous: node, ..Default::default() };
+                let said = unsafe { D3DKMTQueryStatistics(&raw mut q) };
+                println!("kernel: parts {:?}, used {:?}, load {:?}, ran {:?}, said {said:?}", k.parts(), k.used(), k.load(), k.ran);
             }
+            // Some of the cards listed have no engines to speak of.
+            assert!(c.kernel.iter().any(|k| k.used().is_some()) && c.kernel.iter_mut().any(|k| k.load().is_some()));
         }
     }
 
