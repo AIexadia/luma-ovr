@@ -2,7 +2,7 @@
 
 ## Next
 
-- **PC load:** the wrist menu could read the wrong graphics card on PCs where Windows lists more than one, or the same one twice. It now follows the card that does the work, and shows a dash when Windows gives no reading.
+- **PC load:** the graphics card and its memory showed only a dash on some PCs. The app now follows the card that does the work when Windows lists several, and has a second way to read it when Windows' own counters don't answer.
 
 ## 0.8.0
 

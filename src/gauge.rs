@@ -4,7 +4,8 @@
 use std::time::{Duration, Instant};
 use luma_ovr::stats::{busiest_engine, card_name, percent, working_card, Card, SharedGauge, Stats};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::FILETIME;
+use windows::Wdk::Graphics::Direct3D::*;
+use windows::Win32::Foundation::{FILETIME, LUID};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows::Win32::System::Performance::*;
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -65,7 +66,7 @@ impl Meter {
             percent(all - idle.saturating_sub(was_idle) as f64, all)
         });
         self.times = now;
-        let (gpu, vram) = self.cards.as_ref().map_or((None, None), Cards::read);
+        let (gpu, vram) = self.cards.as_mut().map_or((None, None), Cards::read);
         Stats { cpu, gpu, vram, ram: ram() }
     }
 }
@@ -88,6 +89,8 @@ fn ram() -> Option<u32> {
 /// The graphics cards, and what Windows counts about them.
 struct Cards {
     all: Vec<Card>,
+    /// The same cards, asked without Windows' counters.
+    kernel: Vec<Kernel>,
     query: PDH_HQUERY,
     engines: Option<PDH_HCOUNTER>,
     used: Option<PDH_HCOUNTER>,
@@ -98,9 +101,11 @@ impl Cards {
         let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
         let found = (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok()).filter_map(|a| unsafe { a.GetDesc1() }.ok());
         let mut names = Vec::new();
+        let mut kernel = Vec::new();
         let all = found
             .map(|d| {
                 let card = Card { id: card_name(d.AdapterLuid.HighPart, d.AdapterLuid.LowPart), memory: d.DedicatedVideoMemory as u64 };
+                kernel.push(Kernel::new(d.AdapterLuid));
                 let name = String::from_utf16_lossy(&d.Description);
                 names.push(format!("{} ({}, {} MB)", name.trim_end_matches('\0'), card.id, card.memory >> 20));
                 card
@@ -110,38 +115,101 @@ impl Cards {
         let mut query = PDH_HQUERY::default();
         let failed = unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) };
         if failed != 0 {
-            crate::log_once("gpu", &format!("the graphics card's load cannot be read: {failed:x}"));
-            return None;
+            crate::log_once("gpu", &format!("Windows' counters cannot be opened: {failed:x}"));
+            return Some(Cards { all, kernel, query, engines: None, used: None });
         }
         let add = |path: PCWSTR| {
             let mut c = PDH_HCOUNTER::default();
             let failed = unsafe { PdhAddEnglishCounterW(query, path, 0, &mut c) };
             if failed != 0 {
-                crate::log_once("gpu", &format!("the graphics card's load cannot be read: {failed:x}"));
+                crate::log_once("gpu", &format!("Windows' counters for graphics cards are missing: {failed:x}"));
             }
             (failed == 0).then_some(c)
         };
         let engines = add(w!("\\GPU Engine(*)\\Utilization Percentage"));
         let used = add(w!("\\GPU Adapter Memory(*)\\Dedicated Usage"));
         unsafe { PdhCollectQueryData(query) };
-        Some(Cards { all, query, engines, used })
+        Some(Cards { all, kernel, query, engines, used })
     }
 
     /// How busy the card that does the work is, and how full its memory.
-    fn read(&self) -> (Option<u32>, Option<u32>) {
+    fn read(&mut self) -> (Option<u32>, Option<u32>) {
+        let loads: Vec<_> = self.kernel.iter_mut().map(Kernel::load).collect();
         let failed = unsafe { PdhCollectQueryData(self.query) };
         if failed != 0 {
-            crate::log_once("gpu read", &format!("the graphics card's load cannot be read now: {failed:x}"));
-            return (None, None);
+            crate::log_once("gpu read", &format!("Windows' counters cannot be read: {failed:x}"));
         }
-        let used = self.used.map(values).unwrap_or_default();
+        let counted = |c: Option<PDH_HCOUNTER>| c.filter(|_| failed == 0).map(values).unwrap_or_default();
+        let (mut used, engines) = (counted(self.used), counted(self.engines));
+        // The counters are broken or switched off on some PCs.
+        let by = if used.iter().any(|u| u.1 > 0.0) { "counters" } else { "the kernel" };
+        if by == "the kernel" {
+            let ask = |(c, k): (&Card, &Kernel)| Some((format!("luid_{}phys_0", c.id), k.used()? as f64));
+            used = self.all.iter().zip(&self.kernel).filter_map(ask).collect();
+        }
         let Some((card, vram)) = working_card(&self.all, &used) else {
             crate::log_once("gpu none", &format!("Windows does not say which graphics card works: {used:?}"));
             return (None, None);
         };
-        let gpu = self.engines.map(values).and_then(|v| busiest_engine(&v, &card.id));
-        crate::log_once("gpu first", &format!("load read from {}: {gpu:?}% busy, {vram:?}% of its memory; in use: {used:?}", card.id));
-        (gpu, vram)
+        let own = self.all.iter().position(|c| c == card).and_then(|i| loads[i]);
+        let gpu = busiest_engine(&engines, &card.id);
+        crate::log_once("gpu first", &format!("load of {} by {by}: busy {gpu:?} or {own:?}, memory {vram:?}; in use: {used:?}", card.id));
+        (gpu.or(own), vram)
+    }
+}
+
+/// One card, asked the way Task Manager does. It needs none of the counters,
+/// which are easily damaged, but Microsoft only documents it for drivers.
+struct Kernel {
+    card: LUID,
+    /// How long each engine had run, when last asked.
+    ran: Vec<i64>,
+    asked: Instant,
+}
+
+impl Kernel {
+    fn new(card: LUID) -> Kernel {
+        let mut k = Kernel { card, ran: Vec::new(), asked: Instant::now() };
+        k.load();
+        k
+    }
+
+    fn ask(&self, what: D3DKMT_QUERYSTATISTICS_TYPE, about: D3DKMT_QUERYSTATISTICS_0) -> Option<D3DKMT_QUERYSTATISTICS_RESULT> {
+        let mut q = D3DKMT_QUERYSTATISTICS { Type: what, AdapterLuid: self.card, Anonymous: about, ..Default::default() };
+        // It writes the answer into the question.
+        unsafe { D3DKMTQueryStatistics(&raw mut q) }.is_ok().then_some(q.QueryResult)
+    }
+
+    /// The numbers of memory segments and engines.
+    fn parts(&self) -> Option<(u32, u32)> {
+        let a = unsafe { self.ask(D3DKMT_QUERYSTATISTICS_ADAPTER, Default::default())?.AdapterInformation };
+        Some((a.NbSegments, a.NodeCount))
+    }
+
+    /// Bytes in use of the card's own memory.
+    fn used(&self) -> Option<u64> {
+        let segment = |i: u32| {
+            let about = D3DKMT_QUERYSTATISTICS_0 { QuerySegment: D3DKMT_QUERYSTATISTICS_QUERY_SEGMENT { SegmentId: i } };
+            Some(unsafe { self.ask(D3DKMT_QUERYSTATISTICS_SEGMENT, about)?.SegmentInformation })
+        };
+        // An aperture is the PC's memory, seen by the card.
+        let own = (0..self.parts()?.0).filter_map(segment).filter(|s| s.Aperture == 0);
+        Some(own.map(|s| s.BytesResident).sum())
+    }
+
+    /// How busy the busiest engine was since this was last asked.
+    fn load(&mut self) -> Option<u32> {
+        let engine = |i: u32| {
+            let about = D3DKMT_QUERYSTATISTICS_0 { QueryNode: D3DKMT_QUERYSTATISTICS_QUERY_NODE { NodeId: i } };
+            Some(unsafe { self.ask(D3DKMT_QUERYSTATISTICS_NODE, about)?.NodeInformation.GlobalInformation.RunningTime })
+        };
+        let ran: Vec<i64> = (0..self.parts()?.1).map_while(engine).collect();
+        let busiest = ran.iter().zip(&self.ran).map(|(now, was)| now - was).max();
+        // Counted in steps of 100 ns.
+        let passed = self.asked.elapsed().as_nanos() as f64 / 100.0;
+        self.asked = Instant::now();
+        self.ran = ran;
+        busiest.and_then(|b| percent(b as f64, passed))
     }
 }
 
@@ -184,10 +252,14 @@ mod tests {
             assert!(s.cpu.is_some_and(|p| p <= 100) && s.ram.is_some_and(|p| (1..=100).contains(&p)));
             std::thread::sleep(Duration::from_millis(300));
         }
-        if let Some(c) = &m.cards {
+        if let Some(c) = &mut m.cards {
             println!("{:?}, counters {:?} {:?}", c.all, c.engines, c.used);
             println!("{:?}", c.engines.map(values).unwrap_or_default().iter().take(4).collect::<Vec<_>>());
             println!("{:?}", c.used.map(values));
+            for k in &mut c.kernel {
+                println!("kernel: parts {:?}, used {:?}, load {:?}, ran {:?}", k.parts(), k.used(), k.load(), k.ran);
+                assert!(k.parts().is_some() && k.used().is_some() && k.load().is_some());
+            }
         }
     }
 
