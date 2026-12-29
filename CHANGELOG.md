@@ -1,7 +1,8 @@
 # Changelog
 
-## 0.6.5
+## 0.7.0
 
+- **Themes:** give the whole app your own colors. Open the Luma OVR tab in the SteamVR dashboard and press **Theme** to pick one of eight looks, including purple, or mix your own accent and glass with sliders.
 - **Pictures:** the picture frame no longer pops up when your hands only happen to look like the gesture, and it goes away about twice as fast when you stop.
 
 ## 0.6.4
