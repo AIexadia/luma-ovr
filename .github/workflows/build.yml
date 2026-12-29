@@ -37,6 +37,39 @@ jobs:
           cp third_party/openvr/LICENSE "$out/licenses/OpenVR.txt"
           cp assets/fonts/Figtree-OFL.txt "$out/licenses/Figtree.txt"
           cp assets/fonts/Sora-OFL.txt "$out/licenses/Sora.txt"
+      # What a friend gets must be exactly that folder, and nothing of whoever packs it.
+      - name: Try the script that packs the app for a friend
+        shell: pwsh
+        run: |
+          $app = Join-Path $env:RUNNER_TEMP "My [test] app's & folder"
+          Copy-Item -Recurse 'dist/VR Overlay' -Destination $app
+          Copy-Item 'tools/Pack for a friend.cmd' -Destination $app
+          $cmd = Join-Path $app 'Pack for a friend.cmd'
+          $zip = Join-Path $app 'VR Overlay for a friend.zip'
+          foreach ($f in 'settings.json', 'settings.tmp', 'log.txt', 'voice/model.onnx', 'input/mine.json') {
+            $null = New-Item -Force -Path (Join-Path $app $f) -Value 'private'
+          }
+          $running = [IO.File]::Open((Join-Path $app 'VR Overlay.exe'), 'Open', 'Read', 'Read')
+          foreach ($try in 1, 2) {
+            $null | & $cmd
+            if ($LASTEXITCODE) { throw "it failed with $LASTEXITCODE" }
+          }
+          $running.Dispose()
+          $out = Join-Path $env:RUNNER_TEMP 'unzipped'
+          [IO.Compression.ZipFile]::ExtractToDirectory($zip, $out)
+          $list = { param($d) Get-ChildItem -LiteralPath $d -Recurse -File | ForEach-Object { "$([IO.Path]::GetRelativePath($d, $_.FullName)) $((Get-FileHash -LiteralPath $_.FullName).Hash)" } | Sort-Object }
+          $theirs = & $list (Join-Path $out 'VR Overlay')
+          $theirs
+          Get-Content (Join-Path $out 'VR Overlay/Read me first.txt') -TotalCount 5
+          $extra = Compare-Object (& $list (Resolve-Path 'dist/VR Overlay').Path) $theirs
+          if (@($extra).Count -ne 1 -or $extra.InputObject -notlike 'Read me first.txt *') { $extra | Out-String; throw 'the zip is not what it should be' }
+          if (Get-ChildItem -LiteralPath $app -Filter *.part) { throw 'a leftover' }
+          $old = (Get-FileHash -LiteralPath $zip).Hash
+          Remove-Item -LiteralPath (Join-Path $app 'openvr_api.dll')
+          $null | & $cmd
+          if ($LASTEXITCODE -ne 1) { throw 'a missing file went unnoticed' }
+          if ((Get-FileHash -LiteralPath $zip).Hash -ne $old) { throw 'the last good zip was lost' }
+          exit 0
       # One rolling test build, replaced on every push, so old ones never pile up.
       - name: Publish the test build
         if: github.ref == 'refs/heads/first-screen'

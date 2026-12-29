@@ -188,6 +188,13 @@ to make your own: pick a key, then change what it types, swap it with another,
 make it wider or narrower, split it in two or remove it. AltGr gives the third
 character of a key, as on real keyboards of those layouts.
 
+## Send it to a friend
+
+Put `tools/Pack for a friend.cmd` beside `VR Overlay.exe` and double-click it. It
+makes `VR Overlay for a friend.zip` there, with only the app's own files and a
+short read me. Your settings, layouts and log stay out of it, and each run
+replaces the last zip.
+
 ## Build it
 
 `cargo build --release` on Windows. `cargo run --example preview` draws the
