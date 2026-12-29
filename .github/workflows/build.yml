@@ -40,13 +40,16 @@ jobs:
           cp assets/fonts/Figtree-OFL.txt "$out/licenses/Figtree.txt"
           cp assets/fonts/Sora-OFL.txt "$out/licenses/Sora.txt"
       # One rolling test build, replaced on every push, so old ones never pile up.
-      - name: Publish the test build
+      # A draft, so that visitors only see real releases.
+      - name: Keep the test build
         if: github.ref == 'refs/heads/first-screen'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd dist && 7z a -tzip ../Luma-OVR.zip "Luma OVR")
-          gh release delete test-build --cleanup-tag --yes || true
-          gh release create test-build Luma-OVR.zip --prerelease --target "$GITHUB_SHA" \
-            --title "Test build" --notes "Unzip, start SteamVR, then run Luma OVR.exe."
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name == "test-build") | .id' |
+            while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"; done
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/test-build" || true
+          gh release create test-build Luma-OVR.zip --draft --target "$GITHUB_SHA" \
+            --title "Automatic test build" --notes "Made on every change. Only people who work on the app see this."
