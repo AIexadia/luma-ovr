@@ -1,4 +1,4 @@
-# VR Overlay
+# Luma OVR
 
 Your Windows desktop, single windows, a keyboard and a wrist menu, floating
 inside any SteamVR game. Free, open source, nothing to install.
@@ -6,7 +6,7 @@ inside any SteamVR game. Free, open source, nothing to install.
 ## Use it
 
 1. Unzip the folder anywhere and start SteamVR.
-2. Run `VR Overlay.exe`.
+2. Run `Luma OVR.exe`.
 3. Point at the screen with a controller.
 
 | | Index | Touch | Vive wand |
@@ -26,7 +26,7 @@ To zoom what is on a screen, point at it with both hands, hold both triggers and
 move them apart or together, like two fingers on a phone. That works in programs
 that understand touch, such as browsers, photos and maps.
 
-If you lose the screen, open the SteamVR dashboard, choose the VR Overlay tab
+If you lose the screen, open the SteamVR dashboard, choose the Luma OVR tab
 and press **Bring all here**.
 
 ### Screens
@@ -139,7 +139,7 @@ The gesture needs controllers that sense fingers, such as Index. With any
 controller, **Take picture** in the dashboard tab opens the frame too; close
 the dashboard and hold up both hands.
 
-Pictures are saved as PNG in `Pictures\VR Overlay`. In `settings.json`,
+Pictures are saved as PNG in `Pictures\Luma OVR`. In `settings.json`,
 `photo_folder` changes that, `photo_gesture` turns the gesture off, and
 `photo_left_eye` takes pictures from the left eye instead of the right.
 
@@ -190,10 +190,10 @@ character of a key, as on real keyboards of those layouts.
 
 ## Send it to a friend
 
-Put `tools/Pack for a friend.cmd` beside `VR Overlay.exe` and double-click it. It
-makes `VR Overlay for a friend.zip` there, with only the app's own files and a
-short read me. Your settings, layouts and log stay out of it, and each run
-replaces the last zip.
+Put `tools/Pack for a friend.cmd` beside `Luma OVR.exe` and double-click it. It
+makes a zip such as `Builds\Luma OVR 0.6.1.zip` there, named after the app's
+version, with only the app's own files and a short read me. Your settings,
+layouts and log stay out of it. Packing the same version again replaces its zip.
 
 ## Build it
 

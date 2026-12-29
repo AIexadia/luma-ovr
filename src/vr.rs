@@ -7,16 +7,18 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::Path;
 use std::time::Instant;
 use sys::ETrackedDeviceProperty as Prop;
-use vr_overlay::photo::Palm;
-use vr_overlay::space::Pose;
-use vr_overlay::stage::{HandInput, Shown, Tab};
-use vr_overlay::widget::{tracker_label, Device};
+use luma_ovr::photo::Palm;
+use luma_ovr::space::Pose;
+use luma_ovr::stage::{HandInput, Shown, Tab};
+use luma_ovr::widget::{tracker_label, Device};
 
 /// Positions are kept in the tracking system's own room coordinates. Those do
 /// not change when the play space is recentred or dragged, so screens stay put.
 const ROOM: sys::ETrackingUniverseOrigin::Type = sys::ETrackingUniverseOrigin::ETrackingUniverseOrigin_TrackingUniverseRawAndUncalibrated;
 
 const DEVICES: usize = 64;
+/// Still the app's first name. SteamVR remembers by it whether to start the
+/// app, and nobody gets to see it.
 const APP_KEY: &str = "aiexadia.vr-overlay";
 
 pub type Handle = u64;
@@ -126,12 +128,12 @@ impl Vr {
     }
 
     /// The eye pictures are taken from, for a head at `head`.
-    pub fn eye(&self, head: Pose, left: bool) -> vr_overlay::photo::Eye {
+    pub fn eye(&self, head: Pose, left: bool) -> luma_ovr::photo::Eye {
         let eye = if left { sys::EVREye::EVREye_Eye_Left } else { sys::EVREye::EVREye_Eye_Right };
         unsafe {
             let at = call!(self.system, GetEyeToHeadTransform, eye);
             let p = call!(self.system, GetProjectionMatrix, eye, 0.05, 100.0);
-            vr_overlay::photo::Eye { pose: head.then(Pose::from_rows(&at.m)), projection: glam::Mat4::from_cols_array_2d(&p.m).transpose() }
+            luma_ovr::photo::Eye { pose: head.then(Pose::from_rows(&at.m)), projection: glam::Mat4::from_cols_array_2d(&p.m).transpose() }
         }
     }
 
@@ -638,7 +640,7 @@ pub fn lay_beam(o: &Overlay, from: Vec3, to: Vec3, eye: Vec3, thickness: f32) {
     o.width(length);
     // The picture is 16 times as long as it is tall.
     o.pixel_aspect(length / 16.0 / thickness);
-    o.place(vr_overlay::space::beam_pose(from, to, eye));
+    o.place(luma_ovr::space::beam_pose(from, to, eye));
 }
 
 #[cfg(test)]

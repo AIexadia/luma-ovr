@@ -4,10 +4,10 @@
     {
       "app_key": "aiexadia.vr-overlay",
       "launch_type": "binary",
-      "binary_path_windows": "VR Overlay.exe",
+      "binary_path_windows": "Luma OVR.exe",
       "is_dashboard_overlay": true,
       "strings": {
-        "en_us": { "name": "VR Overlay", "description": "Your desktop, inside SteamVR" }
+        "en_us": { "name": "Luma OVR", "description": "Your desktop, inside SteamVR" }
       }
     }
   ]

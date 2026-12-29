@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
-use vr_overlay::messages::{is_discord, sender, Access, Inbox, Message, SharedInbox};
-use vr_overlay::wrist::Clock;
+use luma_ovr::messages::{is_discord, sender, Access, Inbox, Message, SharedInbox};
+use luma_ovr::wrist::Clock;
 use windows::core::{Result, PCWSTR};
 use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_ITIME};
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -168,7 +168,7 @@ mod tests {
     #[ignore]
     fn a_real_notification_arrives() {
         let key = |id: &str| format!("HKCU\\Software\\Classes\\AppUserModelId\\{id}");
-        let apps = [("VrOverlay.Test.Discord", "Discord test"), ("VrOverlay.Test.Other", "Other test")];
+        let apps = [("LumaOvr.Test.Discord", "Discord test"), ("LumaOvr.Test.Other", "Other test")];
         for (id, name) in apps {
             let ok = std::process::Command::new("reg").args(["add", &key(id), "/v", "DisplayName", "/d", name, "/f"]).status();
             assert!(ok.unwrap().success());
@@ -196,7 +196,7 @@ mod tests {
         println!("Windows lists {:?}: {:?}", all.Size(), all.into_iter().map(|n| (app_name(&n), words(&n))).collect::<Vec<_>>());
         let b = inbox.lock().unwrap().clone();
         println!("{b:?}");
-        inbox.lock().unwrap().choose(vr_overlay::messages::Choice { all: true, ..Default::default() });
+        inbox.lock().unwrap().choose(luma_ovr::messages::Choice { all: true, ..Default::default() });
         std::thread::sleep(Duration::from_secs(2));
         let all = inbox.lock().unwrap().clone();
         for (id, _) in apps {

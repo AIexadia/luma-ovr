@@ -5,11 +5,11 @@ use crate::camera::Mirror;
 use crate::gfx::{Gfx, Target};
 use crate::vr::{Overlay, Vr};
 use glam::Vec3;
-use vr_overlay::photo::Eye;
-use vr_overlay::scope::{lens, Look, Steady, Wish};
-use vr_overlay::space::Pose;
-use vr_overlay::stage::ZOOM_SORT;
-use vr_overlay::ui::gesture::tag;
+use luma_ovr::photo::Eye;
+use luma_ovr::scope::{lens, Look, Steady, Wish};
+use luma_ovr::space::Pose;
+use luma_ovr::stage::ZOOM_SORT;
+use luma_ovr::ui::gesture::tag;
 
 /// Frames SteamVR gets to fill its picture after it is first asked for.
 const FILL: u32 = 3;
@@ -41,10 +41,10 @@ pub struct Spyglass {
 
 impl Spyglass {
     pub fn new(vr: &Vr) -> Result<Spyglass, String> {
-        let window = vr.create_overlay("vr-overlay.zoom", "VR Overlay zoom")?;
+        let window = vr.create_overlay("luma-ovr.zoom", "Luma OVR zoom")?;
         window.each_eye_its_half();
         window.sort(ZOOM_SORT);
-        let tag = vr.create_overlay("vr-overlay.zoom.tag", "VR Overlay zoom")?;
+        let tag = vr.create_overlay("luma-ovr.zoom.tag", "Luma OVR zoom")?;
         tag.sort(ZOOM_SORT + 1);
         Ok(Spyglass { window, tag, target: None, open: None, tagged: None, tag_left: 0.0 })
     }
@@ -155,7 +155,7 @@ mod tests {
         let wish = Wish::default();
         let head = Some(Pose::IDENTITY);
         let accent = [255, 106, 69];
-        let shown = || seen(|s| s.visible.iter().any(|h| s.names[h] == "vr-overlay.zoom"));
+        let shown = || seen(|s| s.visible.iter().any(|h| s.names[h] == "luma-ovr.zoom"));
 
         // SteamVR has no picture to give: say so, and do not try for ever.
         wish.look.set(Some(Look::default()));

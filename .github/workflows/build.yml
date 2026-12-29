@@ -27,13 +27,13 @@ jobs:
       - name: Lay out the folder people unzip
         shell: bash
         run: |
-          out="dist/VR Overlay"
+          out="dist/Luma OVR"
           mkdir -p "$out/input" "$out/licenses"
-          cp target/release/vr-overlay.exe "$out/VR Overlay.exe"
+          cp target/release/luma-ovr.exe "$out/Luma OVR.exe"
           cp third_party/openvr/openvr_api.dll "$out/"
           cp assets/input/*.json "$out/input/"
           cp assets/app.vrmanifest "$out/"
-          cp LICENSE "$out/licenses/VR Overlay.txt"
+          cp LICENSE "$out/licenses/Luma OVR.txt"
           cp third_party/openvr/LICENSE "$out/licenses/OpenVR.txt"
           cp assets/fonts/Figtree-OFL.txt "$out/licenses/Figtree.txt"
           cp assets/fonts/Sora-OFL.txt "$out/licenses/Sora.txt"
@@ -42,14 +42,15 @@ jobs:
         shell: pwsh
         run: |
           $app = Join-Path $env:RUNNER_TEMP "My [test] app's & folder"
-          Copy-Item -Recurse 'dist/VR Overlay' -Destination $app
+          Copy-Item -Recurse 'dist/Luma OVR' -Destination $app
           Copy-Item 'tools/Pack for a friend.cmd' -Destination $app
           $cmd = Join-Path $app 'Pack for a friend.cmd'
-          $zip = Join-Path $app 'VR Overlay for a friend.zip'
-          foreach ($f in 'settings.json', 'settings.tmp', 'log.txt', 'voice/model.onnx', 'input/mine.json') {
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $zip = Join-Path $app "Builds/Luma OVR $version.zip"
+          foreach ($f in 'settings.json', 'settings.tmp', 'log.txt', 'voice/model.onnx', 'input/mine.json', 'Builds/Luma OVR 0.1.0.zip') {
             $null = New-Item -Force -Path (Join-Path $app $f) -Value 'private'
           }
-          $running = [IO.File]::Open((Join-Path $app 'VR Overlay.exe'), 'Open', 'Read', 'Read')
+          $running = [IO.File]::Open((Join-Path $app 'Luma OVR.exe'), 'Open', 'Read', 'Read')
           foreach ($try in 1, 2) {
             $null | & $cmd
             if ($LASTEXITCODE) { throw "it failed with $LASTEXITCODE" }
@@ -58,12 +59,13 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'unzipped'
           [IO.Compression.ZipFile]::ExtractToDirectory($zip, $out)
           $list = { param($d) Get-ChildItem -LiteralPath $d -Recurse -File | ForEach-Object { "$([IO.Path]::GetRelativePath($d, $_.FullName)) $((Get-FileHash -LiteralPath $_.FullName).Hash)" } | Sort-Object }
-          $theirs = & $list (Join-Path $out 'VR Overlay')
+          $theirs = & $list (Join-Path $out 'Luma OVR')
           $theirs
-          Get-Content (Join-Path $out 'VR Overlay/Read me first.txt') -TotalCount 5
-          $extra = Compare-Object (& $list (Resolve-Path 'dist/VR Overlay').Path) $theirs
+          Get-Content (Join-Path $out 'Luma OVR/Read me first.txt') -TotalCount 5
+          $extra = Compare-Object (& $list (Resolve-Path 'dist/Luma OVR').Path) $theirs
           if (@($extra).Count -ne 1 -or $extra.InputObject -notlike 'Read me first.txt *') { $extra | Out-String; throw 'the zip is not what it should be' }
-          if (Get-ChildItem -LiteralPath $app -Filter *.part) { throw 'a leftover' }
+          $made = @(Get-ChildItem -LiteralPath (Join-Path $app 'Builds')).Name
+          if ("$made" -ne "Luma OVR 0.1.0.zip Luma OVR $version.zip") { throw "in Builds: $made" }
           $old = (Get-FileHash -LiteralPath $zip).Hash
           Remove-Item -LiteralPath (Join-Path $app 'openvr_api.dll')
           $null | & $cmd
@@ -77,7 +79,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd dist && 7z a -tzip ../VR-Overlay.zip "VR Overlay")
+          (cd dist && 7z a -tzip ../Luma-OVR.zip "Luma OVR")
           gh release delete test-build --cleanup-tag --yes || true
-          gh release create test-build VR-Overlay.zip --prerelease --target "$GITHUB_SHA" \
-            --title "Test build" --notes "Unzip, start SteamVR, then run VR Overlay.exe."
+          gh release create test-build Luma-OVR.zip --prerelease --target "$GITHUB_SHA" \
+            --title "Test build" --notes "Unzip, start SteamVR, then run Luma OVR.exe."

@@ -14,21 +14,21 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
-use vr_overlay::chatbox::Caption;
-use vr_overlay::config::{Config, ScreenConfig, Source};
-use vr_overlay::media::SharedDeck;
-use vr_overlay::stats::SharedGauge;
-use vr_overlay::paste::News;
-use vr_overlay::pointer::to_absolute;
-use vr_overlay::scope::SharedWish;
-use vr_overlay::stage::{Button, Desktop, Frame, Layer, Shown, Stage};
-use vr_overlay::ui::{self, Dashboard, Panel};
-use vr_overlay::gesture::Gesture;
-use vr_overlay::keyboard::Keyboard;
-use vr_overlay::messages::SharedInbox;
-use vr_overlay::wrist::Wrist;
-use vr_overlay::voice::SharedVoice;
-use vr_overlay::widget::{Key, Mods, Widget};
+use luma_ovr::chatbox::Caption;
+use luma_ovr::config::{Config, ScreenConfig, Source};
+use luma_ovr::media::SharedDeck;
+use luma_ovr::stats::SharedGauge;
+use luma_ovr::paste::News;
+use luma_ovr::pointer::to_absolute;
+use luma_ovr::scope::SharedWish;
+use luma_ovr::stage::{Button, Desktop, Frame, Layer, Shown, Stage};
+use luma_ovr::ui::{self, Dashboard, Panel};
+use luma_ovr::gesture::Gesture;
+use luma_ovr::keyboard::Keyboard;
+use luma_ovr::messages::SharedInbox;
+use luma_ovr::wrist::Wrist;
+use luma_ovr::voice::SharedVoice;
+use luma_ovr::widget::{Key, Mods, Widget};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1};
 
@@ -424,7 +424,7 @@ impl App {
                 crate::log(&e);
             }
         }
-        let (dashboard, thumb) = vr.create_dashboard("vr-overlay.dashboard", "VR Overlay", Dashboard::SIZE)?;
+        let (dashboard, thumb) = vr.create_dashboard("luma-ovr.dashboard", "Luma OVR", Dashboard::SIZE)?;
         thumb.picture(&ui::app_icon(config.accent))?;
         let quads = HashMap::from([(Layer::Dashboard, Quad::new(dashboard))]);
         // The wrist menu writes the song here, and the keyboard tells VRChat.
@@ -551,8 +551,8 @@ impl App {
         Ok(match self.quads.entry(layer) {
             Entry::Occupied(q) => q.into_mut(),
             Entry::Vacant(v) => {
-                let key = format!("vr-overlay.{layer:?}").to_lowercase().replace(['(', ')'], "-");
-                let overlay = self.vr.create_overlay(&key, "VR Overlay")?;
+                let key = format!("luma-ovr.{layer:?}").to_lowercase().replace(['(', ')'], "-");
+                let overlay = self.vr.create_overlay(&key, "Luma OVR")?;
                 v.insert(Quad::new(overlay))
             }
         })
@@ -665,14 +665,14 @@ mod tests {
     use super::*;
     use crate::vr::fake::{self, seen};
     use glam::{Quat, Vec3};
-    use vr_overlay::space::Pose;
+    use luma_ovr::space::Pose;
 
     /// The whole app with real graphics and windows, and a pretend SteamVR.
     #[test]
     fn runs_from_start_to_finish() {
         let _alone = fake::alone();
         crate::window::stay_ready();
-        let folder = std::env::temp_dir().join(format!("vr-overlay-run-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("luma-ovr-run-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let mut config = Config::default();
         let windows = window::all();
@@ -699,13 +699,13 @@ mod tests {
         let now = shown();
         println!("shown: {now:?}");
         let has = |list: &[String], name: &str| list.iter().any(|n| n.starts_with(name) && !n.ends_with(" x0"));
-        assert!(has(&now, "vr-overlay.widget-0-"), "keyboard");
-        assert!(has(&now, "vr-overlay.beam-1-") && has(&now, "vr-overlay.dot-1-"), "pointer");
+        assert!(has(&now, "luma-ovr.widget-0-"), "keyboard");
+        assert!(has(&now, "luma-ovr.beam-1-") && has(&now, "luma-ovr.dot-1-"), "pointer");
         assert!(now.iter().all(|n| !n.ends_with(" x0")), "something is shown without a picture");
-        assert!(seen(|s| s.textures.iter().any(|(h, n)| s.names[h] == "vr-overlay.dashboard" && *n > 0)));
+        assert!(seen(|s| s.textures.iter().any(|(h, n)| s.names[h] == "luma-ovr.dashboard" && *n > 0)));
         seen(|s| s.hand = None);
         (0..5).for_each(|_| app.tick().unwrap());
-        assert!(!has(&shown(), "vr-overlay.beam"));
+        assert!(!has(&shown(), "luma-ovr.beam"));
 
         // What it costs while someone just plays, with the screens up.
         std::thread::sleep(Duration::from_millis(300));

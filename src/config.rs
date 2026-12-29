@@ -146,7 +146,7 @@ pub struct Config {
     pub photo_gesture: bool,
     /// Take pictures from the left eye instead of the right.
     pub photo_left_eye: bool,
-    /// Where pictures go. Empty means "VR Overlay" in the Pictures folder.
+    /// Where pictures go. Empty means "Luma OVR" in the Pictures folder.
     pub photo_folder: String,
     pub screens: Vec<ScreenConfig>,
     pub layouts: Vec<Option<Vec<ScreenConfig>>>,
@@ -229,7 +229,7 @@ mod tests {
     }
 
     fn with_file(name: &str, test: impl Fn(&dyn Fn(&str) -> Config, &Path)) {
-        let dir = std::env::temp_dir().join(format!("vr-overlay-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("luma-ovr-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("settings.json");
         let load = |text: &str| {

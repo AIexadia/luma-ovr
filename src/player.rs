@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use vr_overlay::media::{Press, SharedDeck, Song, COVER};
+use luma_ovr::media::{Press, SharedDeck, Song, COVER};
 use windows::core::{Interface, Result};
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager,

@@ -1,6 +1,6 @@
 {
   "controller_type": "vive_controller",
-  "name": "VR Overlay defaults",
+  "name": "Luma OVR defaults",
   "description": "",
   "bindings": {
     "/actions/base": {

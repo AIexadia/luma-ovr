@@ -1,6 +1,6 @@
 //! Sends mouse input to Windows.
 
-use vr_overlay::stage::Button;
+use luma_ovr::stage::Button;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 

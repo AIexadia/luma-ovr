@@ -1,7 +1,7 @@
 //! Finds other programs' windows, shows them and brings them to the front.
 
 use crate::gfx::{Gfx, Target};
-use vr_overlay::config::Source;
+use luma_ovr::config::Source;
 use windows::core::{factory, h, Interface, Result, BOOL, PWSTR};
 use windows::Foundation::Metadata::ApiInformation;
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};

@@ -10,8 +10,8 @@ use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::IDXGIAdapter1;
-use vr_overlay::cursor::CursorImage;
-use vr_overlay::scope::{Lens, Look};
+use luma_ovr::cursor::CursorImage;
+use luma_ovr::scope::{Lens, Look};
 
 const SHADER: &str = r#"
 cbuffer C : register(b0) { float2 size; float radius; uint turn; float4 photo[3]; float4 hole; float4 lens; };
@@ -444,7 +444,7 @@ fn full(size: (u32, u32)) -> D3D11_VIEWPORT {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use vr_overlay::cursor;
+    use luma_ovr::cursor;
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 
     pub fn read(g: &Gfx, t: &Target) -> Vec<[u8; 4]> {

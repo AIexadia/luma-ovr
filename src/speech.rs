@@ -328,7 +328,7 @@ mod tests {
 
     #[test]
     fn a_download_that_is_not_what_was_tested_leaves_nothing_behind() {
-        let folder = std::env::temp_dir().join(format!("vr-overlay-voice-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("luma-ovr-voice-{}", std::process::id()));
         let e = install(&folder, |_| Ok(&b"not an archive"[..]), |_| true).unwrap_err();
         println!("{e}");
         assert!(!folder.exists() && !folder.with_extension("part").exists());

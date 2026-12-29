@@ -3,16 +3,16 @@
 use glam::{Mat3, Quat, Vec2, Vec3};
 use std::collections::HashMap;
 use tiny_skia::Pixmap;
-use vr_overlay::config::{Config, ScreenConfig, Source};
-use vr_overlay::place::{Anchor, Placement};
-use vr_overlay::space::Pose;
-use vr_overlay::stage::*;
-use vr_overlay::ui::{Action, Dashboard, Panel, Picker, Settings, Stays, Toolbar, View};
-use vr_overlay::gesture::Gesture;
-use vr_overlay::keyboard::Keyboard as RealKeyboard;
-use vr_overlay::space::{hit_curved, Ray};
-use vr_overlay::widget::*;
-use vr_overlay::wrist::{Clock, Wrist};
+use luma_ovr::config::{Config, ScreenConfig, Source};
+use luma_ovr::place::{Anchor, Placement};
+use luma_ovr::space::Pose;
+use luma_ovr::stage::*;
+use luma_ovr::ui::{Action, Dashboard, Panel, Picker, Settings, Stays, Toolbar, View};
+use luma_ovr::gesture::Gesture;
+use luma_ovr::keyboard::Keyboard as RealKeyboard;
+use luma_ovr::space::{hit_curved, Ray};
+use luma_ovr::widget::*;
+use luma_ovr::wrist::{Clock, Wrist};
 
 const DT: f32 = 1.0 / 90.0;
 const SCREEN: Layer = Layer::Screen(1);
@@ -66,7 +66,7 @@ impl Desktop for Pc {
     fn paste_to_game(&mut self) {
         self.did.push("paste".into());
     }
-    fn paste_news(&self) -> vr_overlay::paste::News {
+    fn paste_news(&self) -> luma_ovr::paste::News {
         Default::default()
     }
     fn start_with_steamvr(&mut self, on: bool) -> Result<(), String> {
@@ -240,7 +240,7 @@ impl Sim {
         // Enough of the real one for finding buttons.
         let screens = self.stage.config().screens;
         let stays = screens.first().map(|s| Stays::from(&s.anchor)).unwrap_or_default();
-        let choice = |s: &Source| vr_overlay::ui::Choice { title: s.title(), detail: String::new(), monitor: false, used: false };
+        let choice = |s: &Source| luma_ovr::ui::Choice { title: s.title(), detail: String::new(), monitor: false, used: false };
         View { choices: self.pc.sources.iter().map(choice).collect(), stays, ..View::default() }
     }
 

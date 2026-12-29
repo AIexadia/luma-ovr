@@ -6,8 +6,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use vr_overlay::speech::{self, Engine};
-use vr_overlay::voice::{Listener, Phase, SharedVoice, Voice, Wish, RATE};
+use luma_ovr::speech::{self, Engine};
+use luma_ovr::voice::{Listener, Phase, SharedVoice, Voice, Wish, RATE};
 use windows::core::{w, Result, HSTRING};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Networking::WinInet::*;
@@ -279,11 +279,11 @@ impl Drop for Download {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vr_overlay::voice::Heard;
+    use luma_ovr::voice::Heard;
 
     #[test]
     fn waits_for_a_microphone_and_the_model_without_doing_anything() {
-        let app = std::env::temp_dir().join(format!("vr-overlay-ears-{}", std::process::id()));
+        let app = std::env::temp_dir().join(format!("luma-ovr-ears-{}", std::process::id()));
         let voice = open(&app);
         assert_eq!(voice.phase(), Phase::Missing);
         assert!(!app.exists(), "nothing is written until someone asks");

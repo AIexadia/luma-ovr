@@ -49,6 +49,6 @@ for name, c in controllers.items():
     if name != "vive_controller":
         base["skeleton"] = [{"output": f"{B}fingers_{h}", "path": f"/user/hand/{h}/input/skeleton/{h}"} for h in ("left", "right")]
     (here / f"{name}.json").write_text(json.dumps({
-        "controller_type": name, "name": "VR Overlay defaults", "description": "",
+        "controller_type": name, "name": "Luma OVR defaults", "description": "",
         "bindings": {"/actions/base": base,
                      "/actions/pointer": {"sources": pointer}}}, indent=2) + "\n")

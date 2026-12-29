@@ -7,12 +7,12 @@ use glam::{Quat, Vec2, Vec3};
 use std::ffi::{c_void, CStr};
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
-use vr_overlay::config::Config;
-use vr_overlay::photo::{pixels, window, Event, Frame, Framer, Hand};
-use vr_overlay::space::Pose;
-use vr_overlay::stage::HandInput;
-use vr_overlay::widget::Device;
-use vr_overlay::ui::photo::{self as art, Hint};
+use luma_ovr::config::Config;
+use luma_ovr::photo::{pixels, window, Event, Frame, Framer, Hand};
+use luma_ovr::space::Pose;
+use luma_ovr::stage::HandInput;
+use luma_ovr::widget::Device;
+use luma_ovr::ui::photo::{self as art, Hint};
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D11::{ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_TEXTURE2D_DESC};
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -106,7 +106,7 @@ impl Camera {
     pub fn new(vr: &Vr) -> Result<Camera, String> {
         // Over everything the app itself numbers.
         let make = |name: &str, sort: u32| {
-            let o = vr.create_overlay(&format!("vr-overlay.photo.{name}"), "VR Overlay camera")?;
+            let o = vr.create_overlay(&format!("luma-ovr.photo.{name}"), "Luma OVR camera")?;
             o.sort(100 + sort);
             Ok::<_, String>(o)
         };
@@ -320,12 +320,22 @@ impl Drop for Camera {
 }
 
 fn save(folder: &str, size: (u32, u32), data: Vec<u8>) -> Result<(), String> {
-    let folder = if folder.is_empty() { pictures()?.join("VR Overlay") } else { PathBuf::from(folder) };
+    let folder = if folder.is_empty() { usual(&pictures()?) } else { PathBuf::from(folder) };
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let size = tiny_skia::IntSize::from_wh(size.0, size.1).ok_or("empty picture")?;
     let png = tiny_skia::Pixmap::from_vec(data, size).ok_or("wrong picture size")?.encode_png().map_err(|e| e.to_string())?;
     let file = free_name(&folder);
     std::fs::write(&file, png).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// Where pictures go unless told otherwise. The folder from when the app was
+/// called VR Overlay gets the new name, so that they all stay together.
+fn usual(pictures: &Path) -> PathBuf {
+    let (old, new) = (pictures.join("VR Overlay"), pictures.join("Luma OVR"));
+    if old.is_dir() && !new.exists() {
+        let _ = std::fs::rename(&old, &new);
+    }
+    new
 }
 
 fn free_name(folder: &Path) -> PathBuf {
@@ -356,7 +366,7 @@ mod tests {
     #[test]
     fn pictures_are_saved_without_overwriting_each_other() {
         assert!(pictures().is_ok());
-        let dir = std::env::temp_dir().join(format!("vr-overlay-photos-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("luma-ovr-photos-{}", std::process::id()));
         for _ in 0..3 {
             save(&dir.to_string_lossy(), (2, 1), vec![200, 100, 50, 255, 0, 0, 0, 255]).unwrap();
         }
@@ -364,6 +374,18 @@ mod tests {
         assert_eq!(files.len(), 3);
         let p = tiny_skia::Pixmap::load_png(&files[0]).unwrap();
         assert_eq!(p.data(), [200, 100, 50, 255, 0, 0, 0, 255]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn earlier_pictures_move_along_with_the_name() {
+        let dir = std::env::temp_dir().join(format!("luma-ovr-usual-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("VR Overlay")).unwrap();
+        std::fs::write(dir.join("VR Overlay/a.png"), "a").unwrap();
+        assert!(usual(&dir).join("a.png").is_file() && !dir.join("VR Overlay").exists());
+        // With both there, neither is touched.
+        std::fs::create_dir_all(dir.join("VR Overlay")).unwrap();
+        assert!(usual(&dir).join("a.png").is_file() && dir.join("VR Overlay").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

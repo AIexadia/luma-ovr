@@ -2,7 +2,7 @@
 
 use crate::vr::Scene;
 use crate::{typing, window};
-use vr_overlay::paste::{Game, News, PasteKey, Paster};
+use luma_ovr::paste::{Game, News, PasteKey, Paster};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_V};

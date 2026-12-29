@@ -2,7 +2,7 @@
 //! wrist menu shows, and on a thread that gives way to everything else.
 
 use std::time::{Duration, Instant};
-use vr_overlay::stats::{busiest_engine, card_name, percent, SharedGauge, Stats};
+use luma_ovr::stats::{busiest_engine, card_name, percent, SharedGauge, Stats};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};

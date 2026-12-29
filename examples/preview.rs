@@ -1,8 +1,8 @@
 //! Saves pictures of the app's panels to ./preview, no headset needed.
 //! `cargo run --example preview -- icon` rewrites the app's icon instead.
-use vr_overlay::config::{Knob, ScreenConfig, Source};
-use vr_overlay::ui::{self, Action, Choice, Dashboard, Panel, Picker, Settings, Stays, Toolbar, Touch, View};
-use vr_overlay::widget::Status;
+use luma_ovr::config::{Knob, ScreenConfig, Source};
+use luma_ovr::ui::{self, Action, Choice, Dashboard, Panel, Picker, Settings, Stays, Toolbar, Touch, View};
+use luma_ovr::widget::Status;
 
 fn icon() {
     // An .ico file is a small table followed by ordinary PNGs.
@@ -76,9 +76,9 @@ fn main() {
 }
 
 fn keyboard() {
-    use vr_overlay::keys::{Line, Typing};
-    use vr_overlay::layout::Layout;
-    use vr_overlay::ui::keyboard::{Board, Mic, Mode, Page, Scene, Spot};
+    use luma_ovr::keys::{Line, Typing};
+    use luma_ovr::layout::Layout;
+    use luma_ovr::ui::keyboard::{Board, Mic, Mode, Page, Scene, Spot};
     let (keys, mut line) = (Layout::default().keys(), Line::default());
     let (typing, mut shifted, mut extras) = (Typing::default(), Typing::default(), Typing::default());
     let key = |x: f32, row: usize| keys.iter().position(|k| k.row == row && k.x <= x && x < k.x + k.w).unwrap();

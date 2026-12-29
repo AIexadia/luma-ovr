@@ -3,7 +3,7 @@
 
 use crate::gfx::{Gfx, Patch, Source, Target};
 use std::time::{Duration, Instant};
-use vr_overlay::cursor;
+use luma_ovr::cursor;
 use windows::core::{Interface, Result};
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;

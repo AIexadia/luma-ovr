@@ -36,7 +36,7 @@ mod window;
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("VR Overlay runs on Windows. Try `cargo run --example preview` to see its panels.");
+    eprintln!("Luma OVR runs on Windows. Try `cargo run --example preview` to see its panels.");
 }
 
 #[cfg(windows)]
@@ -45,7 +45,7 @@ mod start {
     use std::collections::HashSet;
     use std::io::Write;
     use std::panic::AssertUnwindSafe;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
     use windows::core::{w, HSTRING};
@@ -74,23 +74,32 @@ mod start {
     }
 
     fn say(message: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
-        unsafe { MessageBoxW(None, &HSTRING::from(message), w!("VR Overlay"), style | MB_SETFOREGROUND) }
+        unsafe { MessageBoxW(None, &HSTRING::from(message), w!("Luma OVR"), style | MB_SETFOREGROUND) }
     }
 
     fn folder() -> PathBuf {
         std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default()
     }
 
+    /// The app was called VR Overlay up to 0.6.0. Clears what a new version put
+    /// over an old one leaves behind.
+    fn tidy(folder: &Path) {
+        for old in ["VR Overlay.exe", "licenses/VR Overlay.txt"] {
+            let _ = std::fs::remove_file(folder.join(old));
+        }
+    }
+
     pub fn main() {
         let folder = folder();
         // One small log, replaced on every start.
         *LOG.lock().expect("nothing else is running yet") = std::fs::File::create(folder.join("log.txt")).ok();
-        log(&format!("VR Overlay {}", env!("CARGO_PKG_VERSION")));
+        log(&format!("Luma OVR {}", env!("CARGO_PKG_VERSION")));
         std::panic::set_hook(Box::new(|p| log(&format!("crash: {p}"))));
         unsafe {
+            // The first name, so that it also notices a copy from before the new one.
             let _one = CreateMutexW(None, true, w!("VrOverlayIsRunning"));
             if GetLastError() == ERROR_ALREADY_EXISTS {
-                say("VR Overlay is already running. Look for its tab in the SteamVR dashboard.", MB_ICONINFORMATION);
+                say("Luma OVR is already running. Look for its tab in the SteamVR dashboard.", MB_ICONINFORMATION);
                 return;
             }
             // Without this, scaled monitors report the wrong size.
@@ -99,9 +108,10 @@ mod start {
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
         }
         if !folder.join("input").join("actions.json").exists() {
-            say("Some of the app's files are missing. Unzip the whole folder first, then start VR Overlay from there.", MB_ICONWARNING);
+            say("Some of the app's files are missing. Unzip the whole folder first, then start Luma OVR from there.", MB_ICONWARNING);
             return;
         }
+        tidy(&folder);
         let inbox = crate::notify::watch();
         let deck = crate::player::watch();
         let gauge = crate::gauge::watch();
@@ -125,7 +135,7 @@ mod start {
             recent.retain(|t: &Instant| t.elapsed() < Duration::from_secs(60));
             recent.push(Instant::now());
             if recent.len() >= 3 {
-                say(&format!("VR Overlay had to stop.\n\n{e}\n\nDetails are in log.txt next to the app."), MB_ICONERROR);
+                say(&format!("Luma OVR had to stop.\n\n{e}\n\nDetails are in log.txt next to the app."), MB_ICONERROR);
                 return;
             }
             std::thread::sleep(Duration::from_secs(1));

@@ -1,6 +1,6 @@
 //! Types on the PC.
 
-use vr_overlay::widget::{Key, Mods};
+use luma_ovr::widget::{Key, Mods};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -140,7 +140,7 @@ mod tests {
         let (down, up) = k.split_at(k.len() / 2);
         assert!(down.iter().all(|k| !k.2) && up.iter().all(|k| k.2));
         assert!(k.iter().all(|k| k.1 != 0), "each has a scan code");
-        assert!(vr_overlay::shortcuts::KEYS.iter().all(|(_, vk)| press(VIRTUAL_KEY(*vk), Mods::default()).len() == 2));
+        assert!(luma_ovr::shortcuts::KEYS.iter().all(|(_, vk)| press(VIRTUAL_KEY(*vk), Mods::default()).len() == 2));
     }
 
     /// Ignored because it presses keys on the PC, and needs a desktop.
