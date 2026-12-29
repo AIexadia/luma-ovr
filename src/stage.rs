@@ -12,15 +12,16 @@ use crate::space::{beam_pose, hit_curved, hit_panel, hit_plane, Hit, Pose, Ray};
 use crate::update::{Now, Phase, SharedUpdates, Wish};
 use crate::ui::drag::{self, Label};
 use crate::ui::{self, mixing, Action, Mix, Mixer, Theme, Choice, Dashboard, Panel, Picker, Settings, Stays, Toolbar, Touch, View};
-use crate::widget::{Command, Device, Key, Mods, Pointer, Status, Widget, World};
+use crate::widget::{Bars, Command, Device, Key, Mods, Pointer, Status, Widget, World};
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
 use std::collections::HashMap;
 use tiny_skia::Pixmap;
 
 const TOOLBAR_WIDTH: f32 = 0.74;
 const SETTINGS_WIDTH: f32 = 0.46;
-/// How far to the right of the screen's middle the settings open.
-const SETTINGS_ASIDE: f32 = TOOLBAR_WIDTH * 0.24;
+/// How far to the right of the toolbar's middle the button for the settings
+/// is, as a part of its width.
+const SETTINGS_ASIDE: f32 = 0.24;
 const PICKER_WIDTH: f32 = 0.56;
 const REACH: f32 = 12.0;
 /// How far in front of the head new things appear.
@@ -809,6 +810,7 @@ impl Stage {
             glide: self.config.glide,
             hands_busy: self.hands_taken || !self.idle(),
             sticks: self.sticks,
+            bars: self.config.bars(),
             status: Status { paste: pc.paste_news(), ..self.status() },
             out: &mut out,
         };
@@ -835,6 +837,14 @@ impl Stage {
             Command::Shortcut { key, mods } => pc.shortcut(key, mods),
             Command::PasteToGame => pc.paste_to_game(),
             Command::Save => self.changed(),
+            Command::ToggleWristBar => {
+                self.config.wrist_bar = !self.config.wrist_bar;
+                self.changed();
+            }
+            Command::ToggleWindowBars => {
+                self.config.window_bars = !self.config.window_bars;
+                self.changed();
+            }
             Command::AddScreen => self.act(Action::AddScreen, None, pc),
             Command::ToggleKeyboard => self.act(Action::ToggleKeyboard, None, pc),
             Command::TakePicture => self.act(Action::TakePicture, None, pc),
@@ -877,13 +887,25 @@ impl Stage {
     /// The settings stand over the toolbar, above the button that opens them.
     fn settings_pose(&self, s: &Screen) -> Option<Pose> {
         let up = (panel_size::<Toolbar>(TOOLBAR_WIDTH).y + panel_size::<Settings>(SETTINGS_WIDTH).y) / 2.0;
-        Some(Self::toolbar_pose(s)?.offset(Vec3::new(SETTINGS_ASIDE, up, self.settings_ahead)))
+        Some(Self::toolbar_pose(s)?.offset(Vec3::new(Self::aside(self.config.bars()), up, self.settings_ahead)))
+    }
+
+    /// How far to the right of the screen's middle the settings open.
+    fn aside(bars: Bars) -> f32 {
+        TOOLBAR_WIDTH * (SETTINGS_ASIDE - Toolbar::shift(bars.windows))
+    }
+
+    /// Whether the trigger drags this widget by its bar.
+    fn has_bar(&self, w: usize) -> bool {
+        let bars = self.config.bars();
+        if self.widgets[w].name() == "wrist" { bars.wrist } else { bars.windows }
     }
 
     /// How far before the toolbar the settings must stand to clear the sides of
     /// a bent screen, which come forward past its middle.
-    fn clear_of(s: &Screen) -> f32 {
-        0.05 + bulge(s.c.width, s.c.curve, SETTINGS_ASIDE - SETTINGS_WIDTH / 2.0, SETTINGS_ASIDE + SETTINGS_WIDTH / 2.0)
+    fn clear_of(s: &Screen, bars: Bars) -> f32 {
+        let aside = Self::aside(bars);
+        0.05 + bulge(s.c.width, s.c.curve, aside - SETTINGS_WIDTH / 2.0, aside + SETTINGS_WIDTH / 2.0)
     }
 
     /// Pose, size and curve of a thing that can be seen.
@@ -930,6 +952,7 @@ impl Stage {
                 Some((t, hit_curved(ray, pose, size, curve)?))
             })
             .filter(|(_, h)| h.distance < REACH)
+            .filter(|(t, h)| *t != Thing::Toolbar || Toolbar::covers(self.config.window_bars, h.uv.x))
             .collect();
         let nearest = |of: &dyn Fn(Thing) -> bool| hits.iter().filter(|h| of(h.0)).min_by(|a, b| a.1.distance.total_cmp(&b.1.distance)).copied();
         let above = nearest(&|t| !matches!(t, Thing::Screen(_) | Thing::Toolbar));
@@ -1151,7 +1174,7 @@ impl Stage {
             Thing::Toolbar => action == Some(Action::Grab),
             Thing::Widget(w) => {
                 let (x, y) = self.pixel(w, hit.uv);
-                clicked && self.widgets[w].is_handle(x, y)
+                clicked && self.has_bar(w) && self.widgets[w].is_handle(x, y)
             }
             _ => false,
         };
@@ -1614,7 +1637,7 @@ impl Stage {
             s.look(self.head, used, dt);
             ease(&mut s.fade, s.live && !s.away && !self.hidden, dt);
         }
-        if let Some(clear) = self.focus.and_then(|id| self.screen(id)).map(Self::clear_of) {
+        if let Some(clear) = self.focus.and_then(|id| self.screen(id)).map(|s| Self::clear_of(s, self.config.bars())) {
             // Softly while the curve is being changed from there.
             let t = if self.settings.amount > 0.0 { 1.0 - (-dt / 0.1).exp() } else { 1.0 };
             self.settings_ahead += (clear - self.settings_ahead) * t;
@@ -1975,6 +1998,7 @@ impl Stage {
             stays: anchor.map(Stays::from).unwrap_or_default(),
             device: label.unwrap_or_default(),
             settings_open: self.settings.open,
+            bars: self.config.bars(),
             choices: self
                 .choices
                 .iter()
@@ -2017,7 +2041,7 @@ impl Stage {
         let view = self.view();
         let plain = ScreenConfig { source: view.screen.source.clone(), locked: view.screen.locked, ..ScreenConfig::default() };
         // Only what the toolbar shows, or it is redrawn while a slider moves.
-        let bar = View { theme: view.theme, settings_open: view.settings_open, screen: plain, ..View::default() };
+        let bar = View { theme: view.theme, settings_open: view.settings_open, bars: view.bars, screen: plain, ..View::default() };
         if self.bar.open {
             self.redraw(Layer::Toolbar, Toolbar, bar, self.touch(Thing::Toolbar));
         }

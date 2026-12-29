@@ -10,7 +10,7 @@ use crate::shortcuts::{Shortcut, KEYS, MOST};
 use crate::space::Pose;
 use crate::stats::SharedGauge;
 use crate::ui::wrist::{self as ui, Act, Bar, Page as Panel, Row, Side, Tab, View, APPS, ROWS};
-use crate::widget::{Command, Pointer, Status, Widget, World};
+use crate::widget::{Bars, Command, Pointer, Status, Widget, World};
 use glam::{Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -155,6 +155,9 @@ pub struct Wrist {
     idle: f32,
     hover: [Option<Act>; 2],
     pressed: [Option<Act>; 2],
+    /// Which hands point at the bar.
+    at_bar: [bool; 2],
+    bars: Bars,
     view: View,
     board: ui::Board,
 }
@@ -191,6 +194,7 @@ impl Wrist {
             song: None,
             share: s.share_song,
             unheard: false,
+            bar: None,
             theme: Default::default(),
             hover: [None; 2],
             pressed: [None; 2],
@@ -219,6 +223,8 @@ impl Wrist {
             idle: f32::MAX,
             hover: [None; 2],
             pressed: [None; 2],
+            at_bar: [false; 2],
+            bars: Bars::default(),
             view,
             board: ui::Board::default(),
         }
@@ -282,7 +288,7 @@ impl Wrist {
     fn settings_page(&self, tab: Tab) -> Panel {
         let s = &self.settings;
         match tab {
-            Tab::Menu => Panel::Menu { hand: s.hand, always: s.always },
+            Tab::Menu => Panel::Menu { hand: s.hand, always: s.always, bars: self.bars },
             Tab::Alerts => {
                 let (apps, more) = self.apps_shown();
                 let choice = choice(s);
@@ -347,6 +353,8 @@ impl Wrist {
         self.view.muted = self.settings.muted;
         self.view.status = world.status;
         self.view.theme = world.theme;
+        self.bars = world.bars;
+        self.view.bar = world.bars.wrist.then(|| self.place.carried() || self.at_bar.contains(&true));
         let stats = self.gauge.read(self.settings.stats && (self.shown || self.fade > 0.0));
         self.view.stats = self.settings.stats.then_some(stats);
         self.view.others = self.settings.all_apps || self.settings.apps.iter().any(|(a, on)| *on && !is_discord(a));
@@ -405,6 +413,8 @@ impl Wrist {
             Act::Paste => return out.push(Command::PasteToGame),
             Act::LockAll => return out.push(Command::ToggleLockAll),
             Act::HideAll => return out.push(Command::ToggleHideAll),
+            Act::MenuBar => return out.push(Command::ToggleWristBar),
+            Act::WindowBars => return out.push(Command::ToggleWindowBars),
             Act::Recenter => return out.push(Command::Recenter),
             Act::AutoRecenter => return out.push(Command::ToggleAutoRecenter),
             Act::Media(p) => return self.deck.press(p),
@@ -602,6 +612,11 @@ impl Widget for Wrist {
         let hand = hand.min(1);
         self.idle = 0.0;
         match event {
+            Pointer::Hover(x, y) | Pointer::Down(x, y) => self.at_bar[hand] = ui::on_bar(x, y),
+            Pointer::Leave => self.at_bar[hand] = false,
+            _ => {}
+        }
+        match event {
             Pointer::Hover(x, y) => self.hover[hand] = ui::hit(&self.view, x, y),
             Pointer::Down(x, y) => {
                 self.hover[hand] = ui::hit(&self.view, x, y);
@@ -694,6 +709,7 @@ mod tests {
                 hands_busy: false,
                 sticks: Default::default(),
                 status: Status::default(),
+                bars: Bars::default(),
                 out: &mut self.out,
             };
             f(&mut self.wrist, &mut w)
@@ -1099,6 +1115,8 @@ mod tests {
         ]);
         r.with(|w, world| w.pointer(1, Pointer::Hover(1000.0, 260.0), world));
         shot(&mut r, "messages");
+        r.with(|w, world| w.pointer(1, Pointer::Hover(660.0, 40.0), world));
+        shot(&mut r, "bar");
         let cover = (0..COVER * COVER).flat_map(|i| [(i / COVER * 2 + 40) as u8, 60, (i % COVER * 2 + 50) as u8, 255]).collect();
         let song = Song {
             title: "Night Drive".into(),
@@ -1126,6 +1144,8 @@ mod tests {
             r.devices.push(device(l, l, Some(0.4), None));
         }
         shot(&mut r, "settings");
+        r.with(|w, world| w.pointer(1, Pointer::Hover(1100.0, 530.0), world));
+        shot(&mut r, "settings-hover");
         r.wrist.inbox.lock().unwrap().apps = ["Steam", "Discord", "Telegram Desktop", "Outlook", "Xbox", "Calendar", "Snipping Tool"].map(String::from).into();
         r.run(0.1);
         r.press(Act::Turn(Tab::Alerts));

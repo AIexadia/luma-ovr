@@ -3,6 +3,7 @@
 use crate::place::Anchor;
 use crate::space::Pose;
 use crate::ui::Theme;
+use crate::widget::Bars;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::Path;
@@ -151,6 +152,10 @@ pub struct Config {
     pub grip_force: f32,
     /// Seconds a carried screen trails behind the hand. 0 follows exactly.
     pub glide: f32,
+    /// Show the bar that drags the wrist menu.
+    pub wrist_bar: bool,
+    /// Show the bars that drag screens, the keyboard and other menus.
+    pub window_bars: bool,
     /// Bring the screens around to the person whenever they are shown again
     /// after everything was hidden.
     pub auto_recenter: bool,
@@ -174,6 +179,8 @@ impl Default for Config {
             auto_update: true,
             grip_force: 0.7,
             glide: 0.16,
+            wrist_bar: true,
+            window_bars: true,
             auto_recenter: false,
             photo_gesture: true,
             photo_left_eye: false,
@@ -186,6 +193,10 @@ impl Default for Config {
 }
 
 impl Config {
+    pub fn bars(&self) -> Bars {
+        Bars { wrist: self.wrist_bar, windows: self.window_bars }
+    }
+
     /// Reads the file. A missing or damaged one gives the defaults, never an
     /// error, and one damaged part does not cost the rest.
     pub fn load(path: &Path) -> Config {
@@ -215,6 +226,8 @@ impl Config {
             auto_update: get("auto_update").as_bool().unwrap_or(fresh.auto_update),
             grip_force: within(get("grip_force").as_f64().map_or(f32::NAN, |v| v as f32), 0.05, 0.95, fresh.grip_force),
             glide: within(get("glide").as_f64().map_or(f32::NAN, |v| v as f32), 0.0, 1.0, fresh.glide),
+            wrist_bar: get("wrist_bar").as_bool().unwrap_or(fresh.wrist_bar),
+            window_bars: get("window_bars").as_bool().unwrap_or(fresh.window_bars),
             auto_recenter: get("auto_recenter").as_bool().unwrap_or(fresh.auto_recenter),
             photo_gesture: get("photo_gesture").as_bool().unwrap_or(fresh.photo_gesture),
             photo_left_eye: get("photo_left_eye").as_bool().unwrap_or(fresh.photo_left_eye),
@@ -269,6 +282,7 @@ mod tests {
             assert_eq!(load("{ not json"), Config::default());
             let c = load(r#"{"accent": "red", "screens": [{"width": 900.0, "locked": true}, 7], "layouts": [[], 3]}"#);
             assert_eq!(c.theme, Theme::default());
+            assert_eq!(c.bars(), Bars::default());
             assert_eq!(c.screens.len(), 1);
             assert_eq!((c.screens[0].width, c.screens[0].locked), (MAX_WIDTH, true));
             assert_eq!(c.layouts, vec![Some(vec![]), None, None]);
@@ -278,6 +292,7 @@ mod tests {
             c.screens[0].home = Some(Pose::IDENTITY);
             c.screens[0].anchor = Anchor::Follow { device: "left".into(), offset: Pose::IDENTITY };
             c.screens[0].source = Source::Window { exe: "a.exe".into(), class: "b".into(), title: "c".into() };
+            c.window_bars = false;
             c.layouts[1] = Some(c.screens.clone());
             c.save(file).unwrap();
             assert_eq!(Config::load(file), c);

@@ -3,7 +3,7 @@
 use luma_ovr::config::{Knob, ScreenConfig, Source};
 use luma_ovr::ui::{self, Action, Choice, Dashboard, Panel, Picker, Settings, Stays, Toolbar, Touch, View};
 use luma_ovr::update::{Now, Offer, Phase};
-use luma_ovr::widget::Status;
+use luma_ovr::widget::{Bars, Status};
 
 fn icon() {
     // An .ico file is a small table followed by ordinary PNGs.
@@ -54,6 +54,8 @@ fn main() {
     Dashboard.draw(&v, touch(Action::BringHere)).save_png("preview/dashboard.png").unwrap();
     Settings.draw(&v, touch(Action::Slide(Knob::Curve))).save_png("preview/settings.png").unwrap();
     Picker.draw(&v, touch(Action::Pick(3))).save_png("preview/picker.png").unwrap();
+    let bare = View { bars: Bars { windows: false, ..Bars::default() }, ..v.clone() };
+    Toolbar.draw(&bare, touch(Action::Bigger)).save_png("preview/toolbar-bare.png").unwrap();
     v.settings_open = true;
     v.theme = ui::READY[1].1;
     v.stays = Stays::Follows;
@@ -108,6 +110,7 @@ fn keyboard() {
     let key = |x: f32, row: usize| keys.iter().position(|k| k.row == row && k.x <= x && x < k.x + k.w).unwrap();
     "meet you on the rooftop".chars().for_each(|c| line.insert(c));
     let base = |typing| Scene {
+        bar: true,
         theme: ui::READY[1].1,
         keys: &keys,
         typing,

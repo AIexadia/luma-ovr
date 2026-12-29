@@ -57,6 +57,8 @@ pub enum Tone {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct View {
     pub theme: Theme,
+    /// Shows the bar that drags the menu.
+    pub bar: bool,
     /// Examples so far, while recording.
     pub recording: Option<usize>,
     pub recorded: bool,
@@ -236,7 +238,9 @@ pub fn draw(v: &View) -> Pixmap {
             Act::Zoom | Act::Size | Act::LeftEye(_) | Act::Cover | Act::Steady | Act::Lower => {}
         }
     }
-    c.pill(handle(zoom), v.theme.accent);
+    if v.bar {
+        c.pill(handle(zoom), v.theme.accent);
+    }
     c.finish()
 }
 

@@ -50,6 +50,7 @@ pub struct World<'a> {
     /// The thumbsticks, for a widget that `holds_hands`.
     pub sticks: [Vec2; 2],
     pub status: Status,
+    pub bars: Bars,
     /// Push here to have the app do something.
     pub out: &'a mut Vec<Command>,
 }
@@ -61,6 +62,21 @@ impl World<'_> {
 
     pub fn find(&self) -> impl Fn(&str) -> Option<Pose> + '_ {
         |id| self.device(id).and_then(|d| d.pose)
+    }
+}
+
+/// Which panels show the bar that the trigger drags them by. Without it only
+/// the grip moves them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bars {
+    pub wrist: bool,
+    /// Screens, the keyboard and every other menu.
+    pub windows: bool,
+}
+
+impl Default for Bars {
+    fn default() -> Self {
+        Bars { wrist: true, windows: true }
     }
 }
 
@@ -86,6 +102,10 @@ pub enum Command {
     ToggleKeyboard,
     ToggleLockAll,
     ToggleHideAll,
+    /// The drag bar of the wrist menu.
+    ToggleWristBar,
+    /// The drag bars of everything else.
+    ToggleWindowBars,
     /// Brings everything around to where the person is and faces now.
     Recenter,
     ToggleAutoRecenter,
@@ -182,7 +202,8 @@ pub trait Widget {
     /// While carried, sideways on the stick. Factor to multiply the width by.
     fn resize(&mut self, _factor: f32) {}
 
-    /// True if a press here should carry the panel, as if by the grip.
+    /// True if a press here should carry the panel, as if by the grip. Not
+    /// asked while its bar is switched off.
     fn is_handle(&self, _x: f32, _y: f32) -> bool {
         false
     }

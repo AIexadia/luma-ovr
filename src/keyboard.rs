@@ -155,6 +155,8 @@ pub struct Keyboard {
     /// Seconds until VRChat is looked for again.
     knock: f32,
     theme: Theme,
+    /// Shows the bar that drags it.
+    bar: bool,
     hint: String,
     warn: bool,
     board: Board,
@@ -216,6 +218,7 @@ impl Keyboard {
             complained: 0.0,
             knock: 0.0,
             theme: Theme::default(),
+            bar: true,
             hint: String::new(),
             warn: false,
             saved,
@@ -235,6 +238,7 @@ impl Keyboard {
     fn paint(&mut self) -> Option<Pixmap> {
         self.board.draw(&Scene {
             theme: self.theme,
+            bar: self.bar,
             keys: &self.keys,
             typing: &self.typing,
             line: &self.line,
@@ -751,6 +755,7 @@ impl Keyboard {
             "Shows above your head in VRChat as you type. Enter finishes the message.".into()
         } else {
             match self.mode() {
+                Mode::Free if !world.bars.windows => "Stays where you put it. Squeeze the grip on it to move it.",
                 Mode::Free => "Stays where you put it. Grab the bar at the bottom to move it.",
                 Mode::Locked => "Fixed to your controller or tracker, exactly as you placed it.",
                 Mode::Follow => "Stays put while you type or gesture, and comes along when your hand moves away.",
@@ -861,6 +866,7 @@ impl Widget for Keyboard {
     }
 
     fn tick(&mut self, world: &mut World) {
+        self.bar = world.bars.windows;
         if std::mem::replace(&mut self.theme, world.theme).glass != world.theme.glass {
             self.warm_up();
         }
@@ -962,6 +968,7 @@ mod tests {
                 hands_busy: false,
                 sticks: Default::default(),
                 status: Status { paste: self.paste, ..Status::default() },
+                bars: Default::default(),
                 out: &mut self.out,
             };
             f(&mut self.k, &mut w);

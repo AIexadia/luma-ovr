@@ -99,6 +99,8 @@ pub enum Spot {
 /// What the keyboard shows.
 pub struct Scene<'a> {
     pub theme: Theme,
+    /// Shows the bar that drags the keyboard.
+    pub bar: bool,
     pub keys: &'a [KeyDef],
     pub typing: &'a Typing,
     pub line: &'a Line,
@@ -273,6 +275,7 @@ fn cells(s: &Scene) -> Vec<Cell> {
     let state = |spot, lit| State { lit, hover: s.hover.contains(&Some(spot)), down: s.pressed.contains(&Some(spot)) };
     let mut out: Vec<Cell> = targets(s.keys, s.mode, s.page)
         .into_iter()
+        .filter(|(spot, _)| s.bar || *spot != Spot::Handle)
         .map(|(spot, r)| {
             let label = |text: &str, lit: bool| Look::Label { text: text.into(), state: state(spot, lit), accent: s.theme.accent };
             let sign = |path, lit| Look::Icon { path, state: state(spot, lit), accent: if lit { s.theme.accent } else { [0; 3] } };
@@ -580,6 +583,7 @@ mod tests {
                 _ => {}
             }
             let scene = Scene {
+                bar: true,
                 theme: READY[(step == 3) as usize].1,
                 keys: &keys,
                 typing: &typing,
@@ -614,7 +618,7 @@ mod tests {
             if shift {
                 typing.press(0, keys.iter().find(|k| k.cap == Cap::Mod(Sticky::Shift)).unwrap());
             }
-            let scene = Scene { theme: Theme::default(), keys: &keys, typing: &typing, line: &Line::default(), limit: None, mode, page: Page::Keys, mic: Mic::default(), device: "", slack: 0.1, hint: "", warn: false, hover: [Some(Spot::Key(hover)), None], pressed: [None; 2] };
+            let scene = Scene { theme: Theme::default(), bar: true, keys: &keys, typing: &typing, line: &Line::default(), limit: None, mode, page: Page::Keys, mic: Mic::default(), device: "", slack: 0.1, hint: "", warn: false, hover: [Some(Spot::Key(hover)), None], pressed: [None; 2] };
             let clock = std::time::Instant::now();
             board.draw(&scene);
             println!("{name} {:?}", clock.elapsed());
