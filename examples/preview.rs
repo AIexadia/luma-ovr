@@ -116,6 +116,8 @@ fn keyboard() {
         line: &line,
         limit: Some(144),
         vrchat: true,
+        reply: false,
+        picture: None,
         mode: Mode::Free,
         page: Page::Keys,
         mic: Mic::default(),
@@ -133,6 +135,8 @@ fn keyboard() {
         shifted.press(0, &keys[shift]);
     }
     save("keyboard-chat", Scene { mode: Mode::Follow, hint: "Shows above your head in VRChat as you type. Enter finishes the message.", ..base(&shifted) });
+    let small = std::sync::Arc::new(luma_ovr::picture::Thumb((0..96 * 96u32).flat_map(|i| [(i / 96 * 2) as u8, 90, (i % 96 * 2) as u8, 255]).collect()));
+    save("keyboard-reply", Scene { limit: Some(2000), vrchat: false, reply: true, picture: Some(&small), hint: "The picture goes to Mika. Enter sends it, Esc clears.", ..base(&typing) });
     save("keyboard-voice", Scene { mic: Mic { on: true, speech: true }, hint: "Listening. Pause for a moment to send what you said.", ..base(&typing) });
     let settings = Page::Settings { layout: 0, mine: true, sends: true, model: true, edge: None, bars: true };
     save("keyboard-settings", Scene { keys: &[], page: settings, hover: [None; 2], hint: "Stays where you put it. Grab the bar at the bottom to move it.", ..base(&typing) });

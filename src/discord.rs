@@ -8,7 +8,8 @@
 //! the chat that is open. For single chats it can be asked to tell about every
 //! message, so the app asks that for each chat that has notified before.
 
-use crate::messages::{sender, Direct, Message, Post, SharedInbox};
+use crate::messages::{sender, Clip, Direct, Message, Post, SharedInbox};
+use crate::picture::Grab;
 use crate::reply::{same, write, Desk, Typed};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -184,6 +185,9 @@ pub fn talk(line: &mut dyn Line, host: &mut dyn Host, keys: &mut Keys, inbox: &S
         if matches!(b.post, Post::Waiting { .. } | Post::Sending) {
             b.post = Post::Unsent("Not sent: the connection to Discord ended. Press Enter to try again.");
         }
+        if b.clip == Clip::Wanted {
+            b.clip = Clip::Lost("The Discord app isn't connected right now.");
+        }
     }
     end
 }
@@ -264,6 +268,7 @@ impl Talk<'_> {
             if let Ok(mut b) = self.inbox.lock() {
                 b.connected(SystemTime::now());
             }
+            self.fetch_clip();
             self.reply(keys)?;
             if let Some(m) = self.events.pop_front() {
                 self.hear(&m, keys);
@@ -348,10 +353,32 @@ impl Talk<'_> {
         Ok(())
     }
 
+    /// Looks at the clipboard for the keyboard, if it asks.
+    fn fetch_clip(&mut self) {
+        let clip = self.inbox.lock().map(|b| b.clip.clone()).unwrap_or_default();
+        let next = match clip {
+            Clip::Wanted => match self.host.desk().grab() {
+                Grab::Nothing => Clip::Lost("There is no picture or text on the clipboard."),
+                got => Clip::Here(got),
+            },
+            Clip::Drop => {
+                self.host.desk().drop_picture();
+                Clip::None
+            }
+            _ => return,
+        };
+        if let Ok(mut b) = self.inbox.lock() {
+            // It may have changed its mind meanwhile.
+            if b.clip == clip {
+                b.clip = next;
+            }
+        }
+    }
+
     /// Sends the reply that waits, if there is one.
     fn reply(&mut self, keys: &mut Keys) -> Result<(), End> {
-        let Some((chat, text)) = self.inbox.lock().ok().and_then(|mut b| b.take_post()) else { return Ok(()) };
-        let (post, note) = self.send(&chat.to_string(), &text, keys)?;
+        let Some((chat, text, picture)) = self.inbox.lock().ok().and_then(|mut b| b.take_post()) else { return Ok(()) };
+        let (post, note) = self.send(&chat.to_string(), &text, picture, keys)?;
         self.host.note(note);
         if let Ok(mut b) = self.inbox.lock() {
             b.post = post;
@@ -359,7 +386,7 @@ impl Talk<'_> {
         Ok(())
     }
 
-    fn send(&mut self, chat: &str, text: &str, keys: &mut Keys) -> Result<(Post, &'static str), End> {
+    fn send(&mut self, chat: &str, text: &str, picture: bool, keys: &mut Keys) -> Result<(Post, &'static str), End> {
         const CLOSED: (Post, &str) = (Post::Unsent("Not sent: Discord didn't open that chat."), "a reply was not sent: Discord did not open the chat");
         // Opening the chat may already bring Discord forward.
         self.host.desk().remember();
@@ -378,38 +405,44 @@ impl Talk<'_> {
             Answer::Data(d) if d["id"] == chat => {}
             _ => return Ok(CLOSED),
         }
-        let (typed, left) = write(self.host.desk(), &link, text);
+        let (typed, left) = write(self.host.desk(), &link, text, picture);
         if left {
             self.host.note("a draft in Discord could not be put back, and is on the clipboard");
         }
         Ok(match typed {
-            Typed::Gone | Typed::Unsure => match (self.arrives(chat, text)?, typed) {
-                (true, _) => (Post::Sent("Sent."), "a reply was sent, and Discord told about it"),
+            Typed::Gone | Typed::Unsure => match (self.arrives(chat, text, picture)?, typed) {
+                (Some(false), _) => (Post::Half("Your text was sent, but Discord left the picture out."), "a reply was sent, but without its picture"),
+                (Some(true), _) => (Post::Sent("Sent."), "a reply was sent, and Discord told about it"),
                 (_, Typed::Gone) => (Post::Sent("Handed to Discord, which hasn't confirmed it yet."), "a reply was typed into Discord, which did not tell about it"),
                 _ => (Post::Unsent("It may not have been sent. Look in Discord before you send it again."), "a reply may not have been sent: Discord lost the front"),
             },
             Typed::NoFront => (Post::Unsent("Not sent: Discord couldn't come to the front. Press Enter to try again."), "a reply was not sent: Discord did not get or keep the front"),
             Typed::NotTaken => (Post::Unsent("Not sent: Discord didn't take it. Maybe you can't write in that chat right now."), "a reply was not sent: Discord's message box did not take it"),
+            Typed::NoPicture => (Post::Unsent("Not sent: Discord didn't take the picture. Press Enter to try again."), "a reply was not sent: Discord did not take the picture"),
             Typed::NoClipboard => (Post::Unsent("Not sent: another app is using the clipboard. Press Enter to try again."), "a reply was not sent: the clipboard was in use"),
         })
     }
 
-    /// Waits for Discord to tell about the person's own message.
-    fn arrives(&mut self, chat: &str, text: &str) -> Result<bool, End> {
+    /// Waits for Discord to tell about the person's own message. Gives whether
+    /// all of it is there.
+    fn arrives(&mut self, chat: &str, text: &str, picture: bool) -> Result<Option<bool>, End> {
+        // Pictures take a while to go up.
+        let patience = if picture { 20 } else { 5 };
         let (start, mut silent) = (Instant::now(), 0);
-        while silent < 16 && start.elapsed() < Duration::from_secs(6) {
+        while silent < patience * 4 && start.elapsed() < Duration::from_secs(patience) {
             let Some(m) = self.receive(Duration::from_millis(250))? else {
                 silent += 1;
                 continue;
             };
             let said = &m["data"]["message"];
             let own = m["evt"] == "MESSAGE_CREATE" && m["data"]["channel_id"] == chat && said["author"]["id"] == self.me.as_str();
-            if own && same(said["content"].as_str().unwrap_or(""), text) {
-                return Ok(true);
+            let content = said["content"].as_str().unwrap_or("");
+            if own && (same(content, text) || text.is_empty() && content.is_empty()) {
+                return Ok(Some(!picture || said["attachments"].as_array().is_none_or(|a| !a.is_empty())));
             }
             self.events.push_back(m);
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// Asks to hear everything from a chat.
@@ -792,7 +825,7 @@ mod tests {
             {
                 let mut b = app.inbox.lock().unwrap();
                 b.direct = Direct::On;
-                b.send(3, "on my way".into());
+                b.send(3, "on my way".into(), false);
             }
             start(&mut app, &mut web, &mut keys, false);
             let opened: Vec<_> = app.heard.iter().filter(|m| m["cmd"] == "SELECT_TEXT_CHANNEL").map(|m| m["args"]["channel_id"].as_str().unwrap()).collect();
@@ -810,6 +843,29 @@ mod tests {
                 assert_eq!(told(&app), [("mika_01 in #vr-night".to_string(), "great".to_string())]);
             }
             assert!(web.notes.iter().all(|n| !n.contains("way")));
+        }
+    }
+
+    #[test]
+    fn a_picture_is_fetched_and_checked() {
+        for attached in [true, false] {
+            let (mut app, mut web, mut keys) = (App::default(), Web::default(), ready());
+            let mut mine = event("MESSAGE_CREATE", "3", 9, "42", "", "look");
+            mine["data"]["message"]["attachments"] = if attached { json!([{}]) } else { json!([]) };
+            app.news.push_back(mine);
+            let thumb = std::sync::Arc::new(crate::picture::Thumb(vec![]));
+            web.desk.grabs = Some(Grab::Picture(thumb.clone()));
+            {
+                let mut b = app.inbox.lock().unwrap();
+                b.direct = Direct::On;
+                b.want_clip();
+                b.send(3, "look".into(), true);
+            }
+            start(&mut app, &mut web, &mut keys, false);
+            let mut b = app.inbox.lock().unwrap();
+            assert_eq!(b.clipped(), Clip::Here(Grab::Picture(thumb)));
+            assert_eq!(web.desk.pictures, 1);
+            assert_eq!(matches!(b.posted(), Post::Sent("Sent.")), attached);
         }
     }
 

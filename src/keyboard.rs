@@ -4,7 +4,8 @@
 use crate::chatbox::{Caption, Chatbox, LIMIT};
 use crate::keys::{KeyDef, Line, Stroke, Typing};
 use crate::layout::{Layout, MINE, STEP};
-use crate::messages::{Chat, Post, SharedInbox};
+use crate::messages::{Chat, Clip, Post, SharedInbox};
+use crate::picture::{Grab, Thumb};
 use crate::osc::{Link, VRCHAT};
 use crate::place::{Anchor, Leash, Placement};
 use crate::space::Pose;
@@ -13,6 +14,7 @@ use crate::ui::keyboard::{hit, Board, Mic, Mode, Page, Scene, Spot, SIZE};
 use crate::voice::{Heard, Phase, SharedVoice, Wish};
 use crate::widget::{Command, Edge, Key, Mods, Pointer, Widget, World};
 use glam::{Quat, Vec3};
+use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tiny_skia::Pixmap;
 
@@ -150,6 +152,10 @@ pub struct Keyboard {
     /// What became of the last reply, and whether it is still on its way.
     outcome: Option<(&'static str, bool)>,
     sending: bool,
+    /// The picture that goes along with the reply.
+    picture: Option<Arc<Thumb>>,
+    /// The clipboard is being looked at.
+    fetching: bool,
     inbox: SharedInbox,
     chatbox: Chatbox,
     caption: Caption,
@@ -224,6 +230,8 @@ impl Keyboard {
             was_chat: false,
             outcome: None,
             sending: false,
+            picture: None,
+            fetching: false,
             inbox: SharedInbox::default(),
             chatbox: Chatbox::default(),
             caption: Caption::default(),
@@ -263,6 +271,8 @@ impl Keyboard {
             line: &self.line,
             limit: self.limit(),
             vrchat: self.chat,
+            reply: self.reply.is_some(),
+            picture: self.picture.as_ref(),
             mode: self.mode(),
             page: self.page,
             mic: Mic { on: self.listens(), speech: self.phase == Phase::Listening { speech: true } },
@@ -390,6 +400,11 @@ impl Keyboard {
             Spot::Hide => {
                 self.close();
                 world.out.push(Command::Save);
+            }
+            Spot::Paste if self.reply.is_some() => {
+                if !self.sending {
+                    if self.picture.is_some() { self.drop_picture() } else { self.look_at_clipboard() }
+                }
             }
             Spot::Paste => world.out.push(Command::PasteToGame),
             Spot::Device => self.next_device(world),
@@ -681,17 +696,35 @@ impl Keyboard {
     fn answer(&mut self, world: &World) {
         let Ok(mut b) = self.inbox.lock() else { return };
         let (wanted, post) = (b.reply_to.take(), if self.sending { b.posted() } else { Post::None });
+        let clip = if self.fetching { b.clipped() } else { Clip::None };
         drop(b);
         if self.sending {
             self.sending = matches!(post, Post::Waiting { .. } | Post::Sending);
             self.outcome = match post {
                 Post::Sent(words) => {
                     self.line.clear();
+                    self.drop_picture();
                     Some((words, false))
+                }
+                Post::Half(words) => {
+                    self.line.clear();
+                    Some((words, true))
                 }
                 Post::Unsent(words) => Some((words, true)),
                 _ => None,
             };
+        }
+        self.fetching &= clip == Clip::None;
+        match clip {
+            Clip::Here(Grab::Picture(p)) => self.picture = Some(p),
+            Clip::Here(Grab::Text(t)) => {
+                // A message may have several lines, but this has one.
+                let room = LONGEST.saturating_sub(self.line.chars.len());
+                let words = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                words.chars().take(room).for_each(|c| self.line.insert(c));
+            }
+            Clip::Lost(why) => self.outcome = Some((why, true)),
+            _ => {}
         }
         let Some(chat) = wanted.filter(|_| !self.sending) else { return };
         self.show(Page::Keys);
@@ -710,12 +743,31 @@ impl Keyboard {
     /// Hands the reply over. False if there is nothing to send.
     fn send_reply(&mut self) -> bool {
         let text = self.line.text().trim().to_string();
-        let (Some(chat), false) = (&self.reply, text.is_empty()) else { return false };
+        let picture = self.picture.is_some();
+        let Some(chat) = self.reply.as_ref().filter(|_| !self.fetching && (picture || !text.is_empty())) else { return false };
         let Ok(mut b) = self.inbox.lock() else { return false };
-        b.send(chat.id, text);
+        b.send(chat.id, text, picture);
         self.sending = true;
         self.outcome = None;
         true
+    }
+
+    /// Adds what is on the clipboard to the reply, a picture or text.
+    fn look_at_clipboard(&mut self) {
+        if let Ok(mut b) = self.inbox.lock() {
+            b.want_clip();
+            self.fetching = true;
+            self.outcome = None;
+        }
+    }
+
+    fn drop_picture(&mut self) {
+        self.outcome = None;
+        if self.picture.take().is_some() || std::mem::take(&mut self.fetching) {
+            if let Ok(mut b) = self.inbox.lock() {
+                b.clip = Clip::Drop;
+            }
+        }
     }
 
     /// Goes back to what the keyboard did before the reply.
@@ -738,8 +790,9 @@ impl Keyboard {
                 b.call_back();
             }
         }
+        self.drop_picture();
+        self.fetching = false;
         self.reply = None;
-        self.outcome = None;
         self.cut |= std::mem::take(&mut self.spoken) > 0;
         self.pause = None;
         self.chat = on;
@@ -764,6 +817,10 @@ impl Keyboard {
                 return false;
             }
             match s {
+                Stroke::Char { c: 'v' | 'V', .. } if words => {
+                    self.look_at_clipboard();
+                    return true;
+                }
                 Stroke::Char { c, .. } if !shortcut => {
                     if self.line.chars.len() >= LONGEST {
                         return false;
@@ -779,13 +836,13 @@ impl Keyboard {
                     }
                     match key {
                         Key::Enter => return self.send_reply(),
-                        Key::Escape if self.line.chars.is_empty() => {
+                        Key::Escape if self.line.chars.is_empty() && self.picture.is_none() => {
                             self.end_reply();
                             return true;
                         }
                         Key::Escape => {
                             self.line.clear();
-                            self.outcome = None;
+                            self.drop_picture();
                             return true;
                         }
                         Key::Tab | Key::Up | Key::Down => return true,
@@ -895,6 +952,8 @@ impl Keyboard {
                 Some((words, true)) => words.into(),
                 Some((words, false)) => format!("{words} Keep writing to {name}, or press Esc to stop."),
                 None if self.sending => format!("Sending to {name}. Discord comes to the front for a moment\u{2026}"),
+                None if self.fetching => "Looking at the clipboard\u{2026}".into(),
+                None if self.picture.is_some() => format!("The picture goes to {name}. Enter sends it, Esc clears."),
                 None => format!("Replying to {name}. Enter sends it, Esc stops."),
             }
         } else if unheard {
@@ -1213,7 +1272,7 @@ mod tests {
         r.write("on my way");
         assert_eq!((r.typed().as_str(), &inbox.lock().unwrap().post), ("", &Post::None), "nothing goes anywhere yet");
         r.key(keys::Cap::Key(Key::Enter));
-        assert_eq!(inbox.lock().unwrap().take_post(), Some((5, "on my way".to_string())));
+        assert_eq!(inbox.lock().unwrap().take_post(), Some((5, "on my way".to_string(), false)));
         r.write("x");
         r.run(1);
         assert_eq!(r.k.line.text(), "on my way");
@@ -1237,6 +1296,45 @@ mod tests {
         r.tap(Spot::Hide);
         assert_eq!(inbox.lock().unwrap().take_post(), None, "closed before it was taken, it is called back");
         assert!(r.k.reply.is_none() && r.k.line.chars.is_empty());
+    }
+
+    #[test]
+    fn a_reply_can_have_a_picture() {
+        let mut r = Rig::new(serde_json::Value::Null);
+        let inbox = r.k.inbox.clone();
+        {
+            let mut b = inbox.lock().unwrap();
+            b.direct = crate::messages::Direct::On;
+            b.reply_to = Some(Chat { id: 5, name: "Mika".into() });
+        }
+        r.k.open(r.head);
+        r.run(1);
+        let thumb = Arc::new(Thumb(vec![9; 96 * 96 * 4]));
+        let give = |r: &mut Rig, g: Clip| {
+            r.tap(Spot::Paste);
+            assert_eq!(std::mem::replace(&mut inbox.lock().unwrap().clip, g), Clip::Wanted);
+            r.run(1);
+        };
+        give(&mut r, Clip::Lost("Nothing."));
+        assert!(r.k.warn && r.k.picture.is_none());
+        give(&mut r, Clip::Here(Grab::Text("two\nlines".into())));
+        assert_eq!(r.k.line.text(), "two lines");
+        give(&mut r, Clip::Here(Grab::Picture(thumb.clone())));
+        assert!(r.k.picture.is_some() && !r.out.contains(&Command::PasteToGame));
+        r.tap(Spot::Paste);
+        assert!(r.k.picture.is_none());
+        assert_eq!(inbox.lock().unwrap().clip, Clip::Drop);
+        r.key(keys::Cap::Key(Key::Escape));
+        give(&mut r, Clip::Here(Grab::Picture(thumb)));
+        r.key(keys::Cap::Key(Key::Enter));
+        assert_eq!(inbox.lock().unwrap().take_post(), Some((5, String::new(), true)));
+        inbox.lock().unwrap().post = Post::Unsent("Not sent.");
+        r.run(1);
+        assert!(r.k.picture.is_some(), "kept for another try");
+        r.key(keys::Cap::Key(Key::Enter));
+        inbox.lock().unwrap().post = Post::Sent("Sent.");
+        r.run(1);
+        assert!(r.k.picture.is_none() && r.k.hint.starts_with("Sent."), "{}", r.k.hint);
     }
 
     #[test]

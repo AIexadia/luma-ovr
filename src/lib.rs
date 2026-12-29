@@ -14,6 +14,7 @@ pub mod media;
 pub mod messages;
 pub mod paste;
 pub mod photo;
+pub mod picture;
 pub mod place;
 pub mod pointer;
 pub mod reply;

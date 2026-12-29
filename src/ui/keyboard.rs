@@ -5,7 +5,9 @@ use super::draw::*;
 use super::theme::{Glass, Palette, Theme};
 use crate::layout::{Layout, MINE};
 use crate::keys::{self, Cap, KeyDef, Latch, Line, Typing};
+use crate::picture::{Thumb, THUMB};
 use crate::widget::{self, Edge};
+use std::sync::Arc;
 use tiny_skia::Pixmap;
 
 pub const SIZE: (u32, u32) = (1440, 748);
@@ -113,6 +115,9 @@ pub struct Scene<'a> {
     /// The most characters the line can hold, if it waits for Enter.
     pub limit: Option<usize>,
     pub vrchat: bool,
+    /// It is a reply in Discord, maybe with a picture.
+    pub reply: bool,
+    pub picture: Option<&'a Arc<Thumb>>,
     pub mode: Mode,
     pub page: Page,
     pub mic: Mic,
@@ -241,7 +246,7 @@ enum Look {
     Label { text: String, state: State, accent: [u8; 3] },
     Segment { text: &'static str, on: bool, hover: bool },
     Handle { live: bool, accent: [u8; 3] },
-    Text { before: String, after: String, count: Option<(usize, usize)>, accent: [u8; 3] },
+    Text { picture: Option<Arc<Thumb>>, before: String, after: String, count: Option<(usize, usize)>, accent: [u8; 3] },
     Hint { text: String, warn: bool },
     Slack(String),
 }
@@ -271,6 +276,8 @@ fn colors(look: &Palette, state: State, dark: bool, accent: [u8; 3]) -> (Rgba, R
 const BODY: Face = Face::Body(500.0);
 const BOLD: Face = Face::Body(600.0);
 const TEXT_SIZE: f32 = 26.0;
+/// Room for the picture of a reply.
+const SMALL: f32 = 54.0;
 
 /// The part of the line around the caret that fits, split at the caret.
 fn window(line: &Line, room: f32) -> (String, String) {
@@ -316,7 +323,8 @@ fn cells(s: &Scene) -> Vec<Cell> {
                     Look::Key { cap, letter, state: state(spot, lit), dark: !matches!(cap, Cap::Char(..)), latch, accent: if lit { s.theme.accent } else { [0; 3] } }
                 }
                 Spot::VrChat => label("VRChat", s.vrchat),
-                Spot::Paste => label("Paste to game", false),
+                Spot::Paste if s.picture.is_some() => label("Remove picture", false),
+                Spot::Paste => label(if s.reply { "Paste" } else { "Paste to game" }, false),
                 Spot::Device => label(&Canvas::fit(BOLD, 22.0, r.w - 28.0, s.device), false),
                 Spot::Mic => sign(if s.mic.speech { icon::MIC_LOUD } else { icon::MIC }, s.mic.on),
                 Spot::Setup => label(if s.page == Page::Keys { "Settings" } else { "Done" }, s.page != Page::Keys),
@@ -356,8 +364,8 @@ fn cells(s: &Scene) -> Vec<Cell> {
         })
         .collect();
     let count = s.limit.map(|l| (s.line.chars.len(), l));
-    let (before, after) = window(s.line, TEXT.w - if count.is_some() { 150.0 } else { 50.0 });
-    out.push((TEXT, Look::Text { before, after, count, accent: s.theme.accent }));
+    let (before, after) = window(s.line, TEXT.w - if count.is_some() { 150.0 } else { 50.0 } - if s.picture.is_some() { SMALL } else { 0.0 });
+    out.push((TEXT, Look::Text { picture: s.picture.cloned(), before, after, count, accent: s.theme.accent }));
     out.push((HINT, Look::Hint { text: s.hint.to_string(), warn: s.warn }));
     out.extend(notes(s.page));
     if s.mode == Mode::Follow && matches!(s.page, Page::Keys | Page::Settings { .. }) {
@@ -439,9 +447,14 @@ fn paint(c: &mut Canvas, r: Rect, look: &Look) {
             let (w, h) = if r.h > r.w { (short, long) } else { (long, short) };
             c.pill(Rect::new(cx - w / 2.0, cy - h / 2.0, w, h), *accent);
         }
-        Look::Text { before, after, count, accent } => {
+        Look::Text { picture, before, after, count, accent } => {
             let cy = r.y + r.h / 2.0;
-            let x = c.text(BODY, TEXT_SIZE, (r.x + 22.0, cy), INK, before);
+            let mut x = r.x + 22.0;
+            if let Some(p) = picture {
+                c.cover(Rect::new(r.x + 6.0, r.y + 6.0, SMALL - 6.0, r.h - 12.0), 14.0, THUMB, &p.0);
+                x += SMALL - 6.0;
+            }
+            let x = c.text(BODY, TEXT_SIZE, (x, cy), INK, before);
             let [cr, cg, cb] = *accent;
             c.flat(Rect::new(x + 1.0, cy - 16.0, 3.0, 32.0), 1.5, [cr, cg, cb, 255]);
             c.text(BODY, TEXT_SIZE, (x + 5.0, cy), INK, after);
@@ -605,6 +618,7 @@ mod tests {
         let mut line = Line::default();
         let shift = keys.iter().position(|k| k.cap == Cap::Mod(Sticky::Shift)).unwrap();
         let mut board = Board::new(&keys, &Theme::default());
+        let thumb = Arc::new(Thumb(vec![90; (THUMB * THUMB * 4) as usize]));
         for step in 0..4 {
             match step {
                 1 => drop(typing.press(0, &keys[shift])),
@@ -620,6 +634,8 @@ mod tests {
                 line: &line,
                 limit: (step == 2).then_some(144),
                 vrchat: step == 2,
+                reply: step > 1,
+                picture: (step == 3).then_some(&thumb),
                 mode: if step < 3 { Mode::Free } else { Mode::Follow },
                 page: if step == 1 { Page::Edit { picked: Some(20), swapping: false } } else { Page::Keys },
                 mic: Mic { on: step == 2, speech: step == 2 },
@@ -649,7 +665,7 @@ mod tests {
             if shift {
                 typing.press(0, keys.iter().find(|k| k.cap == Cap::Mod(Sticky::Shift)).unwrap());
             }
-            let scene = Scene { theme: Theme::default(), bar: Some(Edge::Bottom), keys: &keys, typing: &typing, line: &Line::default(), limit: None, vrchat: false, mode, page: Page::Keys, mic: Mic::default(), device: "", slack: 0.1, hint: "", warn: false, hover: [Some(Spot::Key(hover)), None], pressed: [None; 2] };
+            let scene = Scene { theme: Theme::default(), bar: Some(Edge::Bottom), keys: &keys, typing: &typing, line: &Line::default(), limit: None, vrchat: false, reply: false, picture: None, mode, page: Page::Keys, mic: Mic::default(), device: "", slack: 0.1, hint: "", warn: false, hover: [Some(Spot::Key(hover)), None], pressed: [None; 2] };
             let clock = std::time::Instant::now();
             board.draw(&scene);
             println!("{name} {:?}", clock.elapsed());
