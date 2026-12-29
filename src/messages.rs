@@ -9,6 +9,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// Older messages are forgotten.
 const KEEP: usize = 30;
+/// For so long Discord may still tell about a message that Windows has.
+const HOLD: Duration = Duration::from_secs(4);
+/// The clocks of a message from Discord and from Windows differ by less.
+const APART: Duration = Duration::from_secs(20);
 /// A reply that Discord could not get by then is not sent anymore.
 const TOO_LATE: Duration = Duration::from_secs(20);
 
@@ -121,8 +125,12 @@ pub struct Inbox {
     pub choice: Choice,
     /// The connection to the Discord app itself.
     pub direct: Direct,
-    /// Whether it should be there.
-    pub direct_wanted: bool,
+    /// Whether it should be there. None until the settings were read, which
+    /// must not be taken for a no: that gives the permission back.
+    pub direct_wanted: Option<bool>,
+    /// Discord never told about a private chat yet. It says nothing about one
+    /// that is open until it did.
+    pub unlearned: bool,
     /// Set to have Discord ask the person for permission.
     pub direct_ask: bool,
     /// Set to have the keyboard write a reply.
@@ -131,6 +139,8 @@ pub struct Inbox {
     pub clip: Clip,
     /// From when to when it told about messages, so that Windows need not.
     told: Option<(SystemTime, SystemTime)>,
+    /// What Windows had meanwhile, in case Discord does not tell after all.
+    held: Vec<(Message, Instant)>,
     /// Every app that had a notification, wanted or not.
     pub apps: BTreeSet<String>,
     started: bool,
@@ -217,6 +227,36 @@ impl Inbox {
         self.told.is_some_and(|(from, to)| at >= from && (self.direct == Direct::On || at <= to))
     }
 
+    /// Keeps a message that Windows has while Discord should tell about it.
+    pub fn hold(&mut self, m: Message, now: Instant) {
+        self.held.push((m, now));
+    }
+
+    /// Lists what was held if Discord did not tell about it in time. Gives how
+    /// many that were. Rather twice than never.
+    pub fn release(&mut self, now: Instant) -> usize {
+        let due: Vec<_> = self.held.extract_if(.., |(_, since)| now.duration_since(*since) >= HOLD).collect();
+        let before = self.arrived;
+        for (m, _) in due {
+            if !self.told_about(&m) && !self.knows(m.id, m.at) && self.choice.wants(&m.app) {
+                self.arrived += 1;
+                self.messages.push_front(m);
+            }
+        }
+        self.messages.truncate(KEEP);
+        (self.arrived - before) as usize
+    }
+
+    /// Whether Discord told about this message of Windows' itself.
+    fn told_about(&self, m: &Message) -> bool {
+        // The two may differ in emoji and in where they cut a long text.
+        let start = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).take(24).collect::<String>();
+        let apart = |a: SystemTime, b: SystemTime| a.duration_since(b).or_else(|_| b.duration_since(a)).unwrap_or_default();
+        let near = self.messages.iter().filter(|d| d.chat != 0 && apart(d.at, m.at) < APART);
+        // Without words, such as a file, the sender and the time have to do.
+        near.into_iter().any(|d| start(&d.text) == start(&m.text) || d.from == m.from && apart(d.at, m.at) < Duration::from_secs(3))
+    }
+
     pub fn knows(&self, id: u32, at: SystemTime) -> bool {
         self.messages.iter().any(|m| m.id == id && m.at == at)
     }
@@ -300,6 +340,22 @@ mod tests {
         b.tell(message(1, 15));
         b.tell(message(1, 15));
         assert_eq!((b.arrived, b.messages.len()), (1, 1));
+    }
+
+    #[test]
+    fn a_message_that_only_windows_has_still_shows() {
+        let mut b = Inbox::default();
+        let (start, second) = (Instant::now(), Duration::from_secs(1));
+        b.connected(SystemTime::UNIX_EPOCH);
+        let said = |id, text: &str, chat| Message { text: text.into(), chat, ..message(id, 100) };
+        b.hold(said(1, "Hi there!", 0), start);
+        b.hold(said(2, "nobody told", 0), start);
+        assert_eq!(b.release(start + second), 0, "Discord still has a moment");
+        b.tell(said(9, "hi there :wave:", 5));
+        b.tell(Message { from: "Mika".into(), ..said(8, "Hi there!", 5) });
+        assert_eq!(b.release(start + HOLD), 1);
+        assert_eq!((b.messages[0].id, b.messages.len(), b.arrived), (2, 3, 3));
+        assert_eq!(b.release(start + HOLD * 2), 0);
     }
 
     #[test]

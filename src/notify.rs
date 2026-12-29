@@ -73,17 +73,27 @@ fn look(kept: &mut Option<UserNotificationListener>, others: &mut HashMap<(u32, 
         if inbox.lock().is_ok_and(|b| b.knows(id, at)) {
             continue;
         }
+        let fresh = !others.contains_key(&(id, at));
         // If Windows cannot say, it is asked again next time.
         let Some(app) = others.remove(&(id, at)).or_else(|| app_name(&n).ok()) else { continue };
-        let Ok(wanted) = inbox.lock().map(|mut b| {
+        let Ok((wanted, covered)) = inbox.lock().map(|mut b| {
             if !b.apps.contains(&app) {
                 b.apps.insert(app.clone());
             }
-            // Discord itself told about these.
-            b.choice.wants(&app) && !(is_discord(&app) && b.covers(at))
+            // Discord itself should tell about these.
+            let covered = is_discord(&app) && b.covers(at);
+            (b.choice.wants(&app) && !covered, covered && b.choice.wants(&app))
         }) else {
             continue;
         };
+        if covered && fresh {
+            // But it is read now, as it may be gone from Windows' list soon.
+            match (words(&n), inbox.lock()) {
+                (Ok((title, text)), Ok(mut b)) => b.hold(Message { id, from: sender(&title), app: app.clone(), text, at, chat: 0 }, Instant::now()),
+                // Another try next time.
+                _ => continue,
+            }
+        }
         if !wanted {
             still.insert((id, at), app);
             continue;
@@ -105,6 +115,9 @@ fn look(kept: &mut Option<UserNotificationListener>, others: &mut HashMap<(u32, 
     if let Ok(mut b) = inbox.lock() {
         let b: &mut Inbox = &mut b;
         b.add(new);
+        if b.release(Instant::now()) > 0 {
+            crate::direct::note("Windows had a message that Discord did not tell about");
+        }
     }
     Ok(Access::Ready)
 }

@@ -199,6 +199,7 @@ impl Wrist {
             song: None,
             share: s.share_song,
             unheard: false,
+            unlearned: false,
             bar: None,
             theme: Default::default(),
             hover: [None; 2],
@@ -206,7 +207,7 @@ impl Wrist {
         };
         if let Ok(mut b) = inbox.lock() {
             b.choose(choice(&s));
-            b.direct_wanted = s.direct;
+            b.direct_wanted = Some(s.direct);
         }
         Wrist {
             place: Placement::new(None, anchor(&s)),
@@ -267,7 +268,7 @@ impl Wrist {
         self.direct = inbox.direct;
         if self.settings.direct && matches!(self.direct, Direct::Refused | Direct::Failed) {
             self.settings.direct = false;
-            inbox.direct_wanted = false;
+            inbox.direct_wanted = Some(false);
             out.push(Command::Save);
         }
     }
@@ -298,7 +299,7 @@ impl Wrist {
     fn choose(&mut self) {
         if let Ok(mut b) = self.inbox.lock() {
             b.choose(choice(&self.settings));
-            b.direct_wanted = self.settings.direct;
+            b.direct_wanted = Some(self.settings.direct);
         }
     }
 
@@ -384,6 +385,7 @@ impl Wrist {
         }
         let Ok(inbox) = self.inbox.lock() else { return };
         self.view.access = if inbox.direct == Direct::On { Access::Ready } else { inbox.access };
+        self.view.unlearned = inbox.direct == Direct::On && inbox.unlearned;
         let now = SystemTime::now();
         let row = |m: &crate::messages::Message| {
             let age = age(m.at, now);
@@ -990,7 +992,7 @@ mod tests {
     #[test]
     fn discord_is_connected_by_a_switch() {
         let mut r = Rig::new(serde_json::Value::Null);
-        let wants = |w: &Wrist| w.inbox.lock().map(|b| (b.direct_wanted, b.direct_ask)).unwrap();
+        let wants = |w: &Wrist| w.inbox.lock().map(|b| (b.direct_wanted == Some(true), b.direct_ask)).unwrap();
         assert_eq!(wants(&r.wrist), (false, false));
         r.run(0.5);
         r.press(Act::Settings);
@@ -1178,6 +1180,13 @@ mod tests {
         };
         r.run(0.5);
         shot(&mut r, "quiet");
+        {
+            let mut b = r.wrist.inbox.lock().unwrap();
+            b.connected(SystemTime::now());
+            b.unlearned = true;
+        }
+        shot(&mut r, "unlearned");
+        r.wrist.inbox.lock().unwrap().direct = Direct::Off;
         for (id, l, b) in [("right", "Right hand", 0.72), ("a", "Hip", 0.64), ("b", "Left foot", 1.0), ("c", "Right foot", 0.17)] {
             r.devices.push(device(id, l, Some(b), None));
         }

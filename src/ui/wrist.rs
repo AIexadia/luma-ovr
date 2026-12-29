@@ -188,6 +188,8 @@ pub struct View {
     pub stats: Option<Stats>,
     /// Lists other apps too, not only Discord.
     pub others: bool,
+    /// Discord does not tell about the chat that is open yet.
+    pub unlearned: bool,
     pub side: Side,
     pub shortcuts: Vec<Shortcut>,
     /// The shortcut being changed, which takes the whole menu.
@@ -631,7 +633,9 @@ impl Pen<'_> {
     /// Nothing to list. No card and no name, so it cannot pass for a message.
     fn empty(&mut self) {
         let (x, y) = LIST.center();
-        let words = if self.v.others { "They show here when an app notifies you" } else { "They show here when Discord notifies you" };
+        let words = if self.v.unlearned {
+            "Silent? Open another chat in Discord until one shows"
+        } else if self.v.others { "They show here when an app notifies you" } else { "They show here when Discord notifies you" };
         self.icon(BUBBLE, x, y - 44.0, 40.0, [255, 255, 255, 90]);
         self.c.text_centered(Face::Body(600.0), 19.0 * S, at(x, y + 8.0), SOFT, "No new messages");
         self.c.text_centered(Face::Body(400.0), 16.0 * S, at(x, y + 38.0), FAINT, words);
@@ -1015,7 +1019,7 @@ impl Part {
             Part::Stats => a.stats == b.stats && a.theme.accent == b.theme.accent,
             Part::Batteries => a.bars == b.bars && a.theme.accent == b.theme.accent,
             Part::Side => {
-                let seen = |v: &View| (v.access, v.muted, v.others, v.stats.is_some(), v.status.auto_recenter, v.theme.accent);
+                let seen = |v: &View| (v.access, v.muted, (v.others, v.unlearned), v.stats.is_some(), v.status.auto_recenter, v.theme.accent);
                 a.side == b.side && a.shortcuts == b.shortcuts && seen(a) == seen(b) && touch(a) == touch(b)
             }
             Part::Shortcuts => a.shortcuts == b.shortcuts && touch(a) == touch(b),
@@ -1109,6 +1113,7 @@ mod tests {
             muted: false,
             stats: None,
             others: false,
+            unlearned: false,
             side: Side::Messages { rows: Vec::new(), above: false, below: false },
             shortcuts: Vec::new(),
             editing: None,
@@ -1172,6 +1177,8 @@ mod tests {
             Box::new(|v| v.editing = None),
             Box::new(|v| v.song = None),
             Box::new(|v| v.side = Side::Paste("Pasted.")),
+            Box::new(|v| v.side = view().side),
+            Box::new(|v| (v.others, v.unlearned) = (false, true)),
             Box::new(|v| (v.side, v.access) = (view().side, Access::Denied)),
         ];
         let mut v = view();

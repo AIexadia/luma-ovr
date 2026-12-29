@@ -57,18 +57,12 @@ fn once(pc: &mut Pc, keys: &mut Keys, inbox: &SharedInbox) -> Duration {
         }
     };
     let Ok((wanted, now)) = inbox.lock().map(|b| (b.direct_wanted, b.direct)) else { return SOON };
-    if !wanted {
-        if !keys.is_empty() {
-            keys.revoke(pc);
-            *keys = Keys::default();
-            let _ = std::fs::remove_file(&pc.file);
-            note("the permission for Discord was given back");
-        }
+    if !keys.check(wanted, pc) {
         // Why it was switched off stays to be read.
         if !matches!(now, Direct::Refused | Direct::Failed) {
             set(Direct::Off);
         }
-        return SOON;
+        return if wanted.is_none() { Duration::from_millis(50) } else { SOON };
     }
     let Some(mut pipe) = (0..10).find_map(|n| Pipe::open(&format!(r"\\?\pipe\discord-ipc-{n}")).ok()) else {
         set(Direct::Closed);

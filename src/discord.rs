@@ -90,9 +90,22 @@ impl Keys {
         self.refresh.is_empty()
     }
 
-    /// Gives the permission back.
-    pub fn revoke(&self, host: &mut dyn Host) {
+    /// Gives the permission back. The numbers of the chats stay, or an open
+    /// chat would be silent when the person allows it again.
+    fn revoke(&mut self, host: &mut dyn Host) {
         let _ = host.post("oauth2/token/revoke", &[("client_id", APP), ("token", &self.refresh), ("token_type_hint", "refresh_token")]);
+        *self = Keys { chats: std::mem::take(&mut self.chats), ..Keys::default() };
+        host.keep(self);
+    }
+
+    /// Whether to connect now. Gives the permission back if the person switched
+    /// it off, but not while nobody knows yet.
+    pub fn check(&mut self, wanted: Option<bool>, host: &mut dyn Host) -> bool {
+        if wanted == Some(false) && !self.is_empty() {
+            self.revoke(host);
+            host.note("the permission for Discord was given back");
+        }
+        wanted == Some(true)
     }
 }
 
@@ -198,7 +211,7 @@ fn seconds() -> u64 {
 
 impl Talk<'_> {
     fn wanted(&self) -> bool {
-        self.inbox.lock().is_ok_and(|b| b.direct_wanted)
+        self.inbox.lock().is_ok_and(|b| b.direct_wanted == Some(true))
     }
 
     fn receive(&mut self, wait: Duration) -> Result<Option<Value>, End> {
@@ -267,6 +280,7 @@ impl Talk<'_> {
         while self.wanted() {
             if let Ok(mut b) = self.inbox.lock() {
                 b.connected(SystemTime::now());
+                b.unlearned = keys.chats.is_empty();
             }
             self.fetch_clip();
             self.reply(keys)?;
@@ -689,7 +703,7 @@ mod tests {
             if self.out.is_empty() {
                 match self.news.pop_front() {
                     Some(n) => return Ok(Some((FRAME, n.to_string()))),
-                    None => self.inbox.lock().unwrap().direct_wanted = false,
+                    None => self.inbox.lock().unwrap().direct_wanted = Some(false),
                 }
             }
             Ok(self.out.pop_front())
@@ -738,7 +752,7 @@ mod tests {
     fn start(app: &mut App, web: &mut Web, keys: &mut Keys, ask: bool) -> End {
         {
             let mut b = app.inbox.lock().unwrap();
-            (b.direct_wanted, b.direct_ask) = (true, ask);
+            (b.direct_wanted, b.direct_ask) = (Some(true), ask);
         }
         let inbox = app.inbox.clone();
         talk(app, web, keys, &inbox)
@@ -888,6 +902,16 @@ mod tests {
         let mut web = Web { gone: true, ..Web::default() };
         assert!(matches!(start(&mut App::default(), &mut web, &mut keys, false), End::Failed(_)));
         assert!(keys.is_empty() && keys.chats.len() == 1);
+    }
+
+    #[test]
+    fn a_start_does_not_give_the_permission_back() {
+        let (mut web, mut keys) = (Web::default(), Keys { chats: [("5".to_string(), 9)].into(), ..ready() });
+        let wanted = crate::messages::Inbox::default().direct_wanted;
+        assert!(!keys.check(wanted, &mut web) && !keys.is_empty() && web.posts.is_empty());
+        assert!(keys.check(Some(true), &mut web) && !keys.is_empty());
+        assert!(!keys.check(Some(false), &mut web) && keys.is_empty());
+        assert_eq!((web.posts.len(), web.kept.unwrap().chats.len()), (1, 1), "the chats stay known");
     }
 
     #[test]
