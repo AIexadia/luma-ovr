@@ -371,7 +371,7 @@ impl Gesture {
             _ => (format!("You'll do it {TAKES} times, so it knows your tap"), Tone::Plain),
         };
         self.view = View {
-            accent: world.accent,
+            theme: world.theme,
             recording: self.recording.as_ref().map(|r| r.takes.len()),
             recorded,
             on: self.settings.on && recorded,
@@ -557,7 +557,7 @@ mod tests {
                 head: self.head,
                 dt,
                 devices: &devices,
-                accent: [255, 106, 69],
+                theme: Default::default(),
                 glide: 0.16,
                 hands_busy: self.busy,
                 sticks: [glam::Vec2::new(0.0, self.stick); 2],

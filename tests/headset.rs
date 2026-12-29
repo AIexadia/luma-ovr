@@ -1009,3 +1009,38 @@ fn draws_pictures_of_the_room() {
     s.look_at_wrist();
     s.photograph("room-wrist", s.head.unwrap(), (1000, 900), 1.4);
 }
+
+#[test]
+fn a_theme_is_picked_mixed_and_kept() {
+    use luma_ovr::ui::{Mix, Mixer, Theme, READY};
+    let mut s = Sim::new();
+    let page = |s: &Sim| View { mixer: Some(Mixer::new(s.stage.settings().theme)), own_theme: s.stage.settings().own_theme, ..View::default() };
+    let spot = |v: &View, a: Action| {
+        let r = Dashboard.targets(v).into_iter().find(|t| t.0 == a).unwrap().1;
+        Vec2::new(r.x + r.w / 2.0, r.y + r.h / 2.0)
+    };
+    let tab = |s: &mut Sim, events: Vec<Tab>| {
+        s.dashboard = true;
+        s.tab = events;
+        s.run(2);
+    };
+    s.dashboard(Action::ToggleTheme);
+    let purple = spot(&page(&s), Action::ReadyTheme(1));
+    tab(&mut s, vec![Tab::Move(purple), Tab::Down(purple), Tab::Up]);
+    assert_eq!((s.stage.settings().theme, s.stage.settings().own_theme), (READY[1].1, None));
+
+    // A slider keeps hold though the pointer drifts off it, and past its end.
+    let tint = spot(&page(&s), Action::Mix(Mix::GlassTint));
+    tab(&mut s, vec![Tab::Move(tint), Tab::Down(tint), Tab::Move(tint + Vec2::new(900.0, -200.0))]);
+    assert_eq!(s.stage.settings().theme, READY[1].1, "nothing else is redrawn before the slider is let go");
+    tab(&mut s, vec![Tab::Up]);
+    let mine = s.stage.settings().theme;
+    assert_eq!((mine.accent, mine.glass.tint, s.stage.settings().own_theme), (READY[1].1.accent, 1.0, Some(mine)));
+
+    // Trying another one does not lose it.
+    let (first, own) = (spot(&page(&s), Action::ReadyTheme(0)), spot(&page(&s), Action::OwnTheme));
+    tab(&mut s, vec![Tab::Move(first), Tab::Down(first), Tab::Up]);
+    assert_eq!(s.stage.settings().theme, Theme::default());
+    tab(&mut s, vec![Tab::Move(own), Tab::Down(own), Tab::Up]);
+    assert_eq!(s.stage.config().theme, mine);
+}

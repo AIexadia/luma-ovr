@@ -2,6 +2,7 @@
 
 use crate::place::Anchor;
 use crate::space::Pose;
+use crate::ui::Theme;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::Path;
@@ -137,7 +138,9 @@ impl ScreenConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    pub accent: [u8; 3],
+    pub theme: Theme,
+    /// The last theme that was mixed by hand.
+    pub own_theme: Option<Theme>,
     /// How hard to squeeze an Index controller to grab, 0 to 1.
     pub grip_force: f32,
     /// Seconds a carried screen trails behind the hand. 0 follows exactly.
@@ -157,7 +160,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            accent: [0xff, 0x6a, 0x45],
+            theme: Theme::default(),
+            own_theme: None,
             grip_force: 0.7,
             glide: 0.16,
             photo_gesture: true,
@@ -190,8 +194,13 @@ impl Config {
         };
         let mut layouts: Vec<_> = get("layouts").as_array().into_iter().flatten().map(|l| screens(l.clone())).collect();
         layouts.resize(LAYOUTS, None);
+        // Before there were themes, only the accent could be chosen.
+        let accent = || Theme { accent: serde_json::from_value(get("accent")).unwrap_or(fresh.theme.accent), ..fresh.theme };
+        let theme = |k: &str| get(k).as_object().and_then(|t| Theme::deserialize(t).ok()).map(Theme::checked);
+        let now = theme("theme").unwrap_or_else(|| accent().checked());
         Config {
-            accent: serde_json::from_value(get("accent")).unwrap_or(fresh.accent),
+            theme: now,
+            own_theme: theme("own_theme").or(now.ready().is_none().then_some(now)),
             grip_force: within(get("grip_force").as_f64().map_or(f32::NAN, |v| v as f32), 0.05, 0.95, fresh.grip_force),
             glide: within(get("glide").as_f64().map_or(f32::NAN, |v| v as f32), 0.0, 1.0, fresh.glide),
             photo_gesture: get("photo_gesture").as_bool().unwrap_or(fresh.photo_gesture),
@@ -246,7 +255,7 @@ mod tests {
             assert_eq!(Config::load(file), Config::default());
             assert_eq!(load("{ not json"), Config::default());
             let c = load(r#"{"accent": "red", "screens": [{"width": 900.0, "locked": true}, 7], "layouts": [[], 3]}"#);
-            assert_eq!(c.accent, Config::default().accent);
+            assert_eq!(c.theme, Theme::default());
             assert_eq!(c.screens.len(), 1);
             assert_eq!((c.screens[0].width, c.screens[0].locked), (MAX_WIDTH, true));
             assert_eq!(c.layouts, vec![Some(vec![]), None, None]);
@@ -269,13 +278,28 @@ mod tests {
     fn settings_from_the_one_screen_version_carry_over() {
         with_file("old", |load, _| {
             let c = load(
-                r#"{"accent":[1,2,3],"monitor":1,"width":2.5,"curve":0.2,"grip_force":0.6,"locked":true,"visible":false,
+                r#"{"accent":[76,196,255],"monitor":1,"width":2.5,"curve":0.2,"grip_force":0.6,"locked":true,"visible":false,
                 "place":{"pos":[0.3,-0.3,-0.9],"rot":[0.0,0.0,0.0,1.0]}}"#,
             );
-            assert_eq!((c.accent, c.grip_force), ([1, 2, 3], 0.6));
+            assert_eq!((c.theme.accent, c.theme.glass, c.grip_force), ([76, 196, 255], Default::default(), 0.6));
             let s = &c.screens[0];
             assert_eq!((s.source.clone(), s.width, s.curve, s.locked), (Source::Monitor(1), 2.5, 0.2, true));
             assert_eq!(s.place.unwrap().pos.z, -0.9);
+        });
+    }
+
+    #[test]
+    fn themes_are_kept_and_an_old_accent_becomes_ones_own() {
+        with_file("theme", |load, file| {
+            let c = load(r#"{"accent":[76,196,255]}"#);
+            assert_eq!((c.theme.accent, c.own_theme), ([76, 196, 255], Some(c.theme)));
+            assert_eq!(load(r#"{"accent":[255,106,69]}"#).own_theme, None);
+            let mut c = Config { theme: crate::ui::READY[1].1, own_theme: Some(c.theme), ..Config::default() };
+            c.save(file).unwrap();
+            assert_eq!(Config::load(file), c);
+            // One damaged part does not cost the rest.
+            c = load(r#"{"theme":{"accent":[181,131,255],"glass":{"tint":7.0}}}"#);
+            assert_eq!((c.theme.accent, c.theme.glass.tint, c.theme.glass.light), ([181, 131, 255], 1.0, 0.8));
         });
     }
 }

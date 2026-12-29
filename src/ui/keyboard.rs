@@ -2,6 +2,7 @@
 //! again, because sixty keys with shadows are too slow for every frame.
 
 use super::draw::*;
+use super::theme::{Glass, Palette, Theme};
 use crate::layout::{Layout, MINE};
 use crate::keys::{self, Cap, KeyDef, Latch, Line, Typing};
 use crate::widget;
@@ -97,7 +98,7 @@ pub enum Spot {
 
 /// What the keyboard shows.
 pub struct Scene<'a> {
-    pub accent: [u8; 3],
+    pub theme: Theme,
     pub keys: &'a [KeyDef],
     pub typing: &'a Typing,
     pub line: &'a Line,
@@ -229,16 +230,16 @@ struct State {
 
 type Cell = (Rect, Look);
 
-fn colors(state: State, dark: bool, accent: [u8; 3]) -> (Rgba, Rgba) {
+fn colors(look: &Palette, state: State, dark: bool, accent: [u8; 3]) -> (Rgba, Rgba) {
     if state.lit {
         let f = |c: u8| if state.hover && !state.down { c.saturating_add(28) } else { c };
-        return key_colors(Key::On(accent.map(f)));
+        return look.key(Key::On(accent.map(f)));
     }
     match state {
-        State { down: true, .. } => key_colors(Key::Down),
-        State { hover: true, .. } => key_colors(Key::Hover),
-        _ if dark => ([0x29, 0x2b, 0x30, 255], [0x1f, 0x21, 0x25, 255]),
-        _ => key_colors(Key::Idle),
+        State { down: true, .. } => look.key(Key::Down),
+        State { hover: true, .. } => look.key(Key::Hover),
+        _ if dark => look.dark_key(),
+        _ => look.key(Key::Idle),
     }
 }
 
@@ -273,8 +274,8 @@ fn cells(s: &Scene) -> Vec<Cell> {
     let mut out: Vec<Cell> = targets(s.keys, s.mode, s.page)
         .into_iter()
         .map(|(spot, r)| {
-            let label = |text: &str, lit: bool| Look::Label { text: text.into(), state: state(spot, lit), accent: s.accent };
-            let sign = |path, lit| Look::Icon { path, state: state(spot, lit), accent: if lit { s.accent } else { [0; 3] } };
+            let label = |text: &str, lit: bool| Look::Label { text: text.into(), state: state(spot, lit), accent: s.theme.accent };
+            let sign = |path, lit| Look::Icon { path, state: state(spot, lit), accent: if lit { s.theme.accent } else { [0; 3] } };
             let look = match spot {
                 Spot::Key(i) => {
                     let picked = matches!(s.page, Page::Edit { picked: Some(p), .. } if p == i);
@@ -286,7 +287,7 @@ fn cells(s: &Scene) -> Vec<Cell> {
                         _ => picked,
                     };
                     let letter = if let Cap::Char(a, b) = cap { s.typing.letter(a, b) } else { ' ' };
-                    Look::Key { cap, letter, state: state(spot, lit), dark: !matches!(cap, Cap::Char(..)), latch, accent: if lit { s.accent } else { [0; 3] } }
+                    Look::Key { cap, letter, state: state(spot, lit), dark: !matches!(cap, Cap::Char(..)), latch, accent: if lit { s.theme.accent } else { [0; 3] } }
                 }
                 Spot::VrChat => label("VRChat", s.limit.is_some()),
                 Spot::Paste => label("Paste to game", false),
@@ -321,7 +322,7 @@ fn cells(s: &Scene) -> Vec<Cell> {
                 Spot::Looser => sign(icon::PLUS, false),
                 Spot::Handle => {
                     let st = state(spot, false);
-                    Look::Handle { live: st.hover || st.down, accent: s.accent }
+                    Look::Handle { live: st.hover || st.down, accent: s.theme.accent }
                 }
             };
             (r, look)
@@ -329,7 +330,7 @@ fn cells(s: &Scene) -> Vec<Cell> {
         .collect();
     let count = s.limit.map(|l| (s.line.chars.len(), l));
     let (before, after) = window(s.line, TEXT.w - if count.is_some() { 150.0 } else { 50.0 });
-    out.push((TEXT, Look::Text { before, after, count, accent: s.accent }));
+    out.push((TEXT, Look::Text { before, after, count, accent: s.theme.accent }));
     out.push((HINT, Look::Hint { text: s.hint.to_string(), warn: s.warn }));
     out.extend(notes(s.page));
     if s.mode == Mode::Follow && matches!(s.page, Page::Keys | Page::Settings { .. }) {
@@ -341,7 +342,7 @@ fn cells(s: &Scene) -> Vec<Cell> {
 fn paint(c: &mut Canvas, r: Rect, look: &Look) {
     match look {
         Look::Key { cap, letter, state, dark, latch, accent } => {
-            let face = c.key_face(r, 20.0, colors(*state, *dark, *accent), state.down);
+            let face = c.key_face(r, 20.0, colors(&c.look, *state, *dark, *accent), state.down);
             let ink = if state.lit { ink_on(*accent) } else { INK };
             let (cx, cy) = face.center();
             match *cap {
@@ -390,11 +391,11 @@ fn paint(c: &mut Canvas, r: Rect, look: &Look) {
             c.text(face, size, (r.x + 4.0, r.y + r.h / 2.0), ink, text);
         }
         Look::Icon { path, state, accent } => {
-            let face = c.key_face(r, 20.0, colors(*state, false, *accent), state.down);
+            let face = c.key_face(r, 20.0, colors(&c.look, *state, false, *accent), state.down);
             c.icon(path, face.center(), 30.0, if state.lit { ink_on(*accent) } else { INK });
         }
         Look::Label { text, state, accent } => {
-            let face = c.key_face(r, 20.0, colors(*state, false, *accent), state.down);
+            let face = c.key_face(r, 20.0, colors(&c.look, *state, false, *accent), state.down);
             c.text_centered(BOLD, 22.0, face.center(), if state.lit { ink_on(*accent) } else { INK }, text);
         }
         Look::Segment { text, on, hover } => {
@@ -435,6 +436,7 @@ fn paint(c: &mut Canvas, r: Rect, look: &Look) {
 pub struct Board {
     /// The glass, the wells and the shadows of the keys that never move.
     base: Pixmap,
+    glass: Glass,
     /// The same with the shadows of the buttons that are there now.
     bed: Option<(Vec<Rect>, Pixmap)>,
     map: Pixmap,
@@ -459,27 +461,30 @@ fn is_button(spot: Spot) -> bool {
 
 impl Board {
     /// Takes a while, so do it before the keyboard is needed.
-    pub fn new(keys: &[KeyDef]) -> Board {
-        let mut c = Canvas::new(SIZE.0, SIZE.1);
+    pub fn new(keys: &[KeyDef], theme: &Theme) -> Board {
+        let mut c = Canvas::new(SIZE.0, SIZE.1, theme);
         c.shadow(PLATE, 44.0, 26.0, 6.0, 120);
         c.glass(PLATE, 44.0);
         c.well(TEXT, 20.0);
         c.well(MODES, 22.0);
         keys.iter().for_each(|k| c.key_shadow(key_rect(k), 20.0));
         let base = c.finish();
-        Board { map: base.clone(), base, bed: None, drawn: Vec::new(), tiles: vec![Vec::new(); keys.len()] }
+        Board { map: base.clone(), base, glass: theme.glass, bed: None, drawn: Vec::new(), tiles: vec![Vec::new(); keys.len()] }
     }
 
     /// The new picture, if it differs from the last one.
     pub fn draw(&mut self, s: &Scene) -> Option<Pixmap> {
+        if self.glass != s.theme.glass {
+            *self = Board::new(s.keys, &s.theme);
+        }
         let cells = cells(s);
         if self.drawn == cells {
             return None;
         }
-        let mut c = Canvas::over(std::mem::replace(&mut self.map, Pixmap::new(1, 1)?));
+        let mut c = Canvas::over(std::mem::replace(&mut self.map, Pixmap::new(1, 1)?), &s.theme);
         let buttons: Vec<Rect> = targets(s.keys, s.mode, s.page).into_iter().filter(|(t, _)| is_button(*t)).map(|(_, r)| r).collect();
         if self.bed.as_ref().is_none_or(|(b, _)| *b != buttons) {
-            let mut bed = Canvas::over(self.base.clone());
+            let mut bed = Canvas::over(self.base.clone(), &s.theme);
             buttons.iter().for_each(|r| bed.key_shadow(*r, 20.0));
             let bed = bed.finish();
             // Buttons came or went. Putting the keys back is quick, as their
@@ -517,6 +522,7 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::theme::READY;
     use crate::keys::Sticky;
 
     #[test]
@@ -565,7 +571,7 @@ mod tests {
         let mut typing = Typing::default();
         let mut line = Line::default();
         let shift = keys.iter().position(|k| k.cap == Cap::Mod(Sticky::Shift)).unwrap();
-        let mut board = Board::new(&keys);
+        let mut board = Board::new(&keys, &Theme::default());
         for step in 0..4 {
             match step {
                 1 => drop(typing.press(0, &keys[shift])),
@@ -574,7 +580,7 @@ mod tests {
                 _ => {}
             }
             let scene = Scene {
-                accent: [0xff, 0x6a, 0x45],
+                theme: READY[(step == 3) as usize].1,
                 keys: &keys,
                 typing: &typing,
                 line: &line,
@@ -590,7 +596,7 @@ mod tests {
                 pressed: [Some(Spot::Key(step * 9)), None],
             };
             let picture = board.draw(&scene).expect("something changed");
-            assert!(picture == Board::new(&keys).draw(&scene).unwrap(), "step {step}");
+            assert!(picture == Board::new(&keys, &Theme::default()).draw(&scene).unwrap(), "step {step}");
             assert!(board.draw(&scene).is_none());
         }
     }
@@ -600,7 +606,7 @@ mod tests {
     fn how_long_it_takes() {
         let keys = Layout::default().keys();
         let clock = std::time::Instant::now();
-        let mut board = Board::new(&keys);
+        let mut board = Board::new(&keys, &Theme::default());
         println!("new {:?}", clock.elapsed());
         let mut typing = Typing::default();
         for (name, mode, hover, shift) in [("first", Mode::Free, 0, false), ("hover", Mode::Free, 1, false), ("shift", Mode::Free, 1, true), ("back", Mode::Free, 1, false), ("again", Mode::Free, 1, true), ("mode", Mode::Follow, 1, true)] {
@@ -608,7 +614,7 @@ mod tests {
             if shift {
                 typing.press(0, keys.iter().find(|k| k.cap == Cap::Mod(Sticky::Shift)).unwrap());
             }
-            let scene = Scene { accent: [255; 3], keys: &keys, typing: &typing, line: &Line::default(), limit: None, mode, page: Page::Keys, mic: Mic::default(), device: "", slack: 0.1, hint: "", warn: false, hover: [Some(Spot::Key(hover)), None], pressed: [None; 2] };
+            let scene = Scene { theme: Theme::default(), keys: &keys, typing: &typing, line: &Line::default(), limit: None, mode, page: Page::Keys, mic: Mic::default(), device: "", slack: 0.1, hint: "", warn: false, hover: [Some(Spot::Key(hover)), None], pressed: [None; 2] };
             let clock = std::time::Instant::now();
             board.draw(&scene);
             println!("{name} {:?}", clock.elapsed());

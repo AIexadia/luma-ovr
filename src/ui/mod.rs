@@ -1,12 +1,15 @@
-//! Everything the app draws itself: smoked glass, raised keys, one accent.
+//! Everything the app draws itself: glass, raised keys, one accent, in the colors a
+//! person picks.
 
 mod dashboard;
 mod draw;
 pub mod gesture;
 pub mod keyboard;
+pub mod mixing;
 mod picker;
 pub mod photo;
 mod settings;
+pub mod theme;
 mod toolbar;
 pub mod wrist;
 
@@ -14,6 +17,7 @@ pub use dashboard::Dashboard;
 pub use draw::{Canvas, Rect};
 pub use picker::{Picker, PER_PAGE};
 pub use settings::Settings;
+pub use theme::{Mix, Mixer, Theme, READY};
 pub use toolbar::Toolbar;
 
 use crate::config::{Knob, ScreenConfig, LAYOUTS};
@@ -57,7 +61,11 @@ pub enum Action {
     Layout(usize),
     SaveLayout,
     ToggleAutostart,
-    Accent(usize),
+    /// Opens the page of colors, and leads back.
+    ToggleTheme,
+    ReadyTheme(usize),
+    OwnTheme,
+    Mix(Mix),
     Quit,
 }
 
@@ -81,8 +89,6 @@ impl From<&Anchor> for Stays {
 }
 
 pub const RATES: [u32; 4] = [15, 30, 60, 0];
-pub const ACCENTS: [[u8; 3]; 5] =
-    [[0xff, 0x6a, 0x45], [0x4c, 0xc4, 0xff], [0xff, 0xd1, 0x66], [0xf4, 0x8f, 0xb8], [0xf2, 0xf2, 0xee]];
 
 /// One row in the picker.
 #[derive(Clone, Debug, PartialEq)]
@@ -98,7 +104,11 @@ pub struct Choice {
 /// What the panels show.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct View {
-    pub accent: [u8; 3],
+    pub theme: Theme,
+    /// While the page of colors is open.
+    pub mixer: Option<Mixer>,
+    /// The last theme the person mixed.
+    pub own_theme: Option<Theme>,
     /// The screen the toolbar and settings belong to. Rounded, and without its
     /// position, so that changes too small to see do not cause a redraw.
     pub screen: ScreenConfig,
@@ -162,21 +172,20 @@ pub fn beam() -> Pixmap {
 }
 
 /// The dot where the pointer lands.
-pub fn dot(accent: [u8; 3]) -> Pixmap {
-    let mut c = Canvas::new(64, 64);
-    c.circle(32.0, 32.0, 28.0, [accent[0], accent[1], accent[2], 90]);
+pub fn dot(theme: &Theme) -> Pixmap {
+    let mut c = Canvas::new(64, 64, theme);
+    c.circle(32.0, 32.0, 28.0, draw::with(theme.accent, 90));
     c.circle(32.0, 32.0, 17.0, [20, 21, 24, 200]);
     c.circle(32.0, 32.0, 14.0, [255, 255, 255, 255]);
     c.finish()
 }
 
 /// The app's icon: a bent, glowing screen on dark glass.
-pub fn app_icon(accent: [u8; 3]) -> Pixmap {
-    let mut c = Canvas::new(256, 256);
+pub fn app_icon(theme: &Theme) -> Pixmap {
+    let mut c = Canvas::new(256, 256, theme);
     c.glass(Rect::new(8.0, 8.0, 240.0, 240.0), 58.0);
-    let [r, g, b] = accent;
-    c.bent_screen(Rect::new(48.0, 80.0, 160.0, 80.0), 0.6, [r, g, b, 255]);
-    c.pill(Rect::new(92.0, 192.0, 72.0, 14.0), accent);
+    c.bent_screen(Rect::new(48.0, 80.0, 160.0, 80.0), 0.6, draw::with(theme.accent, 255));
+    c.pill(Rect::new(92.0, 192.0, 72.0, 14.0), theme.accent);
     c.finish()
 }
 
@@ -206,7 +215,32 @@ mod tests {
             check(Settings, &v);
             check(Picker, &v);
             check(Dashboard, &v);
+            check(Dashboard, &View { mixer: Some(Mixer::new(Theme::default())), own_theme: Some(Theme::default()), ..View::default() });
             v = View::default();
+        }
+    }
+
+    #[test]
+    #[ignore = "a stopwatch, not a check"]
+    fn how_long_the_colors_take() {
+        let mut m = Mixer::new(READY[1].1);
+        let touch = |a| Touch { hover: [Some(a), None], ..Touch::default() };
+        for step in 0..6 {
+            if step > 1 {
+                m.set(if step < 4 { Mix::Hue } else { Mix::GlassHue }, 0.1 * step as f32);
+            }
+            let v = View { theme: m.theme, mixer: Some(m), own_theme: Some(m.theme), ..View::default() };
+            let clock = std::time::Instant::now();
+            Dashboard.draw(&v, touch(Action::Mix(Mix::Hue)));
+            println!("page {step} {:?}", clock.elapsed());
+            let clock = std::time::Instant::now();
+            Toolbar.draw(&v, Touch::default());
+            println!("toolbar {step} {:?}", clock.elapsed());
+            let main = View { mixer: None, ..v };
+            Dashboard.draw(&main, Touch::default());
+            let clock = std::time::Instant::now();
+            Dashboard.draw(&main, touch(Action::BringHere));
+            println!("main {step} {:?}", clock.elapsed());
         }
     }
 }

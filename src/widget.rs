@@ -5,6 +5,7 @@
 use crate::paste::News;
 use crate::place::Placement;
 use crate::space::Pose;
+use crate::ui::Theme;
 use glam::Vec2;
 use tiny_skia::Pixmap;
 
@@ -40,7 +41,7 @@ pub struct World<'a> {
     /// Seconds since the last frame.
     pub dt: f32,
     pub devices: &'a [Device],
-    pub accent: [u8; 3],
+    pub theme: Theme,
     /// How far carried panels trail behind the hand; pass to `Placement::update`.
     pub glide: f32,
     /// A hand holds or presses something, or both hands belong to SteamVR's

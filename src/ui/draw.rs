@@ -1,3 +1,4 @@
+use super::theme::{contrast, Glass, Palette, Rgb, Theme};
 use ab_glyph::{Font, FontRef, FontVec, PxScale, ScaleFont, VariableFont};
 use std::sync::{Arc, Mutex, OnceLock};
 use tiny_skia::*;
@@ -29,6 +30,11 @@ impl Rect {
 }
 
 pub type Rgba = [u8; 4];
+
+pub fn with([r, g, b]: Rgb, alpha: u8) -> Rgba {
+    [r, g, b, alpha]
+}
+
 pub const INK: Rgba = [0xf3, 0xf3, 0xf1, 255];
 pub const SOFT: Rgba = [0xcf, 0xd1, 0xd4, 255];
 
@@ -73,6 +79,7 @@ pub mod icon {
 
 pub struct Canvas {
     map: Pixmap,
+    pub look: Palette,
 }
 
 fn color(c: Rgba) -> Color {
@@ -142,14 +149,14 @@ fn font(face: Face) -> FontRef<'static> {
 }
 
 impl Canvas {
-    pub fn new(w: u32, h: u32) -> Canvas {
-        Canvas { map: Pixmap::new(w, h).expect("panel sizes are fixed and non-zero") }
+    pub fn new(w: u32, h: u32, theme: &Theme) -> Canvas {
+        Canvas::over(Pixmap::new(w, h).expect("panel sizes are fixed and non-zero"), theme)
     }
 
     /// Goes on drawing over a finished picture. Keep a copy of the parts that
     /// rarely change and start from that: drawing keys and shadows is slow.
-    pub fn over(map: Pixmap) -> Canvas {
-        Canvas { map }
+    pub fn over(map: Pixmap, theme: &Theme) -> Canvas {
+        Canvas { map, look: Palette::of(theme) }
     }
 
     /// Copies an area back from an earlier picture of the same size.
@@ -250,31 +257,34 @@ impl Canvas {
     /// A panel's empty plates of glass, each a rectangle, its corner radius and
     /// whether it casts a shadow. Kept after the first time: large plates are
     /// slow to draw, and panels redraw whenever a pointer moves between buttons.
-    pub fn plates(w: u32, h: u32, plates: &[(Rect, f32, bool)]) -> Canvas {
-        Canvas::over(Pixmap::clone(&Canvas::kept_plates(w, h, plates)))
+    pub fn plates(w: u32, h: u32, theme: &Theme, plates: &[(Rect, f32, bool)]) -> Canvas {
+        Canvas::over(Pixmap::clone(&Canvas::kept_plates(w, h, theme, plates)), theme)
     }
 
     /// The same, to `restore` from.
-    pub fn kept_plates(w: u32, h: u32, plates: &[(Rect, f32, bool)]) -> Arc<Pixmap> {
-        type Kept = (Vec<(Rect, f32, bool)>, Arc<Pixmap>);
+    pub fn kept_plates(w: u32, h: u32, theme: &Theme, plates: &[(Rect, f32, bool)]) -> Arc<Pixmap> {
+        type Kept = (Vec<(Rect, f32, bool)>, Glass, Arc<Pixmap>);
         static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
         let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, map)) = kept.iter().find(|(p, m)| p == plates && (m.width(), m.height()) == (w, h)) {
-            return map.clone();
+        let known = kept.iter().position(|(p, _, m)| p == plates && (m.width(), m.height()) == (w, h));
+        if let Some((_, glass, map)) = known.map(|i| &kept[i]) {
+            if *glass == theme.glass {
+                return map.clone();
+            }
         }
-        let mut c = Canvas::new(w, h);
+        let mut c = Canvas::new(w, h, theme);
         for &(r, radius, shadow) in plates {
             if shadow {
                 c.shadow(r, radius, 26.0, 6.0, 120);
             }
             c.glass(r, radius);
         }
-        // One for each kind of panel is plenty.
-        if kept.len() == 10 {
-            kept.remove(0);
+        // One for each kind of panel is plenty. Those of an old theme go first.
+        if let Some(i) = known.or((kept.len() == 10).then_some(0)) {
+            kept.remove(i);
         }
         let map = Arc::new(c.finish());
-        kept.push((plates.to_vec(), map.clone()));
+        kept.push((plates.to_vec(), theme.glass, map.clone()));
         map
     }
 
@@ -299,22 +309,21 @@ impl Canvas {
     }
 
     pub fn glass(&mut self, r: Rect, radius: f32) {
-        self.fill(
-            r,
-            radius,
-            &[(0.0, [0x33, 0x36, 0x3c, 0xf5]), (0.45, [0x1d, 0x1f, 0x23, 0xf7]), (1.0, [0x14, 0x15, 0x18, 0xfa])]);
+        let [a, b, c] = self.look.glass;
+        self.fill(r, radius, &[(0.0, with(a, 0xf5)), (0.45, with(b, 0xf7)), (1.0, with(c, 0xfa))]);
         self.edge(r, radius, 1.5, &[(0.0, [255, 255, 255, 110]), (0.35, [255, 255, 255, 34]), (1.0, [255, 255, 255, 22])]);
     }
 
     pub fn well(&mut self, r: Rect, radius: f32) {
-        self.fill(r, radius, &[(0.0, [6, 6, 7, 255]), (0.25, [0x0e, 0x0f, 0x11, 255]), (1.0, [0x11, 0x12, 0x14, 255])]);
+        let [a, b, c] = self.look.well;
+        self.fill(r, radius, &[(0.0, with(a, 255)), (0.25, with(b, 255)), (1.0, with(c, 255))]);
         self.edge(r, radius, 1.5, &[(0.0, [0, 0, 0, 0]), (0.7, [255, 255, 255, 8]), (1.0, [255, 255, 255, 44])]);
     }
 
     /// A raised key. Returns where its face ended up, for the label.
     pub fn key(&mut self, r: Rect, radius: f32, key: Key) -> Rect {
         self.key_shadow(r, radius);
-        self.key_face(r, radius, key_colors(key), key == Key::Down)
+        self.key_face(r, radius, self.look.key(key), key == Key::Down)
     }
 
     pub fn key_shadow(&mut self, r: Rect, radius: f32) {
@@ -325,7 +334,7 @@ impl Canvas {
     /// below `r`; the shadow is separate so that it can be drawn just once.
     pub fn key_face(&mut self, r: Rect, radius: f32, (top, bottom): (Rgba, Rgba), down: bool) -> Rect {
         let face = if down { r.shift(0.0, 3.0) } else { r };
-        self.fill(r.shift(0.0, 4.0), radius, &[(0.0, [0x0b, 0x0c, 0x0e, 255])]);
+        self.fill(r.shift(0.0, 4.0), radius, &[(0.0, with(self.look.under, 255))]);
         self.fill(face, radius, &[(0.0, top), (1.0, bottom)]);
         self.edge(face, radius, 1.5, &[(0.0, [255, 255, 255, 96]), (0.4, [255, 255, 255, 14]), (1.0, [255, 255, 255, 6])]);
         face
@@ -365,6 +374,17 @@ impl Canvas {
         let paint = Paint { shader, anti_alias: true, ..Paint::default() };
         self.map.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
         self.edge(r, radius, 1.5, &[(0.0, [255, 255, 255, 90]), (1.0, [255, 255, 255, 30])]);
+    }
+
+    /// A rounded bar whose color runs from left to right.
+    pub fn track(&mut self, r: Rect, stops: impl Iterator<Item = (f32, Rgb)>) {
+        let stops = stops.map(|(p, c)| GradientStop::new(p, color(with(c, 255)))).collect();
+        let ends = (Point::from_xy(r.x, r.y), Point::from_xy(r.x + r.w, r.y));
+        let shader = LinearGradient::new(ends.0, ends.1, stops, SpreadMode::Pad, Transform::identity());
+        if let (Some(p), Some(shader)) = (round_rect(r, r.h / 2.0), shader) {
+            self.map.fill_path(&p, &paint(shader), FillRule::Winding, Transform::identity(), None);
+        }
+        self.edge(r, r.h / 2.0, 1.5, &[(0.0, [255, 255, 255, 90]), (1.0, [255, 255, 255, 40])]);
     }
 
     pub fn flat(&mut self, r: Rect, radius: f32, c: Rgba) {
@@ -539,22 +559,11 @@ fn layout(f: &FontRef<'_>, size: f32, text: &str) -> (Vec<Placed>, f32) {
     (out, x)
 }
 
-pub fn key_colors(key: Key) -> (Rgba, Rgba) {
-    match key {
-        Key::Idle => ([0x3c, 0x3f, 0x46, 255], [0x2b, 0x2d, 0x32, 255]),
-        Key::Hover => ([0x55, 0x59, 0x62, 255], [0x41, 0x44, 0x4b, 255]),
-        Key::Down => ([0x2a, 0x2c, 0x31, 255], [0x33, 0x36, 0x3c, 255]),
-        Key::On([r, g, b]) => {
-            let dim = |c: u8| (c as f32 * 0.88) as u8;
-            ([r, g, b, 255], [dim(r), dim(g), dim(b), 255])
-        }
-    }
-}
-
 /// Dark text on bright accents, light on dark ones.
-pub fn ink_on(accent: [u8; 3]) -> Rgba {
-    let [r, g, b] = accent.map(|c| c as f32);
-    if 0.3 * r + 0.59 * g + 0.11 * b > 110.0 { [0x1a, 0x12, 0x0e, 255] } else { INK }
+pub fn ink_on(accent: Rgb) -> Rgba {
+    const DARK: Rgb = [0x1a, 0x12, 0x0e];
+    let light = [INK[0], INK[1], INK[2]];
+    if contrast(DARK, accent) >= contrast(light, accent) { with(DARK, 255) } else { INK }
 }
 
 pub fn key_state(touch: super::Touch, action: super::Action, on: Option<[u8; 3]>) -> Key {
@@ -584,8 +593,8 @@ mod tests {
 
     #[test]
     fn restore_puts_back_only_the_area() {
-        let blank = Canvas::new(20, 20).finish();
-        let mut c = Canvas::new(20, 20);
+        let blank = Canvas::new(20, 20, &Theme::default()).finish();
+        let mut c = Canvas::new(20, 20, &Theme::default());
         c.flat(Rect::new(0.0, 0.0, 20.0, 20.0), 0.0, INK);
         c.restore(Rect::new(5.0, 5.0, 100.0, 5.0), &blank);
         let p = c.finish();
@@ -597,12 +606,12 @@ mod tests {
 
     #[test]
     fn a_lifted_area_goes_back_where_it_was() {
-        let mut c = Canvas::new(20, 12);
+        let mut c = Canvas::new(20, 12, &Theme::default());
         c.circle(9.0, 6.0, 5.0, INK);
         let area = Rect::new(3.4, 2.0, 9.2, 7.0);
         let tile = c.lift(area);
         let before = c.finish();
-        let mut c = Canvas::over(before.clone());
+        let mut c = Canvas::over(before.clone(), &Theme::default());
         c.flat(Rect::new(4.0, 3.0, 5.0, 4.0), 0.0, SOFT);
         c.stamp(area, &tile);
         assert!(c.finish() == before);

@@ -188,7 +188,7 @@ impl Wrist {
             song: None,
             share: s.share_song,
             unheard: false,
-            accent: [255; 3],
+            theme: Default::default(),
             hover: [None; 2],
             pressed: [None; 2],
         };
@@ -341,7 +341,7 @@ impl Wrist {
         self.view.bars = bars(world);
         self.view.muted = self.settings.muted;
         self.view.status = world.status;
-        self.view.accent = world.accent;
+        self.view.theme = world.theme;
         let stats = self.gauge.read(self.settings.stats && (self.shown || self.fade > 0.0));
         self.view.stats = self.settings.stats.then_some(stats);
         self.view.others = self.settings.all_apps || self.settings.apps.iter().any(|(a, on)| *on && !is_discord(a));
@@ -678,7 +678,7 @@ mod tests {
                 head: head(),
                 dt: DT,
                 devices: &self.devices,
-                accent: [255, 106, 69],
+                theme: Default::default(),
                 glide: 0.16,
                 hands_busy: false,
                 sticks: Default::default(),

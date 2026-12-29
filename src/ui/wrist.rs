@@ -1,6 +1,7 @@
 //! Draws the wrist menu. Sizes are those of the approved design, times `S`.
 
 use super::draw::*;
+use super::theme::{Glass, Theme};
 use crate::media::{Press, Song, COVER};
 use crate::messages::Access;
 use crate::shortcuts::{Kind, Shortcut, KEYS as PICKS, MOST};
@@ -173,7 +174,7 @@ pub struct View {
     pub share: bool,
     /// VRChat was asked and is not listening.
     pub unheard: bool,
-    pub accent: [u8; 3],
+    pub theme: Theme,
     pub hover: [Option<Act>; 2],
     pub pressed: [Option<Act>; 2],
 }
@@ -411,8 +412,7 @@ impl Pen<'_> {
     fn meter(&mut self, r: Rect, b: &Bar) {
         self.c.well(px(r), r.h / 2.0 * S);
         let low = b.percent <= 20 && !b.charging;
-        let [cr, cg, cb] = self.v.accent;
-        let color = if low { LOW } else { [cr, cg, cb, 255] };
+        let color = if low { LOW } else { with(self.v.theme.accent, 255) };
         let w = (r.w * b.percent as f32 / 100.0).clamp(r.h, r.w);
         self.c.pill(px(Rect { w, ..r }), [color[0], color[1], color[2]]);
     }
@@ -439,8 +439,7 @@ impl Pen<'_> {
             let line = Rect::new(r.x, y + 9.5, r.w, 4.0);
             self.c.flat(px(line), 2.0 * S, [255, 255, 255, 22]);
             if let Some(p) = value {
-                let [cr, cg, cb] = self.v.accent;
-                let color = if p >= 95 { LOW } else { [cr, cg, cb, 255] };
+                let color = if p >= 95 { LOW } else { with(self.v.theme.accent, 255) };
                 let w = (line.w * p as f32 / 100.0).clamp(line.h, line.w);
                 self.c.flat(px(Rect { w, ..line }), 2.0 * S, color);
             }
@@ -587,7 +586,7 @@ impl Pen<'_> {
         let label = Canvas::fit(Face::Body(600.0), 17.0 * S, (r.w - 108.0) * S, label);
         self.text(Face::Body(600.0), 17.0, r.x + 18.0, r.y + r.h / 2.0, INK, &label);
         let (x, y) = at(r.x + r.w - 82.0, r.y + r.h / 2.0 - 20.0);
-        self.c.switch(x, y, on, self.v.accent);
+        self.c.switch(x, y, on, self.v.theme.accent);
     }
 
     fn settings(&mut self, page: &Page) {
@@ -631,11 +630,11 @@ impl Pen<'_> {
                     let ink = if *on { INK } else { FAINT };
                     let name = Canvas::fit(Face::Body(600.0), 17.0 * S, (r.w - 70.0) * S, name);
                     self.text(Face::Body(600.0), 17.0, r.x + 18.0, y, ink, &name);
-                    let (x, [cr, cg, cb]) = (r.x + r.w - 28.0, v.accent);
-                    let mark = if *on { [cr, cg, cb, 255] } else { [255, 255, 255, 22] };
+                    let x = r.x + r.w - 28.0;
+                    let mark = if *on { with(self.v.theme.accent, 255) } else { [255, 255, 255, 22] };
                     self.c.circle(at(x, y).0, at(x, y).1, 13.0 * S, mark);
                     if *on {
-                        self.icon(icon::CHECK, x, y, 18.0, ink_on(v.accent));
+                        self.icon(icon::CHECK, x, y, 18.0, ink_on(v.theme.accent));
                     }
                 }
                 (Act::MoreApps, _) => {
@@ -714,15 +713,14 @@ impl Pen<'_> {
     fn pick(&mut self, i: usize) {
         let r = pick_rect(i);
         let on = picked(self.v, i);
-        let [cr, cg, cb] = self.v.accent;
         let color = match self.hover(Act::Pick(i)) {
-            _ if on => [cr, cg, cb, 255],
+            _ if on => with(self.v.theme.accent, 255),
             true => [255, 255, 255, 48],
             false => [255, 255, 255, 18],
         };
         self.c.flat(px(r), 12.0 * S, color);
         let (x, y) = r.center();
-        let ink = if on { ink_on(self.v.accent) } else { INK };
+        let ink = if on { ink_on(self.v.theme.accent) } else { INK };
         self.c.text_centered(Face::Body(600.0), 16.0 * S, at(x, y), ink, PICKS[i].0);
     }
 
@@ -770,7 +768,7 @@ impl Pen<'_> {
         if self.v.pressed.contains(&Some(a)) {
             Key::Down
         } else if on {
-            Key::On(self.v.accent)
+            Key::On(self.v.theme.accent)
         } else if self.v.hover.contains(&Some(a)) {
             Key::Hover
         } else {
@@ -815,8 +813,8 @@ enum Part {
 }
 
 /// What the picture is made of. If this changes, all of it is drawn anew.
-fn frame(v: &View) -> (usize, bool, bool) {
-    (v.shortcuts.len(), v.song.is_some(), v.editing.is_some())
+fn frame(v: &View) -> (usize, bool, bool, Glass) {
+    (v.shortcuts.len(), v.song.is_some(), v.editing.is_some(), v.theme.glass)
 }
 
 impl Part {
@@ -882,18 +880,18 @@ impl Part {
         let touch = |v: &View| [v.hover, v.pressed].map(|t| t.map(|a| a.filter(|a| Part::of(*a, v.editing.is_some()) == self)));
         match self {
             Part::Clock => (&a.time, a.half, &a.date) == (&b.time, b.half, &b.date),
-            Part::Stats => a.stats == b.stats && a.accent == b.accent,
-            Part::Batteries => a.bars == b.bars && a.accent == b.accent,
+            Part::Stats => a.stats == b.stats && a.theme.accent == b.theme.accent,
+            Part::Batteries => a.bars == b.bars && a.theme.accent == b.theme.accent,
             Part::Side => {
-                let seen = |v: &View| (v.access, v.muted, v.others, v.stats.is_some(), v.accent);
+                let seen = |v: &View| (v.access, v.muted, v.others, v.stats.is_some(), v.theme.accent);
                 a.side == b.side && a.shortcuts == b.shortcuts && seen(a) == seen(b) && touch(a) == touch(b)
             }
             Part::Shortcuts => a.shortcuts == b.shortcuts && touch(a) == touch(b),
-            Part::Edit => (&a.shortcuts, a.editing, a.accent) == (&b.shortcuts, b.editing, b.accent) && touch(a) == touch(b),
-            Part::Pick(i) => picked(a, i) == picked(b, i) && a.accent == b.accent && touch(a) == touch(b),
-            Part::Key(_) => (a.status, a.accent) == (b.status, b.accent) && touch(a) == touch(b),
+            Part::Edit => (&a.shortcuts, a.editing, a.theme.accent) == (&b.shortcuts, b.editing, b.theme.accent) && touch(a) == touch(b),
+            Part::Pick(i) => picked(a, i) == picked(b, i) && a.theme.accent == b.theme.accent && touch(a) == touch(b),
+            Part::Key(_) => (a.status, a.theme.accent) == (b.status, b.theme.accent) && touch(a) == touch(b),
             Part::Strip => {
-                (&a.song, a.share, a.unheard, a.accent) == (&b.song, b.share, b.unheard, b.accent) && touch(a) == touch(b)
+                (&a.song, a.share, a.unheard, a.theme.accent) == (&b.song, b.share, b.unheard, b.theme.accent) && touch(a) == touch(b)
             }
         }
     }
@@ -914,17 +912,17 @@ impl Board {
         }
         let mut plates = vec![(px(Rect::new(0.0, 0.0, SIZE.0, SIZE.1)), 44.0 * S, true)];
         plates.extend([shortcuts_strip(v), song_strip(v)].into_iter().flatten().map(|r| (px(r), 30.0 * S, true)));
-        let empty = Canvas::kept_plates(PIXELS.0, PIXELS.1, &plates);
+        let empty = Canvas::kept_plates(PIXELS.0, PIXELS.1, &v.theme, &plates);
         let last = self.last.take().filter(|(old, _)| frame(old) == frame(v));
         let parts = Part::all(v);
         let (old, c) = match last {
             Some((old, map)) => {
-                let mut c = Canvas::over(map);
+                let mut c = Canvas::over(map, &v.theme);
                 let stale = parts.iter().filter(|p| !p.same(&old, v)).flat_map(|p| p.areas(v));
                 stale.for_each(|r| c.restore(px(r), &empty));
                 (Some(old), c)
             }
-            None => (None, Canvas::over(Pixmap::clone(&empty))),
+            None => (None, Canvas::over(Pixmap::clone(&empty), &v.theme)),
         };
         let mut pen = Pen { c, v };
         for part in parts {
@@ -985,7 +983,7 @@ mod tests {
             song: None,
             share: false,
             unheard: false,
-            accent: [255, 106, 69],
+            theme: Theme::default(),
             hover: [None; 2],
             pressed: [None; 2],
         }
@@ -1013,7 +1011,8 @@ mod tests {
             Box::new(|v| (v.time, v.half) = ("1:07".into(), "AM")),
             Box::new(move |v| v.bars = bars(12)),
             Box::new(|v| v.status.keyboard_open = true),
-            Box::new(|v| v.accent = [90, 160, 255]),
+            Box::new(|v| v.theme.accent = [90, 160, 255]),
+            Box::new(|v| v.theme.glass.tint = 0.6),
             Box::new(|v| (v.share, v.unheard) = (true, true)),
             Box::new(|v| v.muted = true),
             Box::new(move |v| v.side = Side::Message(row("Mika"))),

@@ -26,7 +26,7 @@ impl Panel for Toolbar {
     }
 
     fn draw(&self, view: &View, touch: Touch) -> Pixmap {
-        let mut c = Canvas::plates(Self::SIZE.0, Self::SIZE.1, &[(Rect::new(20.0, 14.0, 1076.0, 128.0), 42.0, true)]);
+        let mut c = Canvas::plates(Self::SIZE.0, Self::SIZE.1, &view.theme, &[(Rect::new(20.0, 14.0, 1076.0, 128.0), 42.0, true)]);
         for (action, r) in self.targets(view) {
             match action {
                 Action::Grab => {
@@ -37,7 +37,7 @@ impl Panel for Toolbar {
                     if view.screen.locked {
                         c.well(bar, 7.0);
                     } else {
-                        c.pill(bar, view.accent);
+                        c.pill(bar, view.theme.accent);
                     }
                 }
                 Action::Choose => {
@@ -48,7 +48,7 @@ impl Panel for Toolbar {
                 _ => {
                     let lit = action == Action::ToggleLock && view.screen.locked
                         || action == Action::ToggleSettings && view.settings_open;
-                    let on = lit.then_some(view.accent);
+                    let on = lit.then_some(view.theme.accent);
                     let face = c.key(r, 26.0, key_state(touch, action, on));
                     let path = match action {
                         Action::Smaller => icon::MINUS,

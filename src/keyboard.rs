@@ -7,6 +7,7 @@ use crate::layout::{Layout, MINE, STEP};
 use crate::osc::{Link, VRCHAT};
 use crate::place::{Anchor, Leash, Placement};
 use crate::space::Pose;
+use crate::ui::Theme;
 use crate::ui::keyboard::{hit, Board, Mic, Mode, Page, Scene, Spot, SIZE};
 use crate::voice::{Heard, Phase, SharedVoice, Wish};
 use crate::widget::{Command, Key, Mods, Pointer, Widget, World};
@@ -153,7 +154,7 @@ pub struct Keyboard {
     complained: f32,
     /// Seconds until VRChat is looked for again.
     knock: f32,
-    accent: [u8; 3],
+    theme: Theme,
     hint: String,
     warn: bool,
     board: Board,
@@ -191,7 +192,7 @@ impl Keyboard {
             grip: stale.then_some(Grip::Fetch),
             unchecked: true,
             placement,
-            board: Board::new(&keys),
+            board: Board::new(&keys, &Theme::default()),
             layout,
             page: Page::Keys,
             keys,
@@ -214,21 +215,26 @@ impl Keyboard {
             pause: None,
             complained: 0.0,
             knock: 0.0,
-            accent: [0xff, 0x6a, 0x45],
+            theme: Theme::default(),
             hint: String::new(),
             warn: false,
             saved,
         };
-        // Paint the capitals once now, so that shift is quick later.
-        k.typing.caps = true;
-        k.paint();
-        k.typing.caps = false;
+        k.warm_up();
         k
+    }
+
+    /// Paints the letters in the other case, so that shift is quick later.
+    fn warm_up(&mut self) {
+        let caps = self.typing.caps;
+        self.typing.caps = !caps;
+        self.paint();
+        self.typing.caps = caps;
     }
 
     fn paint(&mut self) -> Option<Pixmap> {
         self.board.draw(&Scene {
-            accent: self.accent,
+            theme: self.theme,
             keys: &self.keys,
             typing: &self.typing,
             line: &self.line,
@@ -401,7 +407,7 @@ impl Keyboard {
             Page::Choose => Layout::choices(self.changing.1).keys(),
         };
         if keys != self.keys {
-            self.board = Board::new(&keys);
+            self.board = Board::new(&keys, &self.theme);
             self.keys = keys;
         }
         self.typing.clear();
@@ -855,7 +861,9 @@ impl Widget for Keyboard {
     }
 
     fn tick(&mut self, world: &mut World) {
-        self.accent = world.accent;
+        if std::mem::replace(&mut self.theme, world.theme).glass != world.theme.glass {
+            self.warm_up();
+        }
         self.talk(world.dt);
         self.move_along(world);
         for s in self.typing.tick(world.dt) {
@@ -949,7 +957,7 @@ mod tests {
                 head: self.head,
                 dt: DT,
                 devices: &self.devices,
-                accent: [255, 0, 0],
+                theme: Theme::default(),
                 glide: 0.1,
                 hands_busy: false,
                 sticks: Default::default(),

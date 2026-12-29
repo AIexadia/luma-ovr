@@ -9,7 +9,7 @@ use crate::place::{Anchor, Placement};
 use crate::pointer::{ClickSteady, Fresh, Squeeze, Wheel};
 use crate::snap::snap;
 use crate::space::{beam_pose, hit_curved, hit_panel, hit_plane, Hit, Pose, Ray};
-use crate::ui::{self, Action, Choice, Dashboard, Panel, Picker, Settings, Stays, Toolbar, Touch, View};
+use crate::ui::{self, mixing, Action, Mix, Mixer, Theme, Choice, Dashboard, Panel, Picker, Settings, Stays, Toolbar, Touch, View};
 use crate::widget::{Command, Device, Key, Mods, Pointer, Status, Widget, World};
 use glam::{Quat, Vec2, Vec3};
 use std::collections::HashMap;
@@ -305,6 +305,8 @@ pub struct Stage {
     active: usize,
     tab_at: Option<Action>,
     tab_pressed: Option<Action>,
+    /// Set while the dashboard shows the page of colors.
+    mixer: Option<Mixer>,
     hidden: bool,
     saving: bool,
     notice: Option<(String, f32)>,
@@ -349,6 +351,7 @@ impl Stage {
             active: 1,
             tab_at: None,
             tab_pressed: None,
+            mixer: None,
             hidden: false,
             saving: false,
             notice: None,
@@ -371,7 +374,7 @@ impl Stage {
         }
         for i in 0..2 {
             s.pictures.push((Layer::Beam(i), ui::beam()));
-            s.pictures.push((Layer::Dot(i), ui::dot(s.config.accent)));
+            s.pictures.push((Layer::Dot(i), ui::dot(&s.config.theme)));
         }
         s
     }
@@ -574,7 +577,7 @@ impl Stage {
             head: self.head,
             dt: self.dt,
             devices: &self.devices,
-            accent: self.config.accent,
+            theme: self.config.theme,
             glide: self.config.glide,
             hands_busy: self.hands_taken || !self.idle(),
             sticks: self.sticks,
@@ -1217,10 +1220,16 @@ impl Stage {
     fn handle_tab(&mut self, events: &[Tab], pc: &mut dyn Desktop) {
         for e in events {
             match *e {
-                Tab::Move(p) => self.tab_at = Dashboard.hit(&self.view(), p.x, p.y),
+                Tab::Move(p) => match self.tab_pressed {
+                    Some(Action::Mix(m)) => self.mix(m, p.x),
+                    _ => self.tab_at = Dashboard.hit(&self.view(), p.x, p.y),
+                },
                 Tab::Down(p) => {
                     self.tab_at = Dashboard.hit(&self.view(), p.x, p.y);
                     self.tab_pressed = self.tab_at;
+                    if let Some(Action::Mix(m)) = self.tab_at {
+                        self.mix(m, p.x);
+                    }
                 }
                 Tab::Up => {
                     if let Some(a) = self.tab_pressed.take().filter(|a| Some(*a) == self.tab_at) {
@@ -1229,7 +1238,9 @@ impl Stage {
                 }
                 Tab::Leave => {
                     self.tab_at = None;
-                    self.tab_pressed = None;
+                    if let Some(a @ Action::Mix(_)) = self.tab_pressed.take() {
+                        self.act(a, None, pc);
+                    }
                 }
             }
         }
@@ -1308,13 +1319,41 @@ impl Stage {
                 }
                 return;
             }
-            Action::Accent(n) => {
-                self.config.accent = ui::ACCENTS[n];
-                self.pictures.extend((0..2).map(|i| (Layer::Dot(i), ui::dot(ui::ACCENTS[n]))));
+            Action::ToggleTheme => {
+                self.mixer = self.mixer.is_none().then(|| Mixer::new(self.config.theme));
+                return;
+            }
+            Action::ReadyTheme(n) => self.wear(ui::READY[n].1),
+            Action::OwnTheme => match self.config.own_theme {
+                Some(t) => self.wear(t),
+                None => return,
+            },
+            // The slider was let go.
+            Action::Mix(_) => {
+                let Some(m) = self.mixer.filter(|m| m.theme != self.config.theme) else { return };
+                self.config.own_theme = Some(m.theme);
+                self.dress(m.theme);
             }
             Action::Quit => self.quit = true,
         }
         self.changed();
+    }
+
+    fn mix(&mut self, m: Mix, x: f32) {
+        if let Some(mixer) = &mut self.mixer {
+            mixer.set(m, mixing::slide(x));
+        }
+    }
+
+    fn wear(&mut self, theme: Theme) {
+        self.mixer = self.mixer.map(|_| Mixer::new(theme));
+        self.dress(theme);
+    }
+
+    /// Gives everything a new theme.
+    fn dress(&mut self, theme: Theme) {
+        self.config.theme = theme;
+        self.pictures.extend((0..2).map(|i| (Layer::Dot(i), ui::dot(&theme))));
     }
 
     fn toggle_hidden(&mut self) {
@@ -1473,7 +1512,10 @@ impl Stage {
             None => None,
         };
         View {
-            accent: self.config.accent,
+            // While a slider is held only this page changes, as it is quick.
+            theme: self.mixer.map_or(self.config.theme, |m| m.theme),
+            mixer: self.mixer,
+            own_theme: self.config.own_theme,
             screen,
             stays: anchor.map(Stays::from).unwrap_or_default(),
             device: label.unwrap_or_default(),
@@ -1517,7 +1559,7 @@ impl Stage {
         let view = self.view();
         let plain = ScreenConfig { source: view.screen.source.clone(), locked: view.screen.locked, ..ScreenConfig::default() };
         // Only what the toolbar shows, or it is redrawn while a slider moves.
-        let bar = View { accent: view.accent, settings_open: view.settings_open, screen: plain, ..View::default() };
+        let bar = View { theme: view.theme, settings_open: view.settings_open, screen: plain, ..View::default() };
         if self.bar.open {
             self.redraw(Layer::Toolbar, Toolbar, bar, self.touch(Thing::Toolbar));
         }

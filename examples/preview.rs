@@ -6,7 +6,7 @@ use luma_ovr::widget::Status;
 
 fn icon() {
     // An .ico file is a small table followed by ordinary PNGs.
-    let big = ui::app_icon(ui::ACCENTS[0]);
+    let big = ui::app_icon(&ui::READY[0].1);
     let sizes = [256u32, 64, 48, 32, 16];
     let pngs = sizes.map(|s| {
         let mut p = tiny_skia::Pixmap::new(s, s).unwrap();
@@ -34,7 +34,7 @@ fn main() {
     std::fs::create_dir_all("preview").unwrap();
     let choice = |title: &str, detail: &str, used| Choice { title: title.into(), detail: detail.into(), monitor: detail.is_empty() || used, used };
     let mut v = View {
-        accent: ui::ACCENTS[0],
+        theme: ui::READY[0].1,
         choices: vec![
             choice("Desktop 1", "", true),
             choice("Desktop 2", "", false),
@@ -54,7 +54,7 @@ fn main() {
     Settings.draw(&v, touch(Action::Slide(Knob::Curve))).save_png("preview/settings.png").unwrap();
     Picker.draw(&v, touch(Action::Pick(3))).save_png("preview/picker.png").unwrap();
     v.settings_open = true;
-    v.accent = ui::ACCENTS[1];
+    v.theme = ui::READY[1].1;
     v.stays = Stays::Follows;
     v.device = "Left hand".into();
     v.autostart = true;
@@ -64,11 +64,15 @@ fn main() {
     Toolbar.draw(&v, Touch::default()).save_png("preview/toolbar-2.png").unwrap();
     Dashboard.draw(&v, Touch::default()).save_png("preview/dashboard-2.png").unwrap();
     Settings.draw(&v, Touch::default()).save_png("preview/settings-2.png").unwrap();
-    ui::app_icon(ui::ACCENTS[0]).save_png("preview/icon.png").unwrap();
-    ui::dot(v.accent).save_png("preview/dot.png").unwrap();
-    ui::photo::corner(ui::ACCENTS[0]).save_png("preview/photo-corner.png").unwrap();
+    for (name, theme, own) in [("ember", ui::READY[0].1, None), ("amethyst", ui::READY[1].1, Some(ui::READY[2].1))] {
+        let v = View { theme, own_theme: own, mixer: Some(ui::Mixer::new(theme)), ..View::default() };
+        Dashboard.draw(&v, touch(Action::Mix(ui::Mix::Hue))).save_png(format!("preview/theme-{name}.png")).unwrap();
+    }
+    ui::app_icon(&ui::READY[0].1).save_png("preview/icon.png").unwrap();
+    ui::dot(&v.theme).save_png("preview/dot.png").unwrap();
+    ui::photo::corner(&ui::READY[1].1).save_png("preview/photo-corner.png").unwrap();
     for h in [ui::photo::Hint::RaiseHands, ui::photo::Hint::PullTrigger, ui::photo::Hint::Saved, ui::photo::Hint::Failed] {
-        ui::photo::hint(h, ui::ACCENTS[0]).save_png(format!("preview/photo-{h:?}.png")).unwrap();
+        ui::photo::hint(h, &ui::READY[1].1).save_png(format!("preview/photo-{h:?}.png")).unwrap();
     }
     ui::beam().save_png("preview/beam.png").unwrap();
     keyboard();
@@ -84,7 +88,7 @@ fn keyboard() {
     let key = |x: f32, row: usize| keys.iter().position(|k| k.row == row && k.x <= x && x < k.x + k.w).unwrap();
     "meet you on the rooftop".chars().for_each(|c| line.insert(c));
     let base = |typing| Scene {
-        accent: ui::ACCENTS[0],
+        theme: ui::READY[1].1,
         keys: &keys,
         typing,
         line: &line,
@@ -99,7 +103,7 @@ fn keyboard() {
         hover: [None, Some(Spot::Key(key(6.0, 1)))],
         pressed: [None; 2],
     };
-    let save = |name: &str, s: Scene| Board::new(s.keys).draw(&s).unwrap().save_png(format!("preview/{name}.png")).unwrap();
+    let save = |name: &str, s: Scene| Board::new(s.keys, &s.theme).draw(&s).unwrap().save_png(format!("preview/{name}.png")).unwrap();
     save("keyboard", Scene { limit: None, hint: "Stays where you put it. Grab the bar at the bottom to move it.", ..base(&typing) });
     let shift = key(0.0, 3);
     for _ in 0..2 {
@@ -124,19 +128,19 @@ fn gesture() {
     let speeds = (0..90).map(|i| 0.05 + 0.8 * bump(i, 22.0) + 1.1 * bump(i, 40.0) + 0.7 * bump(i, 44.5) + 1.05 * bump(i, 49.0) + 0.6 * bump(i, 56.0));
     let speeds: Vec<f32> = speeds.collect();
     let save = |name: &str, v: &View| trace(draw(v), v, speeds.iter().copied()).save_png(format!("preview/{name}.png")).unwrap();
-    let mut v = View { accent: ui::ACCENTS[0], note: ("You'll do it 5 times, so it knows your tap".into(), Tone::Plain), ..View::default() };
+    let mut v = View { theme: ui::READY[0].1, note: ("You'll do it 5 times, so it knows your tap".into(), Tone::Plain), ..View::default() };
     save("gesture", &v);
     v.recording = Some(2);
     v.note = ("Got it. 3 more, just the same.".into(), Tone::Good);
     save("gesture-recording", &v);
-    v = View { accent: ui::ACCENTS[1], recorded: true, on: true, speeds: Some((0.8, 1.5)), hover: [Some(Act::Record), None], ..v };
+    v = View { theme: ui::READY[2].1, recorded: true, on: true, speeds: Some((0.8, 1.5)), hover: [Some(Act::Record), None], ..v };
     v.recording = None;
     v.note = ("The controllers were turned differently".into(), Tone::Bad);
     save("gesture-tuning", &v);
     let zoom = ui::gesture::Zoom::default();
     v = View { recording: None, zoom: Some(zoom), note: ("At your eyes, push a stick up or down to zoom".into(), Tone::Plain), hover: [Some(Act::Zoom), None], ..v };
     save("zoom", &v);
-    v = View { accent: ui::ACCENTS[0], recorded: false, on: false, speeds: None, zoom: Some(ui::gesture::Zoom { open: true, lower: true, ..zoom }), ..v };
+    v = View { theme: ui::READY[0].1, recorded: false, on: false, speeds: None, zoom: Some(ui::gesture::Zoom { open: true, lower: true, ..zoom }), ..v };
     save("zoom-open", &v);
-    ui::gesture::tag(3.4, v.accent).save_png("preview/zoom-tag.png").unwrap();
+    ui::gesture::tag(3.4, &v.theme).save_png("preview/zoom-tag.png").unwrap();
 }

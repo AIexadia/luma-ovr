@@ -13,6 +13,7 @@ use luma_ovr::space::Pose;
 use luma_ovr::stage::HandInput;
 use luma_ovr::widget::Device;
 use luma_ovr::ui::photo::{self as art, Hint};
+use luma_ovr::ui::Theme;
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D11::{ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_TEXTURE2D_DESC};
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -98,8 +99,8 @@ pub struct Camera {
     /// A picture about to be taken, and frames left until then.
     shot: Option<(Frame, u32)>,
     saving: Vec<JoinHandle<Result<(), String>>>,
-    accent: Option<[u8; 3]>,
-    hinted: Option<(Hint, [u8; 3])>,
+    theme: Option<Theme>,
+    hinted: Option<(Hint, Theme)>,
 }
 
 impl Camera {
@@ -125,7 +126,7 @@ impl Camera {
             printed: None,
             shot: None,
             saving: Vec::new(),
-            accent: None,
+            theme: None,
             hinted: None,
         })
     }
@@ -167,7 +168,7 @@ impl Camera {
             if let Err(e) = self.take(vr, gfx, frame, head, config) {
                 crate::log(&format!("picture: {e}"));
                 self.printed = Some(Print { picture: None, from: frame, age: 0.0 });
-                self.say(Hint::Failed, config.accent);
+                self.say(Hint::Failed, config.theme);
             }
             self.mirror = None;
             return;
@@ -204,24 +205,24 @@ impl Camera {
             }
             None => {}
         }
-        if self.accent != Some(config.accent) {
-            let picture = art::corner(config.accent);
-            self.accent = self.corners.iter().all(|c| c.picture(&picture).is_ok()).then_some(config.accent);
+        if self.theme != Some(config.theme) {
+            let picture = art::corner(&config.theme);
+            self.theme = self.corners.iter().all(|c| c.picture(&picture).is_ok()).then_some(config.theme);
         }
         match self.framer.frame() {
             Some(f) => {
                 self.draw_frame(f, eye.pose.pos);
-                self.say(Hint::PullTrigger, config.accent);
+                self.say(Hint::PullTrigger, config.theme);
                 self.hang_hint(f.pose, f.size.y, 1.0);
             }
             None if self.framer.armed() => {
                 self.show_frame(false);
-                self.say(Hint::RaiseHands, config.accent);
+                self.say(Hint::RaiseHands, config.theme);
                 self.hang_hint(Pose::in_front_of(head, 0.7), 0.2, 1.0);
             }
             None => {
                 self.show_frame(false);
-                self.draw_print(config.accent, dt);
+                self.draw_print(config.theme, dt);
             }
         }
         self.print.show(self.printed.as_ref().is_some_and(|p| p.picture.is_some()) && !self.busy());
@@ -248,16 +249,16 @@ impl Camera {
         let (folder, size) = (config.photo_folder.clone(), photo.size);
         // Packing a large picture takes too long for one frame.
         self.saving.push(std::thread::spawn(move || save(&folder, size, data)));
-        self.say(Hint::Saved, config.accent);
+        self.say(Hint::Saved, config.theme);
         Ok(())
     }
 
     /// The finished picture shrinks out of the way, then fades.
-    fn draw_print(&mut self, accent: [u8; 3], dt: f32) {
+    fn draw_print(&mut self, theme: Theme, dt: f32) {
         while let Some(i) = self.saving.iter().position(|s| s.is_finished()) {
             if let Err(e) = self.saving.swap_remove(i).join().unwrap_or_else(|_| Err("saving crashed".into())) {
                 crate::log(&format!("picture was not saved: {e}"));
-                self.say(Hint::Failed, accent);
+                self.say(Hint::Failed, theme);
             }
         }
         let Some(p) = &mut self.printed else { return };
@@ -276,9 +277,9 @@ impl Camera {
         self.hang_hint(pose, size.y, fade);
     }
 
-    fn say(&mut self, hint: Hint, accent: [u8; 3]) {
-        if self.hinted != Some((hint, accent)) && self.hint.picture(&art::hint(hint, accent)).is_ok() {
-            self.hinted = Some((hint, accent));
+    fn say(&mut self, hint: Hint, theme: Theme) {
+        if self.hinted != Some((hint, theme)) && self.hint.picture(&art::hint(hint, &theme)).is_ok() {
+            self.hinted = Some((hint, theme));
         }
     }
 

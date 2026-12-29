@@ -10,6 +10,7 @@ use luma_ovr::scope::{lens, Look, Steady, Wish};
 use luma_ovr::space::Pose;
 use luma_ovr::stage::ZOOM_SORT;
 use luma_ovr::ui::gesture::tag;
+use luma_ovr::ui::Theme;
 
 /// Frames SteamVR gets to fill its picture after it is first asked for.
 const FILL: u32 = 3;
@@ -35,7 +36,7 @@ pub struct Spyglass {
     tag: Overlay,
     target: Option<Target>,
     open: Option<Open>,
-    tagged: Option<(String, [u8; 3])>,
+    tagged: Option<(String, Theme)>,
     tag_left: f32,
 }
 
@@ -58,16 +59,16 @@ impl Spyglass {
     }
 
     /// One frame. Without a `head` it stays away for now.
-    pub fn tick(&mut self, vr: &Vr, gfx: &Gfx, wish: &Wish, head: Option<Pose>, accent: [u8; 3], dt: f32) {
+    pub fn tick(&mut self, vr: &Vr, gfx: &Gfx, wish: &Wish, head: Option<Pose>, theme: &Theme, dt: f32) {
         let (Some(look), Some(head)) = (wish.look.get(), head) else { return self.close() };
-        if let Err(e) = self.show(vr, gfx, look, head, accent, dt) {
+        if let Err(e) = self.show(vr, gfx, look, head, theme, dt) {
             crate::log_once("zoom", &format!("zoom: {e}"));
             self.close();
             wish.failed.set(true);
         }
     }
 
-    fn show(&mut self, vr: &Vr, gfx: &Gfx, look: Look, head: Pose, accent: [u8; 3], dt: f32) -> Result<(), String> {
+    fn show(&mut self, vr: &Vr, gfx: &Gfx, look: Look, head: Pose, theme: &Theme, dt: f32) -> Result<(), String> {
         if self.open.as_ref().is_some_and(|o| o.left_eye != look.left_eye) {
             self.close();
         }
@@ -126,9 +127,9 @@ impl Spyglass {
 
         self.tag_left -= dt;
         if self.tag_left > 0.0 {
-            let now = (format!("{:.1}", look.zoom), accent);
+            let now = (format!("{:.1}", look.zoom), *theme);
             if self.tagged.as_ref() != Some(&now) {
-                self.tag.picture(&tag(look.zoom, accent))?;
+                self.tag.picture(&tag(look.zoom, theme))?;
                 self.tagged = Some(now);
             }
         }
@@ -154,18 +155,18 @@ mod tests {
         let mut s = Spyglass::new(&vr).unwrap();
         let wish = Wish::default();
         let head = Some(Pose::IDENTITY);
-        let accent = [255, 106, 69];
+        let theme = &Theme::default();
         let shown = || seen(|s| s.visible.iter().any(|h| s.names[h] == "luma-ovr.zoom"));
 
         // SteamVR has no picture to give: say so, and do not try for ever.
         wish.look.set(Some(Look::default()));
-        s.tick(&vr, &gfx, &wish, head, accent, 0.011);
+        s.tick(&vr, &gfx, &wish, head, theme, 0.011);
         assert!(wish.failed.take() && !shown());
 
         fake::with_mirror(|| {
             for left_eye in [false, true] {
                 wish.look.set(Some(Look { left_eye, ..Look::default() }));
-                (0..12).for_each(|_| s.tick(&vr, &gfx, &wish, head, accent, 0.011));
+                (0..12).for_each(|_| s.tick(&vr, &gfx, &wish, head, theme, 0.011));
                 assert!(shown() && !wish.failed.get());
                 let t = s.target.as_ref().unwrap();
                 let (w, h) = t.size;
@@ -187,14 +188,14 @@ mod tests {
             // What the app itself spends on each frame. Drawing is up to the
             // graphics card, which a build machine does not have.
             let t = std::time::Instant::now();
-            (0..20).for_each(|_| s.tick(&vr, &gfx, &wish, head, accent, 0.011));
+            (0..20).for_each(|_| s.tick(&vr, &gfx, &wish, head, theme, 0.011));
             println!("captured (zoom): {:?} a frame while open", t.elapsed() / 20);
             // Away while the head is not known or the dashboard is open.
-            s.tick(&vr, &gfx, &wish, None, accent, 0.011);
+            s.tick(&vr, &gfx, &wish, None, theme, 0.011);
             assert!(!shown() && s.open.is_none() && s.target.is_none());
         });
         wish.look.set(None);
-        (0..100).for_each(|_| s.tick(&vr, &gfx, &wish, head, accent, 0.011));
+        (0..100).for_each(|_| s.tick(&vr, &gfx, &wish, head, theme, 0.011));
         assert!(s.open.is_none());
     }
 }

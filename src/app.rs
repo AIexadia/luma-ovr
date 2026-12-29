@@ -425,7 +425,7 @@ impl App {
             }
         }
         let (dashboard, thumb) = vr.create_dashboard("luma-ovr.dashboard", "Luma OVR", Dashboard::SIZE)?;
-        thumb.picture(&ui::app_icon(config.accent))?;
+        thumb.picture(&ui::app_icon(&config.theme))?;
         let quads = HashMap::from([(Layer::Dashboard, Quad::new(dashboard))]);
         // The wrist menu writes the song here, and the keyboard tells VRChat.
         let caption = Caption::default();
@@ -525,7 +525,7 @@ impl App {
         self.stage.tick(Frame { dt, head, hands, devices, dashboard_open, framing, tab }, &mut self.pc);
         // Not in a picture, nor while SteamVR's dashboard is in front.
         let looking = seeing.filter(|_| !self.camera.busy());
-        self.spyglass.tick(&self.vr, &self.pc.gfx, &self.zoom, looking, self.stage.settings().accent, dt);
+        self.spyglass.tick(&self.vr, &self.pc.gfx, &self.zoom, looking, &self.stage.settings().theme, dt);
         if std::mem::take(&mut self.pc.picture_wanted) {
             self.camera.arm();
         }

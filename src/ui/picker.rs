@@ -27,7 +27,7 @@ impl Panel for Picker {
     }
 
     fn draw(&self, view: &View, touch: Touch) -> Pixmap {
-        let mut c = Canvas::plates(Self::SIZE.0, Self::SIZE.1, &[(Rect::new(20.0, 14.0, 860.0, 914.0), 64.0, true)]);
+        let mut c = Canvas::plates(Self::SIZE.0, Self::SIZE.1, &view.theme, &[(Rect::new(20.0, 14.0, 860.0, 914.0), 64.0, true)]);
         let title = if view.replacing { "Show something else" } else { "Add a screen" };
         c.text(Face::Title(400.0), 46.0, (LEFT, 86.0), INK, title);
         for (action, r) in self.targets(view) {
@@ -38,7 +38,7 @@ impl Panel for Picker {
                     c.flat(r, 30.0, [255, 255, 255, glow]);
                     let badge = Rect::new(r.x + 16.0, r.y + 15.0, 68.0, 68.0);
                     c.well(badge, 20.0);
-                    let tint = if item.monitor { [view.accent[0], view.accent[1], view.accent[2], 255] } else { SOFT };
+                    let tint = if item.monitor { with(view.theme.accent, 255) } else { SOFT };
                     c.icon(if item.monitor { icon::MONITOR } else { icon::WINDOW }, badge.center(), 38.0, tint);
                     let detail = if item.used { "Already open, brings it here" } else { &item.detail };
                     let (x, w) = (r.x + 106.0, r.w - 130.0);

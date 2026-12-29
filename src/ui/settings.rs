@@ -54,7 +54,7 @@ impl Panel for Settings {
 
     fn draw(&self, view: &View, touch: Touch) -> Pixmap {
         let v = &view.screen;
-        let mut c = Canvas::plates(Self::SIZE.0, Self::SIZE.1, &[(Rect::new(20.0, 14.0, 800.0, 1444.0), 64.0, true)]);
+        let mut c = Canvas::plates(Self::SIZE.0, Self::SIZE.1, &view.theme, &[(Rect::new(20.0, 14.0, 800.0, 1444.0), 64.0, true)]);
         let title = Canvas::fit(Face::Title(400.0), 46.0, 600.0, &v.source.title());
         c.text(Face::Title(400.0), 46.0, (LEFT, 88.0), INK, &title);
 
@@ -63,8 +63,7 @@ impl Panel for Settings {
         let w = 150.0 + 260.0 * v.knob(Knob::Size);
         let h = w * 0.36;
         let (cx, cy) = well.center();
-        let [r, g, b] = view.accent;
-        c.bent_screen(Rect::new(cx - w / 2.0, cy - h / 2.0, w, h), v.knob(Knob::Curve), [r, g, b, (v.opacity * 255.0) as u8]);
+        c.bent_screen(Rect::new(cx - w / 2.0, cy - h / 2.0, w, h), v.knob(Knob::Curve), with(view.theme.accent, (v.opacity * 255.0) as u8));
 
         for (knob, label, y) in SLIDERS {
             c.text(Face::Body(500.0), 31.0, (LEFT, y), INK, label);
@@ -79,7 +78,7 @@ impl Panel for Settings {
             let mid = y + 58.0;
             let x = LEFT + R + v.knob(knob) * (WIDE - 2.0 * R);
             c.well(Rect::new(LEFT, mid - 9.0, WIDE, 18.0), 9.0);
-            c.pill(Rect::new(LEFT, mid - 9.0, (x - LEFT).max(18.0), 18.0), view.accent);
+            c.pill(Rect::new(LEFT, mid - 9.0, (x - LEFT).max(18.0), 18.0), view.theme.accent);
             let live = touch.hovers(Action::Slide(knob)) || touch.presses(Action::Slide(knob));
             c.knob(x, mid, if live { R + 4.0 } else { R });
         }
@@ -120,7 +119,7 @@ impl Panel for Settings {
                     if hint {
                         c.text(Face::Body(500.0), 25.0, (r.x + 28.0, r.y + 74.0), SOFT, "Point just below the screen to see it");
                     }
-                    c.switch(r.x + r.w - 128.0, r.y + 24.0, on, view.accent);
+                    c.switch(r.x + r.w - 128.0, r.y + 24.0, on, view.theme.accent);
                 }
                 Action::NextDevice => {
                     let face = c.key(r, 22.0, key_state(touch, action, None));

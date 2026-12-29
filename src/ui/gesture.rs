@@ -1,6 +1,7 @@
 //! The menus for recording and tuning a tap. The one for the zoom has its
 //! settings on a second half.
 use super::draw::*;
+use super::Theme;
 use crate::scope::Look;
 use crate::tap::{Closeness, TAKES};
 use tiny_skia::Pixmap;
@@ -55,7 +56,7 @@ pub enum Tone {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct View {
-    pub accent: [u8; 3],
+    pub theme: Theme,
     /// Examples so far, while recording.
     pub recording: Option<usize>,
     pub recorded: bool,
@@ -126,8 +127,8 @@ fn height(speed: f32, v: &View) -> f32 {
 pub fn draw(v: &View) -> Pixmap {
     let zoom = v.zoom.is_some();
     let (w, h) = pixels(zoom);
-    let mut c = Canvas::plates(w, h, &[(Rect::new(20.0, 14.0, w as f32 - 40.0, 1074.0), 64.0, true)]);
-    let accent = [v.accent[0], v.accent[1], v.accent[2], 255];
+    let mut c = Canvas::plates(w, h, &v.theme, &[(Rect::new(20.0, 14.0, w as f32 - 40.0, 1074.0), 64.0, true)]);
+    let accent = with(v.theme.accent, 255);
     c.text(Face::Title(400.0), 46.0, (LEFT, 88.0), INK, if zoom { "Zoom" } else { "Wrist tap" });
     let about = if zoom {
         ["Hold the controllers up to your eyes like binoculars and", "tap them together twice. Do it again to put it away."]
@@ -143,7 +144,7 @@ pub fn draw(v: &View) -> Pixmap {
     if let Some((slow, fast)) = v.speeds.filter(|_| v.recording.is_none()) {
         let y = |s: f32| line_y(height(s, v));
         let area = Rect::new(GRAPH.x + 8.0, y(fast), GRAPH.w - 16.0, y(slow) - y(fast));
-        c.flat(area, 10.0, [accent[0], accent[1], accent[2], 46]);
+        c.flat(area, 10.0, with(v.theme.accent, 46));
         label(&mut c, y(fast) + 20.0, "The speed of your tap");
     } else {
         label(&mut c, GRAPH.y + 32.0, "Hand speed");
@@ -153,7 +154,7 @@ pub fn draw(v: &View) -> Pixmap {
         let (x, y) = (LEFT + WIDE / 2.0 + (i as f32 - (TAKES - 1) as f32 / 2.0) * 72.0, 488.0);
         if v.recording.map_or(v.recorded, |n| i < n) {
             c.circle(x, y, 24.0, accent);
-            c.icon(icon::CHECK, (x, y), 28.0, ink_on(v.accent));
+            c.icon(icon::CHECK, (x, y), 28.0, ink_on(v.theme.accent));
         } else {
             c.well(Rect::new(x - 24.0, y - 24.0, 48.0, 48.0), 24.0);
             if v.recording == Some(i) {
@@ -164,7 +165,7 @@ pub fn draw(v: &View) -> Pixmap {
     let (note, tone) = &v.note;
     let color = match tone {
         Tone::Plain => SOFT,
-        Tone::Good => accent,
+        Tone::Good => c.look.words,
         Tone::Bad => [0xff, 0xd1, 0x66, 255],
     };
     c.text_centered(Face::Body(600.0), 29.0, (LEFT + WIDE / 2.0, 554.0), color, &Canvas::fit(Face::Body(600.0), 29.0, WIDE, note));
@@ -178,7 +179,7 @@ pub fn draw(v: &View) -> Pixmap {
         let (hovers, presses) = (v.hover.contains(&Some(act)), v.pressed.contains(&Some(act)));
         let key = |on: bool| match (presses, hovers) {
             (true, _) => Key::Down,
-            _ if on => Key::On(v.accent),
+            _ if on => Key::On(v.theme.accent),
             (_, true) => Key::Hover,
             _ => Key::Idle,
         };
@@ -191,7 +192,7 @@ pub fn draw(v: &View) -> Pixmap {
                 // It stands out until there is a recording.
                 let on = v.recording.is_none() && !v.recorded;
                 let face = c.key(r, 34.0, key(on));
-                let ink = if on && !presses { ink_on(v.accent) } else { INK };
+                let ink = if on && !presses { ink_on(v.theme.accent) } else { INK };
                 let text = match v.recording {
                     Some(_) => "Cancel",
                     None if v.recorded => "Record again",
@@ -219,12 +220,12 @@ pub fn draw(v: &View) -> Pixmap {
             Act::Toggle => {
                 c.flat(r, 34.0, [255, 255, 255, if hovers { 30 } else { 15 }]);
                 c.text(Face::Body(600.0), 31.0, (r.x + 28.0, r.y + 54.0), INK, if zoom { "Use this tap" } else { "Use the wrist tap" });
-                c.switch(r.x + r.w - 128.0, r.y + 24.0, v.on, v.accent);
+                c.switch(r.x + r.w - 128.0, r.y + 24.0, v.on, v.theme.accent);
             }
             Act::Look => {
                 let open = v.zoom.is_some_and(|z| z.open);
                 let face = c.key(r, 34.0, key(open));
-                let ink = if open && !presses { ink_on(v.accent) } else { INK };
+                let ink = if open && !presses { ink_on(v.theme.accent) } else { INK };
                 let text = if open { "Close the zoom" } else { "Look through it now" };
                 let (x, y) = face.center();
                 let w = Canvas::text_width(Face::Body(600.0), 33.0, text);
@@ -235,7 +236,7 @@ pub fn draw(v: &View) -> Pixmap {
             Act::Zoom | Act::Size | Act::LeftEye(_) | Act::Cover | Act::Steady | Act::Lower => {}
         }
     }
-    c.pill(handle(zoom), v.accent);
+    c.pill(handle(zoom), v.theme.accent);
     c.finish()
 }
 
@@ -252,7 +253,7 @@ fn draw_zoom(c: &mut Canvas, v: &View, z: &Zoom) {
         c.text(strong, 31.0, (RIGHT + ASIDE - Canvas::text_width(strong, 31.0, &value), y), INK, &value);
         let (mid, x) = (y + 58.0, RIGHT + R + t * (ASIDE - 2.0 * R));
         c.well(Rect::new(RIGHT, mid - 9.0, ASIDE, 18.0), 9.0);
-        c.pill(Rect::new(RIGHT, mid - 9.0, (x - RIGHT).max(18.0), 18.0), v.accent);
+        c.pill(Rect::new(RIGHT, mid - 9.0, (x - RIGHT).max(18.0), 18.0), v.theme.accent);
         c.knob(x, mid, if live(act) { R + 4.0 } else { R });
     }
     c.text(label, 31.0, (RIGHT, 444.0), INK, "The eye that looks through it");
@@ -276,7 +277,7 @@ fn draw_zoom(c: &mut Canvas, v: &View, z: &Zoom) {
             };
             c.flat(r, 30.0, [255, 255, 255, if live(act) { 30 } else { 15 }]);
             c.text(strong, 29.0, (r.x + 28.0, r.y + 47.0), INK, name);
-            c.switch(r.x + r.w - 128.0, r.y + 17.0, on, v.accent);
+            c.switch(r.x + r.w - 128.0, r.y + 17.0, on, v.theme.accent);
         }
     }
 }
@@ -287,15 +288,15 @@ fn times(zoom: f32) -> String {
 
 /// Shows how strong the zoom is, under its window, while that changes.
 pub const TAG: (u32, u32) = (256, 112);
-pub fn tag(zoom: f32, accent: [u8; 3]) -> Pixmap {
+pub fn tag(zoom: f32, theme: &Theme) -> Pixmap {
     let text = times(zoom);
     let face = Face::Body(600.0);
     let wide = Canvas::text_width(face, 40.0, &text) + 64.0;
-    let mut c = Canvas::new(TAG.0, TAG.1);
+    let mut c = Canvas::new(TAG.0, TAG.1, theme);
     let r = Rect::new((TAG.0 as f32 - wide) / 2.0, 18.0, wide, 72.0);
     c.shadow(r, 36.0, 16.0, 4.0, 110);
     c.glass(r, 36.0);
-    c.text_centered(face, 40.0, r.center(), [accent[0], accent[1], accent[2], 255], &text);
+    c.text_centered(face, 40.0, r.center(), c.look.words, &text);
     c.finish()
 }
 
@@ -305,10 +306,10 @@ fn line_y(height: f32) -> f32 {
 
 /// Adds how fast the hands moved lately, oldest first, to a drawn menu.
 pub fn trace(base: Pixmap, v: &View, speeds: impl ExactSizeIterator<Item = f32>) -> Pixmap {
-    let mut c = Canvas::over(base);
+    let mut c = Canvas::over(base, &v.theme);
     let step = (GRAPH.w - 52.0) / (speeds.len().max(2) - 1) as f32;
     let points: Vec<_> = speeds.enumerate().map(|(i, s)| (GRAPH.x + 26.0 + i as f32 * step, line_y(height(s, v)))).collect();
-    c.graph(&points, GRAPH.y + GRAPH.h - 14.0, 4.0, v.accent);
+    c.graph(&points, GRAPH.y + GRAPH.h - 14.0, 4.0, v.theme.accent);
     c.finish()
 }
 
