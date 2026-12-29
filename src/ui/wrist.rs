@@ -6,7 +6,7 @@ use crate::media::{Press, Song, COVER};
 use crate::messages::Access;
 use crate::shortcuts::{Kind, Shortcut, KEYS as PICKS, MOST};
 use crate::stats::Stats;
-use crate::widget::{Bars, Status};
+use crate::widget::{Bars, Edge, Status};
 use tiny_skia::Pixmap;
 
 /// Picture pixels for each unit of the design, so it stays sharp up close.
@@ -76,6 +76,9 @@ pub enum Act {
     MenuBar,
     /// The same for screens, the keyboard and other menus.
     WindowBars,
+    /// Where the bar of this menu is, and where the others are.
+    PlaceBar(Edge),
+    PlaceWindowBars(Edge),
     /// Lists every app's notifications, or only Discord's.
     AllApps,
     /// Also lists what arrives in the chat that is open in Discord.
@@ -134,6 +137,7 @@ pub enum Side {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Menu,
+    Bars,
     Alerts,
     Shortcuts,
 }
@@ -141,7 +145,9 @@ pub enum Tab {
 /// The settings, by tab.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {
-    Menu { hand: usize, always: bool, bars: Bars },
+    Menu { hand: usize, always: bool },
+    /// `edge` is where the bar of this menu is.
+    Bars { bars: Bars, edge: Edge },
     /// Some of the apps, and whether each may notify. `more` leads to the rest.
     Alerts { all: bool, open_chat: bool, apps: Vec<(String, bool)>, more: bool },
     Shortcuts,
@@ -151,6 +157,7 @@ impl Page {
     fn tab(&self) -> Tab {
         match self {
             Page::Menu { .. } => Tab::Menu,
+            Page::Bars { .. } => Tab::Bars,
             Page::Alerts { .. } => Tab::Alerts,
             Page::Shortcuts => Tab::Shortcuts,
         }
@@ -184,8 +191,9 @@ pub struct View {
     pub share: bool,
     /// VRChat was asked and is not listening.
     pub unheard: bool,
-    /// The bar that drags the menu, and whether it is pointed at or held.
-    pub bar: Option<bool>,
+    /// Where the bar that drags the menu is, and whether it is pointed at or
+    /// held.
+    pub bar: Option<(Edge, bool)>,
     pub theme: Theme,
     pub hover: [Option<Act>; 2],
     pub pressed: [Option<Act>; 2],
@@ -220,9 +228,32 @@ fn key_rect(i: usize) -> Rect {
 /// Beside the time.
 const STATS: Rect = Rect::new(PAD + LEFT - 104.0, PAD - 2.0, 104.0, 108.0);
 
-/// The edge along the top, over everything else, and the bar in it.
-const TOP: Rect = Rect::new(0.0, 0.0, SIZE.0, 26.0);
-const BAR: Rect = Rect::new((SIZE.0 - 150.0) / 2.0, 11.0, 150.0, 9.0);
+/// How much of the menu's rim is kept free for its drag bar: along the top,
+/// the bottom, and the sides.
+const RIM: (f32, f32, f32) = (26.0, 18.0, 24.0);
+
+/// The part of the rim where the bar is.
+fn rim(edge: Edge) -> Rect {
+    let long = 270.0;
+    let (x, y) = ((SIZE.0 - long) / 2.0, (SIZE.1 - long) / 2.0);
+    match edge {
+        Edge::Top => Rect::new(x, 0.0, long, RIM.0),
+        Edge::Bottom => Rect::new(x, SIZE.1 - RIM.1, long, RIM.1),
+        Edge::Left => Rect::new(0.0, y, RIM.2, long),
+        Edge::Right => Rect::new(SIZE.0 - RIM.2, y, RIM.2, long),
+    }
+}
+
+/// The bar itself, `long` along the edge.
+fn bar_rect(edge: Edge, long: f32) -> Rect {
+    let (x, y) = ((SIZE.0 - long) / 2.0, (SIZE.1 - long) / 2.0);
+    match edge {
+        Edge::Top => Rect::new(x, 11.0, long, 9.0),
+        Edge::Bottom => Rect::new(x, SIZE.1 - 17.0, long, 9.0),
+        Edge::Left => Rect::new(11.0, y, 9.0, long),
+        Edge::Right => Rect::new(SIZE.0 - 20.0, y, 9.0, long),
+    }
+}
 
 const HEAD_RIGHT: Rect = Rect::new(RIGHT_X + RIGHT_W - 44.0, PAD, 44.0, 44.0);
 
@@ -314,8 +345,11 @@ fn side_targets(v: &View, t: &mut Vec<(Act, Rect)>) {
         Side::Paste(_) => return,
         Side::Settings(page) => page,
     };
-    let tabs = [Tab::Menu, Tab::Alerts, Tab::Shortcuts];
-    t.extend(tabs.iter().enumerate().map(|(i, tab)| (Act::Turn(*tab), Rect::new(RIGHT_X + 4.0 + i as f32 * 98.0, PAD + 4.0, 98.0, 36.0))));
+    let mut x = RIGHT_X + 4.0;
+    for (tab, w) in [(Tab::Menu, 63.0), (Tab::Bars, 57.0), (Tab::Alerts, 71.0), (Tab::Shortcuts, 103.0)] {
+        t.push((Act::Turn(tab), Rect::new(x, PAD + 4.0, w, 36.0)));
+        x += w;
+    }
     match page {
         Page::Menu { .. } => {
             let choice = |r: Rect, i: usize| Rect::new(r.x + r.w - 208.0 + i as f32 * 100.0, r.y + 5.0, 100.0, 40.0);
@@ -323,7 +357,13 @@ fn side_targets(v: &View, t: &mut Vec<(Act, Rect)>) {
             t.extend([false, true].map(|on| (Act::Always(on), choice(line(1), on as usize))));
             let pair = |i: usize, n: usize| half(i, line(n).y, line(n).h);
             t.push((Act::AutoRecenter, line(2)));
-            t.extend([(Act::Stats, pair(0, 3)), (Act::Reset, pair(1, 3)), (Act::MenuBar, pair(0, 4)), (Act::WindowBars, pair(1, 4))]);
+            t.extend([(Act::Stats, pair(0, 3)), (Act::Reset, pair(1, 3))]);
+        }
+        Page::Bars { .. } => {
+            let place = |i: usize, n: usize| Rect::new(RIGHT_X + 4.0 + i as f32 * (RIGHT_W - 8.0) / 4.0, line(n).y + 5.0, (RIGHT_W - 8.0) / 4.0, 40.0);
+            t.extend([(Act::MenuBar, line(0)), (Act::WindowBars, line(2))]);
+            t.extend((0..4).map(|i| (Act::PlaceBar(Edge::ALL[i]), place(i, 1))));
+            t.extend((0..4).map(|i| (Act::PlaceWindowBars(Edge::ALL[i]), place(i, 3))));
         }
         Page::Alerts { apps, more, .. } => {
             t.push((Act::AllApps, Rect { h: 50.0, ..LIST }));
@@ -343,8 +383,8 @@ pub fn hit(v: &View, x: f32, y: f32) -> Option<Act> {
 }
 
 /// Whether a point of the picture is on the bar, or near enough to take it.
-pub fn on_bar(x: f32, y: f32) -> bool {
-    px(Rect { x: BAR.x - 60.0, w: BAR.w + 120.0, ..TOP }).contains(x, y)
+pub fn on_bar(edge: Edge, x: f32, y: f32) -> bool {
+    px(rim(edge)).contains(x, y)
 }
 
 /// The panel's own frame, which carries it when dragged.
@@ -447,9 +487,8 @@ impl Pen<'_> {
     }
 
     fn bar(&mut self) {
-        let Some(live) = self.v.bar else { return };
-        let bar = if live { Rect { x: BAR.x - 16.0, w: BAR.w + 32.0, ..BAR } } else { BAR };
-        self.c.pill(px(bar), self.v.theme.accent);
+        let Some((edge, live)) = self.v.bar else { return };
+        self.c.pill(px(bar_rect(edge, if live { 182.0 } else { 150.0 })), self.v.theme.accent);
     }
 
     fn clock(&mut self) {
@@ -636,6 +675,15 @@ impl Pen<'_> {
                     self.c.well(px(Rect::new(r.x + r.w - 212.0, r.y + 1.0, 208.0, 48.0)), 18.0 * S);
                 }
             }
+            Page::Bars { .. } => {
+                for i in [1, 3] {
+                    self.c.well(px(Rect::new(RIGHT_X, line(i).y + 1.0, RIGHT_W, 48.0)), 18.0 * S);
+                }
+                let words = ["Each window can have its own place in its settings.", "The grip moves everything, with or without a bar."];
+                for (i, l) in words.iter().enumerate() {
+                    self.text(Face::Body(400.0), 15.0, RIGHT_X + 4.0, line(4).y + 14.0 + i as f32 * 22.0, SOFT, l);
+                }
+            }
             Page::Shortcuts if v.shortcuts.is_empty() => {
                 let lines = ["Buttons that press keys for you, such as", "muting yourself in Discord. They hang", "under this menu."];
                 for (i, l) in lines.iter().enumerate() {
@@ -648,7 +696,7 @@ impl Pen<'_> {
         side_targets(v, &mut all);
         for (a, r) in all {
             match (a, page) {
-                (Act::Turn(t), _) => self.option(a, r, t == page.tab(), ["Menu", "Alerts", "Shortcuts"][t as usize]),
+                (Act::Turn(t), _) => self.option(a, r, t == page.tab(), ["Menu", "Bars", "Alerts", "Shortcuts"][t as usize]),
                 (Act::Hand(i), Page::Menu { hand, .. }) => self.option(a, r, i == *hand, ["Left", "Right"][i]),
                 (Act::Always(on), Page::Menu { always, .. }) => self.option(a, r, on == *always, if on { "Always" } else { "On look" }),
                 (Act::AutoRecenter, _) => self.switch(a, r, v.status.auto_recenter, "Recenter when shown again"),
@@ -658,16 +706,10 @@ impl Pen<'_> {
                     self.text(Face::Body(600.0), 17.0, r.x + 18.0, r.y + 16.0, INK, "Put it back");
                     self.text(Face::Body(400.0), 15.0, r.x + 18.0, r.y + 35.0, SOFT, "Undoes moving the menu");
                 }
-                (Act::MenuBar | Act::WindowBars, Page::Menu { bars, .. }) => {
-                    let (on, title, whose) = match a {
-                        Act::MenuBar => (bars.wrist, "Drag bar", "This menu"),
-                        _ => (bars.windows, "Drag bars", "Other windows"),
-                    };
-                    self.switch(a, r, on, "");
-                    self.text(Face::Body(600.0), 17.0, r.x + 18.0, r.y + 16.0, INK, title);
-                    let words = if self.hover(a) { "Grip works too" } else { whose };
-                    self.text(Face::Body(400.0), 15.0, r.x + 18.0, r.y + 35.0, SOFT, words);
-                }
+                (Act::MenuBar, Page::Bars { bars, .. }) => self.switch(a, r, bars.wrist, "Drag bar on this menu"),
+                (Act::WindowBars, Page::Bars { bars, .. }) => self.switch(a, r, bars.windows, "Drag bars on other windows"),
+                (Act::PlaceBar(e), Page::Bars { edge, .. }) => self.option(a, r, e == *edge, e.name()),
+                (Act::PlaceWindowBars(e), Page::Bars { bars, .. }) => self.option(a, r, e == bars.edge, e.name()),
                 (Act::AllApps, Page::Alerts { all, .. }) => self.switch(a, r, *all, "All apps, not only Discord"),
                 (Act::OpenChat, Page::Alerts { open_chat, .. }) => self.switch(a, r, *open_chat, "Chat open in Discord too"),
                 (Act::App(i), Page::Alerts { apps, .. }) => {
@@ -867,8 +909,8 @@ enum Part {
 }
 
 /// What the picture is made of. If this changes, all of it is drawn anew.
-fn frame(v: &View) -> (usize, bool, bool, Glass) {
-    (v.shortcuts.len(), v.song.is_some(), v.editing.is_some(), v.theme.glass)
+fn frame(v: &View) -> (usize, Option<Edge>, bool, bool, Glass) {
+    (v.shortcuts.len(), v.bar.map(|b| b.0), v.song.is_some(), v.editing.is_some(), v.theme.glass)
 }
 
 impl Part {
@@ -887,28 +929,29 @@ impl Part {
 
     fn areas(self, v: &View) -> Vec<Rect> {
         let (bars, keys, side) = (PAD + 146.0, SIZE.1 - PAD - 84.0 - 6.0, RIGHT_X - 12.0);
-        let top = TOP.h;
+        let (top, low, rim_w) = RIM;
+        let end = SIZE.1 - low;
         let one = match self {
-            Part::Bar => TOP,
+            Part::Bar => return v.bar.map(|b| rim(b.0)).into_iter().collect(),
             // Around the numbers beside it.
             Part::Clock => {
                 let low = STATS.y + STATS.h;
-                return vec![Rect::new(0.0, top, STATS.x - 4.0, bars - top), Rect::new(STATS.x - 4.0, low, side - STATS.x + 4.0, bars - low)];
+                return vec![Rect::new(rim_w, top, STATS.x - 4.0 - rim_w, bars - top), Rect::new(STATS.x - 4.0, low, side - STATS.x + 4.0, bars - low)];
             }
             Part::Stats => Rect::new(STATS.x - 4.0, top, side - STATS.x + 4.0, STATS.y + STATS.h - top),
             Part::Edit => {
                 let (picks, low) = (pick_rect(0).y - 3.0, pick_rect(PICKS.len() - 1).y + 43.0);
-                return vec![Rect::new(0.0, top, SIZE.0, picks - top), Rect::new(0.0, low, SIZE.0, SIZE.1 - low)];
+                return vec![Rect::new(rim_w, top, SIZE.0 - 2.0 * rim_w, picks - top), Rect::new(rim_w, low, SIZE.0 - 2.0 * rim_w, end - low)];
             }
             Part::Pick(i) => pick_rect(i).inset(-2.0),
             Part::Shortcuts => return shortcuts_strip(v).into_iter().collect(),
             Part::Strip => return song_strip(v).into_iter().collect(),
-            Part::Batteries => Rect::new(0.0, bars, side, keys - bars),
-            Part::Side => Rect::new(side, top, SIZE.0 - side, keys - top),
+            Part::Batteries => Rect::new(rim_w, bars, side - rim_w, keys - bars),
+            Part::Side => Rect::new(side, top, SIZE.0 - rim_w - side, keys - top),
             // Halfway to its neighbors, past the end of its shadow.
             Part::Key(i) => {
                 let r = key_rect(i);
-                Rect::new(r.x - 7.0, keys, r.w + 14.0, SIZE.1 - keys)
+                Rect::new(r.x - 7.0, keys, r.w + 14.0, end - keys)
             }
         };
         vec![one]
@@ -928,7 +971,7 @@ impl Part {
             Act::Mute | Act::Settings | Act::Open(_) | Act::Close | Act::Allow => Part::Side,
             Act::AllApps | Act::OpenChat | Act::App(_) | Act::MoreApps | Act::Edit(_) => Part::Side,
             Act::Turn(_) | Act::Hand(_) | Act::Always(_) | Act::Stats | Act::Reset => Part::Side,
-            Act::AutoRecenter | Act::MenuBar | Act::WindowBars => Part::Side,
+            Act::AutoRecenter | Act::MenuBar | Act::WindowBars | Act::PlaceBar(_) | Act::PlaceWindowBars(_) => Part::Side,
         }
     }
 
@@ -1042,7 +1085,7 @@ mod tests {
             song: None,
             share: false,
             unheard: false,
-            bar: Some(false),
+            bar: Some((Edge::Top, false)),
             theme: Theme::default(),
             hover: [None; 2],
             pressed: [None; 2],
@@ -1074,11 +1117,17 @@ mod tests {
             Box::new(|v| v.theme.accent = [90, 160, 255]),
             Box::new(|v| v.theme.glass.tint = 0.6),
             Box::new(|v| (v.share, v.unheard) = (true, true)),
-            Box::new(|v| v.bar = Some(true)),
+            Box::new(|v| v.bar = Some((Edge::Top, true))),
+            Box::new(|v| v.bar = Some((Edge::Bottom, false))),
+            Box::new(|v| v.bar = Some((Edge::Bottom, true))),
             Box::new(|v| v.muted = true),
             Box::new(|v| v.bar = None),
+            Box::new(|v| v.bar = Some((Edge::Left, false))),
+            Box::new(|v| v.bar = Some((Edge::Left, true))),
             Box::new(move |v| v.side = Side::Message(row("Mika"))),
-            Box::new(|v| v.side = Side::Settings(Page::Menu { hand: 0, always: true, bars: Bars::default() })),
+            Box::new(|v| v.side = Side::Settings(Page::Menu { hand: 0, always: true })),
+            Box::new(|v| v.bar = Some((Edge::Right, true))),
+            Box::new(|v| v.side = Side::Settings(Page::Bars { bars: Bars::default(), edge: Edge::Top })),
             Box::new(|v| v.status.auto_recenter = true),
             Box::new(|v| v.stats = Some(Stats { cpu: Some(100), gpu: Some(7), vram: Some(100), ram: None })),
             Box::new(|v| v.side = Side::Settings(Page::Alerts { all: false, open_chat: true, apps: (0..3).map(|i| (format!("A long app name {i}"), i < 2)).collect(), more: true })),
@@ -1086,7 +1135,8 @@ mod tests {
             Box::new(|v| v.shortcuts = (0..MOST).fold(Vec::new(), |mut all, _| { all.push(Shortcut::new(&all)); all })),
             Box::new(|v| v.shortcuts[5].kind = Kind::Keys),
             Box::new(|v| v.editing = Some(1)),
-            Box::new(|v| v.bar = Some(false)),
+            Box::new(|v| v.bar = Some((Edge::Bottom, false))),
+            Box::new(|v| v.bar = Some((Edge::Bottom, true))),
             Box::new(|v| (v.shortcuts[1].key, v.shortcuts[1].ctrl) = ("M".into(), true)),
             Box::new(|v| v.editing = None),
             Box::new(|v| v.song = None),

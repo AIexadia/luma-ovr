@@ -3,7 +3,7 @@
 use luma_ovr::config::{Knob, ScreenConfig, Source};
 use luma_ovr::ui::{self, Action, Choice, Dashboard, Panel, Picker, Settings, Stays, Toolbar, Touch, View};
 use luma_ovr::update::{Now, Offer, Phase};
-use luma_ovr::widget::{Bars, Status};
+use luma_ovr::widget::{Bars, Edge, Status};
 
 fn icon() {
     // An .ico file is a small table followed by ordinary PNGs.
@@ -56,6 +56,9 @@ fn main() {
     Picker.draw(&v, touch(Action::Pick(3))).save_png("preview/picker.png").unwrap();
     let bare = View { bars: Bars { windows: false, ..Bars::default() }, ..v.clone() };
     Toolbar.draw(&bare, touch(Action::Bigger)).save_png("preview/toolbar-bare.png").unwrap();
+    for (name, edge) in [("side", Edge::Left), ("top", Edge::Top)] {
+        ui::Grip { theme: v.theme, edge, locked: false, live: false }.draw().save_png(format!("preview/grip-{name}.png")).unwrap();
+    }
     v.settings_open = true;
     v.theme = ui::READY[1].1;
     v.stays = Stays::Follows;
@@ -110,7 +113,7 @@ fn keyboard() {
     let key = |x: f32, row: usize| keys.iter().position(|k| k.row == row && k.x <= x && x < k.x + k.w).unwrap();
     "meet you on the rooftop".chars().for_each(|c| line.insert(c));
     let base = |typing| Scene {
-        bar: true,
+        bar: Some(Edge::Bottom),
         theme: ui::READY[1].1,
         keys: &keys,
         typing,
@@ -134,10 +137,12 @@ fn keyboard() {
     }
     save("keyboard-chat", Scene { mode: Mode::Follow, hint: "Shows above your head in VRChat as you type. Enter finishes the message.", ..base(&shifted) });
     save("keyboard-voice", Scene { mic: Mic { on: true, speech: true }, hint: "Listening. Pause for a moment to send what you said.", ..base(&typing) });
-    let settings = Page::Settings { layout: 0, mine: true, sends: true, model: true };
+    let settings = Page::Settings { layout: 0, mine: true, sends: true, model: true, edge: None, bars: true };
     save("keyboard-settings", Scene { keys: &[], page: settings, hover: [None; 2], hint: "Stays where you put it. Grab the bar at the bottom to move it.", ..base(&typing) });
     let french = Layout::ready("French").unwrap().keys();
     let edit = Page::Edit { picked: Some(20), swapping: false };
+    save("keyboard-side", Scene { bar: Some(Edge::Left), ..base(&typing) });
+    save("keyboard-top", Scene { bar: Some(Edge::Top), ..base(&typing) });
     save("keyboard-edit", Scene { keys: &french, page: edit, hint: "Change this key with the buttons on the right.", ..base(&typing) });
     let choices = Layout::choices(1).keys();
     save("keyboard-choose", Scene { keys: &choices, page: Page::Choose, hint: "Pick what the key should type or do.", ..base(&typing) });
@@ -151,7 +156,7 @@ fn gesture() {
     let speeds = (0..90).map(|i| 0.05 + 0.8 * bump(i, 22.0) + 1.1 * bump(i, 40.0) + 0.7 * bump(i, 44.5) + 1.05 * bump(i, 49.0) + 0.6 * bump(i, 56.0));
     let speeds: Vec<f32> = speeds.collect();
     let save = |name: &str, v: &View| trace(draw(v), v, speeds.iter().copied()).save_png(format!("preview/{name}.png")).unwrap();
-    let mut v = View { theme: ui::READY[0].1, note: ("You'll do it 5 times, so it knows your tap".into(), Tone::Plain), ..View::default() };
+    let mut v = View { theme: ui::READY[0].1, bar: Some(Edge::Left), edge: Some(Edge::Left), note: ("You'll do it 5 times, so it knows your tap".into(), Tone::Plain), ..View::default() };
     save("gesture", &v);
     v.recording = Some(2);
     v.note = ("Got it. 3 more, just the same.".into(), Tone::Good);
@@ -161,7 +166,7 @@ fn gesture() {
     v.note = ("The controllers were turned differently".into(), Tone::Bad);
     save("gesture-tuning", &v);
     let zoom = ui::gesture::Zoom::default();
-    v = View { recording: None, zoom: Some(zoom), note: ("At your eyes, push a stick up or down to zoom".into(), Tone::Plain), hover: [Some(Act::Zoom), None], ..v };
+    v = View { recording: None, zoom: Some(zoom), note: ("At your eyes, push a stick up or down to zoom".into(), Tone::Plain), hover: [Some(Act::Zoom), None], bar: Some(Edge::Top), edge: None, ..v };
     save("zoom", &v);
     v = View { theme: ui::READY[0].1, recorded: false, on: false, speeds: None, zoom: Some(ui::gesture::Zoom { open: true, lower: true, ..zoom }), ..v };
     save("zoom-open", &v);

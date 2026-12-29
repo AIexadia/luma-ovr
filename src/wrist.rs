@@ -10,7 +10,7 @@ use crate::shortcuts::{Shortcut, KEYS, MOST};
 use crate::space::Pose;
 use crate::stats::SharedGauge;
 use crate::ui::wrist::{self as ui, Act, Bar, Page as Panel, Row, Side, Tab, View, APPS, ROWS};
-use crate::widget::{Bars, Command, Pointer, Status, Widget, World};
+use crate::widget::{Bars, Command, Edge, Pointer, Status, Widget, World};
 use glam::{Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -85,6 +85,8 @@ struct Settings {
     width: f32,
     /// Where it sits, seen from the controller.
     offset: Pose,
+    /// Where the bar that drags it is.
+    bar_edge: Edge,
 }
 
 impl Default for Settings {
@@ -104,6 +106,7 @@ impl Default for Settings {
             shortcuts: Vec::new(),
             width: 0.24,
             offset: on_wrist(0),
+            bar_edge: Edge::Top,
         }
     }
 }
@@ -288,7 +291,8 @@ impl Wrist {
     fn settings_page(&self, tab: Tab) -> Panel {
         let s = &self.settings;
         match tab {
-            Tab::Menu => Panel::Menu { hand: s.hand, always: s.always, bars: self.bars },
+            Tab::Menu => Panel::Menu { hand: s.hand, always: s.always },
+            Tab::Bars => Panel::Bars { bars: self.bars, edge: s.bar_edge },
             Tab::Alerts => {
                 let (apps, more) = self.apps_shown();
                 let choice = choice(s);
@@ -354,7 +358,7 @@ impl Wrist {
         self.view.status = world.status;
         self.view.theme = world.theme;
         self.bars = world.bars;
-        self.view.bar = world.bars.wrist.then(|| self.place.carried() || self.at_bar.contains(&true));
+        self.view.bar = world.bars.wrist.then(|| (self.settings.bar_edge, self.place.carried() || self.at_bar.contains(&true)));
         let stats = self.gauge.read(self.settings.stats && (self.shown || self.fade > 0.0));
         self.view.stats = self.settings.stats.then_some(stats);
         self.view.others = self.settings.all_apps || self.settings.apps.iter().any(|(a, on)| *on && !is_discord(a));
@@ -417,6 +421,7 @@ impl Wrist {
             Act::WindowBars => return out.push(Command::ToggleWindowBars),
             Act::Recenter => return out.push(Command::Recenter),
             Act::AutoRecenter => return out.push(Command::ToggleAutoRecenter),
+            Act::PlaceWindowBars(e) => return out.push(Command::PlaceWindowBars(e)),
             Act::Media(p) => return self.deck.press(p),
             Act::Close => return self.page = Page::Messages,
             Act::Settings => {
@@ -470,6 +475,7 @@ impl Wrist {
                     }
                 }
             }
+            Act::PlaceBar(e) => self.settings.bar_edge = e,
             Act::Stats => self.settings.stats = !self.settings.stats,
             Act::AllApps => {
                 self.settings.all_apps = !self.settings.all_apps;
@@ -612,7 +618,7 @@ impl Widget for Wrist {
         let hand = hand.min(1);
         self.idle = 0.0;
         match event {
-            Pointer::Hover(x, y) | Pointer::Down(x, y) => self.at_bar[hand] = ui::on_bar(x, y),
+            Pointer::Hover(x, y) | Pointer::Down(x, y) => self.at_bar[hand] = ui::on_bar(self.settings.bar_edge, x, y),
             Pointer::Leave => self.at_bar[hand] = false,
             _ => {}
         }
@@ -1145,7 +1151,9 @@ mod tests {
         }
         shot(&mut r, "settings");
         r.with(|w, world| w.pointer(1, Pointer::Hover(1100.0, 530.0), world));
-        shot(&mut r, "settings-hover");
+        r.press(Act::Turn(Tab::Bars));
+        r.press(Act::PlaceBar(Edge::Left));
+        shot(&mut r, "bars");
         r.wrist.inbox.lock().unwrap().apps = ["Steam", "Discord", "Telegram Desktop", "Outlook", "Xbox", "Calendar", "Snipping Tool"].map(String::from).into();
         r.run(0.1);
         r.press(Act::Turn(Tab::Alerts));

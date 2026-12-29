@@ -7,7 +7,7 @@ use crate::scope::{Look, SharedWish, ZOOMS};
 use crate::space::Pose;
 use crate::tap::{at_eyes, Closeness, Miss, Pattern, Recording, Take, Tracker, TAKES};
 use crate::ui::gesture::{self as ui, Act, Tone, View, Zoom};
-use crate::widget::{Command, Pointer, Widget, World};
+use crate::widget::{Command, Edge, Pointer, Widget, World};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -37,11 +37,13 @@ struct Settings {
     /// The hand that taps: 0 is left, 1 is right.
     hand: usize,
     takes: Vec<Take>,
+    /// Where the drag bar is. None goes by the general setting.
+    bar_edge: Option<Edge>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { on: true, closeness: Closeness::default(), hand: 1, takes: Vec::new() }
+        Settings { on: true, closeness: Closeness::default(), hand: 1, takes: Vec::new(), bar_edge: None }
     }
 }
 
@@ -286,6 +288,7 @@ impl Gesture {
                 self.learn();
             }
             Act::Toggle if self.settings.takes.is_empty() => return self.say("Record your tap first", Tone::Bad),
+            Act::PlaceBar(e) => self.settings.bar_edge = e,
             Act::Toggle => self.settings.on = !self.settings.on,
             _ => {
                 let Some(s) = &mut self.scope else { return };
@@ -372,7 +375,8 @@ impl Gesture {
         };
         self.view = View {
             theme: world.theme,
-            bar: world.bars.windows,
+            bar: world.bars.on(self.settings.bar_edge),
+            edge: self.settings.bar_edge,
             recording: self.recording.as_ref().map(|r| r.takes.len()),
             recorded,
             on: self.settings.on && recorded,
@@ -415,7 +419,7 @@ impl Widget for Gesture {
     }
 
     fn is_handle(&self, x: f32, y: f32) -> bool {
-        ui::is_handle(self.scope.is_some(), x, y)
+        ui::is_handle(self.scope.is_some(), self.view.bar.unwrap_or_default(), x, y)
     }
 
     fn holds_hands(&self) -> bool {

@@ -31,7 +31,7 @@ impl Panel for Toolbar {
     const SIZE: (u32, u32) = (1116, 168);
 
     fn targets(&self, view: &View) -> Vec<(Action, Rect)> {
-        let bar = view.bars.windows;
+        let bar = view.bar_inside();
         let left = if bar { 272.0 } else { 272.0 - OVER };
         let key = |i: usize| Rect::new(left + NAME + 14.0 + i as f32 * (KEY + 14.0), TOP, KEY, KEY);
         let mut t = vec![
@@ -49,7 +49,7 @@ impl Panel for Toolbar {
     }
 
     fn draw(&self, view: &View, touch: Touch) -> Pixmap {
-        let plate = if view.bars.windows { PLATE } else { Rect { x: PLATE.x + OVER, w: SHORT, ..PLATE } };
+        let plate = if view.bar_inside() { PLATE } else { Rect { x: PLATE.x + OVER, w: SHORT, ..PLATE } };
         let mut c = Canvas::plates(Self::SIZE.0, Self::SIZE.1, &view.theme, &[(plate, 42.0, true)]);
         for (action, r) in self.targets(view) {
             match action {

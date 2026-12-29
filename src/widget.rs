@@ -7,6 +7,7 @@ use crate::place::Placement;
 use crate::space::Pose;
 use crate::ui::Theme;
 use glam::Vec2;
+use serde::{Deserialize, Serialize};
 use tiny_skia::Pixmap;
 
 /// A controller or tracker, on or recently on.
@@ -69,14 +70,59 @@ impl World<'_> {
 /// the grip moves them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bars {
+    /// Where the bar is on windows that do not say so themselves. The wrist
+    /// menu always does.
+    pub edge: Edge,
     pub wrist: bool,
     /// Screens, the keyboard and every other menu.
     pub windows: bool,
 }
 
+impl Bars {
+    /// Where the bar of a window is, if it has one. `own` is its own choice.
+    pub fn on(&self, own: Option<Edge>) -> Option<Edge> {
+        self.windows.then_some(own.unwrap_or(self.edge))
+    }
+}
+
+/// The side of a panel that its drag bar is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge {
+    #[default]
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+impl Edge {
+    pub const ALL: [Edge; 4] = [Edge::Bottom, Edge::Top, Edge::Left, Edge::Right];
+    /// What a window can choose: the general setting, or its own.
+    pub const CHOICES: [Option<Edge>; 5] = [None, Some(Edge::Bottom), Some(Edge::Top), Some(Edge::Left), Some(Edge::Right)];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Edge::Bottom => "Bottom",
+            Edge::Top => "Top",
+            Edge::Left => "Left",
+            Edge::Right => "Right",
+        }
+    }
+
+    pub fn label(choice: Option<Edge>) -> &'static str {
+        choice.map_or("Default", Edge::name)
+    }
+
+    /// The bar runs up and down.
+    pub fn upright(self) -> bool {
+        matches!(self, Edge::Left | Edge::Right)
+    }
+}
+
 impl Default for Bars {
     fn default() -> Self {
-        Bars { wrist: true, windows: true }
+        Bars { edge: Edge::Bottom, wrist: true, windows: true }
     }
 }
 
@@ -106,6 +152,8 @@ pub enum Command {
     ToggleWristBar,
     /// The drag bars of everything else.
     ToggleWindowBars,
+    /// Where those are, unless a window has its own choice.
+    PlaceWindowBars(Edge),
     /// Brings everything around to where the person is and faces now.
     Recenter,
     ToggleAutoRecenter,

@@ -5,6 +5,7 @@ mod dashboard;
 mod draw;
 pub mod drag;
 pub mod gesture;
+mod grip;
 pub mod keyboard;
 pub mod mixing;
 mod picker;
@@ -17,6 +18,7 @@ pub mod wrist;
 
 pub use dashboard::Dashboard;
 pub use draw::{Canvas, Rect};
+pub use grip::Grip;
 pub use picker::{Picker, PER_PAGE};
 pub use settings::Settings;
 pub use theme::{Mix, Mixer, Theme, READY};
@@ -25,7 +27,7 @@ pub use toolbar::Toolbar;
 use crate::config::{Knob, ScreenConfig, LAYOUTS};
 use crate::place::Anchor;
 use crate::update::Now;
-use crate::widget::{Bars, Status};
+use crate::widget::{Bars, Edge, Status};
 use tiny_skia::Pixmap;
 
 /// Things a person can press on the app's own panels.
@@ -47,6 +49,8 @@ pub enum Action {
     ToggleSavePower,
     ToggleAutoHide,
     ToggleHideBar,
+    /// Where the drag bar is. None goes by the general setting.
+    PlaceBar(Option<Edge>),
     // The list of monitors and windows.
     Pick(usize),
     PreviousPage,
@@ -145,6 +149,13 @@ pub struct View {
     pub auto_update: bool,
     /// Something that went wrong, in words the person can act on.
     pub notice: Option<String>,
+}
+
+impl View {
+    /// Whether the drag bar is a part of the toolbar.
+    pub fn bar_inside(&self) -> bool {
+        self.bars.on(self.screen.bar_edge) == Some(Edge::Bottom)
+    }
 }
 
 /// What each hand's pointer is doing on a panel.

@@ -40,19 +40,25 @@ and press **Bring all here**.
 
 Screens, the keyboard, the wrist menu and the menus for the wrist tap and the
 zoom have a bar in your accent color to drag them by with the trigger. The one on
-the wrist menu is at its top: it moves the menu on your arm, where it then stays.
-**Put it back** in its settings undoes that.
+the wrist menu moves the menu on your arm, where it then stays. **Put it back** in
+its settings undoes that.
 
-To do without the bars, press the sliders on the wrist menu. **Drag bar** is the
-one on that menu, and **Drag bars** are those of all other windows. The trigger
-then no longer moves them by accident, but the grip always does. **Hide toolbar**
-below is something else: it hides all the buttons under one screen.
+To change the bars, press the sliders on the wrist menu and then **Bars**. The first
+half is about the bar on that menu, the second about those of all other windows:
+switch them off, or put them at the bottom, the top, the left or the right. The
+place for other windows is a default. Each screen, the keyboard and both of the
+other menus have **Drag bar** in their own settings to sit elsewhere.
+
+Without the bars the trigger no longer moves windows by accident, but the grip
+always does. **Hide toolbar** below is something else: it hides all the buttons
+under one screen, and its bar with them, until you point at their place.
 
 ### Screens
 
-Point at a screen to bring out its bar. From left to right: grab it, choose what
-it shows, make it smaller or bigger, open its settings, lock it in place, close
-it. The settings hold size, curve, opacity, frame rate and:
+Point at a screen to bring out its toolbar. From left to right: the drag bar (unless
+it sits elsewhere), choose what it shows, make it smaller or bigger, open its
+settings, lock it in place, close it. The settings hold size, curve, opacity,
+frame rate and:
 
 - **Where it stays**: in the room, attached to a hand or tracker, or following
   one while ignoring small movements. Press the name to pick another hand or
@@ -215,7 +221,7 @@ when it closes, if it was off before.
 
 ## Keyboard
 
-Grab it with the grip or by the bar at the bottom. **Free** leaves it where you put it,
+Grab it with the grip or by its drag bar. **Free** leaves it where you put it,
 **Locked to hand** fixes it to a controller or tracker, and **Follows hand** lets
 it stay put while you type or gesture, then move and turn to the hand once the hand
 stays somewhere else. The button next to the hint picks the hand or tracker, and

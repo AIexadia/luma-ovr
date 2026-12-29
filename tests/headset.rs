@@ -264,7 +264,7 @@ impl Sim {
         let screens = self.stage.config().screens;
         let stays = screens.first().map(|s| Stays::from(&s.anchor)).unwrap_or_default();
         let choice = |s: &Source| luma_ovr::ui::Choice { title: s.title(), detail: String::new(), monitor: false, used: false };
-        View { choices: self.pc.sources.iter().map(choice).collect(), stays, bars: self.stage.settings().bars(), ..View::default() }
+        View { choices: self.pc.sources.iter().map(choice).collect(), stays, screen: ScreenConfig { bar_edge: screens.first().and_then(|s| s.bar_edge), ..Default::default() }, bars: self.stage.settings().bars(), ..View::default() }
     }
 
     fn press_on<P: Panel>(&mut self, hand: usize, l: Layer, p: P, a: Action) {
@@ -508,6 +508,13 @@ fn something_carried_goes_from_one_screen_to_another() {
 
 #[test]
 fn a_quick_throw_still_gives_the_window_time_to_notice() {
+    for (name, edge) in [("left", Edge::Left), ("top", Edge::Top)] {
+        let screen = ScreenConfig { curve: 0.2, bar_edge: Some(edge), ..Default::default() };
+        let mut s = Sim::complete(Config { screens: vec![screen], ..Config::default() });
+        s.aim_at(1, SCREEN, Vec2::splat(0.5), 0.5625);
+        s.aim_at(1, Layer::Grip, Vec2::splat(0.5), s.aspect(Layer::Grip));
+        s.photograph(&format!("room-bar-{name}"), head(), (1000, 800), 2.4);
+    }
     let mut s = dragging(true);
     s.aim(1, OVER_2);
     s.run(1);
@@ -965,13 +972,14 @@ fn drag_bars_are_switched_off_separately_and_the_grip_still_works() {
         s.click(1);
     };
     press(&mut s, 770.0, 54.0);
-    press(&mut s, 536.0, 337.0);
+    press(&mut s, 531.0, 54.0);
+    press(&mut s, 642.0, 113.0);
     let bars = |s: &Sim| (s.stage.config().wrist_bar, s.stage.config().window_bars);
     assert_eq!(bars(&s), (false, true));
     assert_eq!(s.stage.config().widgets["wrist"]["offset"], moved);
     assert!(tug(&mut s, WRIST, bar, trigger) < 1e-3, "no bar, so the trigger does nothing");
     assert!(tug(&mut s, WRIST, bar, grip) > 0.03);
-    press(&mut s, 748.0, 337.0);
+    press(&mut s, 642.0, 225.0);
     assert_eq!(bars(&s), (false, false));
 
     // The keyboard and the screens go by the other switch.
@@ -1009,6 +1017,84 @@ fn drag_bars_are_switched_off_separately_and_the_grip_still_works() {
         s.hands[1].aim.as_mut().unwrap().pos.x -= 0.2;
         s.run(60);
         assert!(s.pose(SCREEN).pos.distance(before) > 0.1);
+    }
+}
+
+#[test]
+fn drag_bars_go_to_any_side() {
+    let trigger: fn(&mut HandInput, bool) = |h, on| h.click = on;
+    for curve in [0.0, 0.11, 0.3] {
+        for edge in [Edge::Top, Edge::Left, Edge::Right] {
+            let screen = ScreenConfig { curve, ..Default::default() };
+            let mut s = Sim::complete(Config { screens: vec![screen], bar_edge: edge, ..Config::default() });
+            s.aim_at(1, SCREEN, Vec2::splat(0.5), 0.5625);
+            assert!(Toolbar.targets(&s.view()).iter().all(|t| t.0 != Action::Grab));
+            let bar = s.layer(Layer::Grip).unwrap();
+            // Beside the screen, not over it, seen from the head.
+            let p = &s.pictures[&Layer::Grip];
+            let half = Vec2::new(bar.width, bar.width * p.height() as f32 / p.width() as f32) * 0.45;
+            let on = s.layer(SCREEN).unwrap();
+            for (x, y) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+                let at = bar.pose.offset(Vec3::new(x * half.x, y * half.y, 0.0)).pos;
+                let ray = Ray { origin: head().pos, dir: (at - head().pos).normalize() };
+                assert!(hit_curved(ray, on.pose, Vec2::new(on.width, on.width * 0.5625), curve).is_none(), "{edge:?} at curve {curve}");
+            }
+            let before = s.pose(SCREEN).pos;
+            assert!(tug(&mut s, Layer::Grip, Vec2::splat(0.5), trigger) > 0.03, "{edge:?} at curve {curve}");
+            assert!(s.pose(SCREEN).pos.distance(before) > 0.03);
+        }
+    }
+
+    // A window's own choice comes before the general one.
+    let mut s = Sim::complete(Config::default());
+    s.toolbar(Action::ToggleSettings);
+    s.settings(Action::PlaceBar(Some(Edge::Left)));
+    s.toolbar(Action::ToggleSettings);
+    assert_eq!(s.stage.config().screens[0].bar_edge, Some(Edge::Left));
+    assert_eq!(s.pictures[&Layer::Grip].width(), 120);
+    s.put_down();
+    s.look_at_wrist();
+    // The settings, the page of bars, and there "Top".
+    for (x, y) in [(770.0, 54.0), (531.0, 54.0), (592.0, 281.0)] {
+        s.aim_at(1, WRIST, on_menu(&s, x, y), s.aspect(WRIST));
+        s.click(1);
+    }
+    assert_eq!(s.stage.config().bar_edge, Edge::Top);
+    s.head = Some(head());
+    s.devices[0].pose = None;
+    s.put_down();
+    s.aim_at(1, SCREEN, Vec2::splat(0.5), 0.5625);
+    assert!(s.pose(Layer::Grip).pos.x < -0.5, "still on the left");
+
+    // The hidden toolbar and the bar come out together, from either place.
+    let hidden = ScreenConfig { hide_bar: true, bar_edge: Some(Edge::Right), ..Default::default() };
+    let mut s = Sim::complete(Config { screens: vec![hidden], ..Config::default() });
+    s.aim_at(1, SCREEN, Vec2::splat(0.5), 0.5625);
+    assert!(s.layer(Layer::Grip).is_none());
+    s.aim_at(1, SCREEN, Vec2::new(1.05, 0.5), 0.5625);
+    s.run(40);
+    assert!(s.layer(Layer::Grip).is_some() && s.layer(Layer::Toolbar).is_some());
+
+    // The keyboard and the menus.
+    for (edge, x, y) in [("top", 0.5, 0.037), ("left", 0.0236, 0.487), ("right", 0.9764, 0.487), ("bottom", 0.5, 0.912)] {
+        let widgets = serde_json::json!({ "bar_edge": edge });
+        let clock = || Clock { hour: 21, minute: 41, hours24: true, month: 12, day: 26, weekday: 6 };
+        let wrist = Wrist::new(&widgets, Default::default(), clock);
+        let all: Vec<Box<dyn Widget>> = vec![Box::new(RealKeyboard::new(&widgets)), Box::new(wrist), Box::new(Gesture::new(&widgets))];
+        let mut s = Sim::wearing(Config::default(), all);
+        s.dashboard(Action::ToggleKeyboard);
+        assert!(tug(&mut s, KEYS, Vec2::new(x, y), trigger) > 0.03, "{edge}");
+        s.dashboard(Action::ToggleKeyboard);
+        s.dashboard(Action::OpenGesture);
+        let menu = Layer::Widget(2);
+        let at = match edge {
+            "top" => Vec2::new(0.5, 39.0 / 1284.0),
+            "bottom" => Vec2::new(0.5, 1221.0 / 1284.0),
+            "left" => Vec2::new(43.0 / 840.0, 0.5),
+            _ => Vec2::new(797.0 / 840.0, 0.5),
+        };
+        assert!(tug(&mut s, menu, at, trigger) > 0.03, "{edge}");
+        assert_eq!(s.stage.config().widgets["gesture"]["bar_edge"], edge);
     }
 }
 
@@ -1173,7 +1259,7 @@ fn a_recorded_wrist_tap_hides_everything_and_brings_it_back() {
     s.tap_wrist();
     assert!(s.layer(SCREEN).is_some(), "not before it is recorded");
     s.dashboard(Action::OpenGesture);
-    s.aim_at(1, TAP, Vec2::new(0.5, 0.58), s.aspect(TAP));
+    s.aim_at(1, TAP, Vec2::new(0.5, 0.506), s.aspect(TAP));
     s.click(1);
     s.put_down();
     (0..5).for_each(|_| s.tap_wrist());
@@ -1182,7 +1268,7 @@ fn a_recorded_wrist_tap_hides_everything_and_brings_it_back() {
     s.tap_wrist();
     assert!(s.layer(SCREEN).is_some(), "only a try while the menu is open");
     // The cross at the top.
-    s.aim_at(1, TAP, Vec2::new(0.87, 0.077), s.aspect(TAP));
+    s.aim_at(1, TAP, Vec2::new(0.87, 0.067), s.aspect(TAP));
     s.click(1);
     s.put_down();
     assert!(s.layer(TAP).is_none());
@@ -1204,8 +1290,8 @@ fn the_zoom_takes_both_hands_only_while_they_are_up() {
     const ZOOM: Layer = Layer::Widget(3);
     let mut s = Sim::complete(Config::default());
     s.dashboard(Action::OpenZoom);
-    // The button at the bottom right.
-    s.aim_at(1, ZOOM, Vec2::new(0.75, 0.865), s.aspect(ZOOM));
+    // The big button on the right.
+    s.aim_at(1, ZOOM, Vec2::new(0.75, 0.754), s.aspect(ZOOM));
     s.click(1);
     assert!(s.layer(ZOOM).unwrap().sort > ZOOM_SORT, "the menu can be reached");
     s.aim(1, s.pose(SCREEN).pos + Vec3::Y * 0.2);

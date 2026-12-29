@@ -4,6 +4,7 @@ use super::draw::*;
 use super::Theme;
 use crate::scope::Look;
 use crate::tap::{Closeness, TAKES};
+use crate::widget::Edge;
 use tiny_skia::Pixmap;
 
 const LEFT: f32 = 68.0;
@@ -27,6 +28,8 @@ pub enum Act {
     Record,
     Closeness(Closeness),
     Toggle,
+    /// Where the drag bar is. None goes by the general setting.
+    PlaceBar(Option<Edge>),
     // Only for the zoom.
     Zoom,
     Size,
@@ -57,8 +60,10 @@ pub enum Tone {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct View {
     pub theme: Theme,
-    /// Shows the bar that drags the menu.
-    pub bar: bool,
+    /// Where the bar that drags the menu is, if there is one.
+    pub bar: Option<Edge>,
+    /// What this menu chose for that.
+    pub edge: Option<Edge>,
     /// Examples so far, while recording.
     pub recording: Option<usize>,
     pub recorded: bool,
@@ -74,11 +79,23 @@ pub struct View {
 }
 
 pub fn pixels(zoom: bool) -> (u32, u32) {
-    (if zoom { 1524 } else { 840 }, 1120)
+    (if zoom { 1524 } else { 840 }, 1284)
 }
 
-fn handle(zoom: bool) -> Rect {
-    Rect::new(pixels(zoom).0 as f32 / 2.0 - 120.0, 1050.0, 240.0, 14.0)
+fn handle(zoom: bool, edge: Edge) -> Rect {
+    let (w, h) = pixels(zoom);
+    let (w, h) = (w as f32, h as f32);
+    match edge {
+        Edge::Bottom => Rect::new(w / 2.0 - 120.0, h - 70.0, 240.0, 14.0),
+        Edge::Top => Rect::new(w / 2.0 - 120.0, 32.0, 240.0, 14.0),
+        Edge::Left => Rect::new(36.0, h / 2.0 - 120.0, 14.0, 240.0),
+        Edge::Right => Rect::new(w - 50.0, h / 2.0 - 120.0, 14.0, 240.0),
+    }
+}
+
+/// Where the choices for the bar are, across the whole menu.
+fn places(zoom: bool) -> Rect {
+    Rect::new(LEFT, 1096.0, pixels(zoom).0 as f32 - 2.0 * LEFT, 90.0)
 }
 
 /// The slider position for a spot on the menu, 0 to 1.
@@ -99,6 +116,9 @@ fn targets(zoom: bool) -> Vec<(Act, Rect)> {
         choice(2),
         (Act::Toggle, Rect::new(LEFT, 914.0, WIDE, 108.0)),
     ];
+    let well = places(zoom);
+    let w = (well.w - 16.0) / 5.0;
+    t.extend((0..5).map(|i| (Act::PlaceBar(Edge::CHOICES[i]), Rect::new(well.x + 8.0 + i as f32 * w, well.y + 8.0, w, 74.0))));
     if zoom {
         t.extend(SLIDERS.map(|(a, _, y)| (a, Rect::new(RIGHT, y + 28.0, ASIDE, 60.0))));
         let w = (ASIDE - 16.0) / 2.0;
@@ -113,9 +133,9 @@ pub fn hit(zoom: bool, x: f32, y: f32) -> Option<Act> {
     targets(zoom).into_iter().find(|(_, r)| r.contains(x, y)).map(|(a, _)| a)
 }
 
-/// The bar at the bottom, and the title, carry the menu.
-pub fn is_handle(zoom: bool, x: f32, y: f32) -> bool {
-    hit(zoom, x, y).is_none() && (handle(zoom).inset(-24.0).contains(x, y) || y < 130.0)
+/// The bar, and the title, carry the menu.
+pub fn is_handle(zoom: bool, edge: Edge, x: f32, y: f32) -> bool {
+    hit(zoom, x, y).is_none() && (handle(zoom, edge).inset(-24.0).contains(x, y) || y < 130.0)
 }
 
 /// How high in the graph a speed is, 0 to 1. The recorded taps, once there are
@@ -129,7 +149,7 @@ fn height(speed: f32, v: &View) -> f32 {
 pub fn draw(v: &View) -> Pixmap {
     let zoom = v.zoom.is_some();
     let (w, h) = pixels(zoom);
-    let mut c = Canvas::plates(w, h, &v.theme, &[(Rect::new(20.0, 14.0, w as f32 - 40.0, 1074.0), 64.0, true)]);
+    let mut c = Canvas::plates(w, h, &v.theme, &[(Rect::new(20.0, 14.0, w as f32 - 40.0, 1238.0), 64.0, true)]);
     let accent = with(v.theme.accent, 255);
     c.text(Face::Title(400.0), 46.0, (LEFT, 88.0), INK, if zoom { "Zoom" } else { "Wrist tap" });
     let about = if zoom {
@@ -174,6 +194,13 @@ pub fn draw(v: &View) -> Pixmap {
 
     c.text(Face::Body(500.0), 31.0, (LEFT, 764.0), INK, "How closely it has to match");
     c.well(Rect::new(LEFT, 800.0, WIDE, 90.0), 34.0);
+    c.text(Face::Body(500.0), 31.0, (LEFT, 1064.0), INK, "Drag bar");
+    c.well(places(zoom), 34.0);
+    if v.bar.is_none() {
+        let words = "Switched off on the wrist menu";
+        let end = places(zoom).x + places(zoom).w;
+        c.text(Face::Body(500.0), 25.0, (end - Canvas::text_width(Face::Body(500.0), 25.0, words), 1064.0), SOFT, words);
+    }
     if let Some(z) = &v.zoom {
         draw_zoom(&mut c, v, z);
     }
@@ -209,14 +236,16 @@ pub fn draw(v: &View) -> Pixmap {
                 }
                 c.text(Face::Body(600.0), 33.0, (x - w / 2.0 + 22.0, y), ink, text);
             }
-            Act::Closeness(k) => {
-                let on = v.closeness == k;
+            Act::Closeness(_) | Act::PlaceBar(_) => {
+                let (on, name) = match act {
+                    Act::PlaceBar(e) => (v.edge == e, Edge::label(e)),
+                    _ => CHOICES.iter().find(|x| act == Act::Closeness(x.0)).map_or((false, ""), |x| (v.closeness == x.0, x.1)),
+                };
                 if on {
                     c.flat(r, 26.0, INK);
                 } else if hovers {
                     c.flat(r, 26.0, [255, 255, 255, 26]);
                 }
-                let name = CHOICES.iter().find(|x| x.0 == k).map_or("", |x| x.1);
                 c.text_centered(Face::Body(600.0), 29.0, r.center(), if on { [0x17, 0x18, 0x1b, 255] } else { SOFT }, name);
             }
             Act::Toggle => {
@@ -238,8 +267,8 @@ pub fn draw(v: &View) -> Pixmap {
             Act::Zoom | Act::Size | Act::LeftEye(_) | Act::Cover | Act::Steady | Act::Lower => {}
         }
     }
-    if v.bar {
-        c.pill(handle(zoom), v.theme.accent);
+    if let Some(edge) = v.bar {
+        c.pill(handle(zoom, edge), v.theme.accent);
     }
     c.finish()
 }
@@ -326,13 +355,14 @@ mod tests {
         for zoom in [false, true] {
             for (i, (a, r)) in targets(zoom).into_iter().enumerate() {
                 assert_eq!(hit(zoom, r.center().0, r.center().1), Some(a));
-                assert!(!is_handle(zoom, r.center().0, r.center().1));
+                assert!(Edge::ALL.iter().all(|e| !is_handle(zoom, *e, r.center().0, r.center().1)));
+                assert!(Edge::ALL.iter().all(|e| handle(zoom, *e).x + handle(zoom, *e).w <= r.x || handle(zoom, *e).x >= r.x + r.w || handle(zoom, *e).y + 14.0 <= r.y || handle(zoom, *e).y >= r.y + r.h));
                 for (b, s) in &targets(zoom)[i + 1..] {
                     let apart = r.x + r.w <= s.x || s.x + s.w <= r.x || r.y + r.h <= s.y || s.y + s.h <= r.y;
                     assert!(apart, "{a:?} and {b:?}");
                 }
             }
-            assert!(is_handle(zoom, handle(zoom).center().0, handle(zoom).center().1));
+            assert!(Edge::ALL.iter().all(|e| is_handle(zoom, *e, handle(zoom, *e).center().0, handle(zoom, *e).center().1)));
         }
         assert!((slide(RIGHT + R + 0.4 * (ASIDE - 2.0 * R)) - 0.4).abs() < 1e-5);
     }

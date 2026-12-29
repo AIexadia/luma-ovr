@@ -5,7 +5,7 @@ use super::draw::*;
 use super::theme::{Glass, Palette, Theme};
 use crate::layout::{Layout, MINE};
 use crate::keys::{self, Cap, KeyDef, Latch, Line, Typing};
-use crate::widget;
+use crate::widget::{self, Edge};
 use tiny_skia::Pixmap;
 
 pub const SIZE: (u32, u32) = (1440, 748);
@@ -42,6 +42,10 @@ pub enum Page {
         sends: bool,
         /// The speech model is installed.
         model: bool,
+        /// Where the drag bar was chosen to be.
+        edge: Option<Edge>,
+        /// Drag bars are switched on.
+        bars: bool,
     },
     /// The keys, to pick one to change.
     Edit { picked: Option<usize>, swapping: bool },
@@ -84,6 +88,8 @@ pub enum Spot {
     ChangeKeys,
     Sends,
     DeleteModel,
+    /// Where the drag bar is. None goes by the general setting.
+    PlaceBar(Option<Edge>),
     // For the picked key.
     Change,
     Swap,
@@ -99,8 +105,8 @@ pub enum Spot {
 /// What the keyboard shows.
 pub struct Scene<'a> {
     pub theme: Theme,
-    /// Shows the bar that drags the keyboard.
-    pub bar: bool,
+    /// Where the bar that drags the keyboard is, if there is one.
+    pub bar: Option<Edge>,
     pub keys: &'a [KeyDef],
     pub typing: &'a Typing,
     pub line: &'a Line,
@@ -125,11 +131,23 @@ fn key_rect(k: &KeyDef) -> Rect {
 }
 
 /// The buttons on the settings page start here, one row for each subject.
-const LAYOUTS_Y: f32 = 226.0;
-const CHANGE_Y: f32 = 314.0;
-const VOICE_Y: f32 = 462.0;
+const LAYOUTS_Y: f32 = 210.0;
+const CHANGE_Y: f32 = 278.0;
+const VOICE_Y: f32 = 380.0;
+const BAR_Y: f32 = 550.0;
+const ROW_H: f32 = 56.0;
 
-pub fn targets(keys: &[KeyDef], mode: Mode, page: Page) -> Vec<(Spot, Rect)> {
+/// Where a press takes the drag bar, and the bar itself inside that.
+fn handle(edge: Edge) -> Rect {
+    match edge {
+        Edge::Bottom => Rect::new(520.0, 650.0, 400.0, 64.0),
+        Edge::Top => Rect::new(500.0, 14.0, 440.0, 28.0),
+        Edge::Left => Rect::new(20.0, 234.0, 28.0, 260.0),
+        Edge::Right => Rect::new(1392.0, 234.0, 28.0, 260.0),
+    }
+}
+
+pub fn targets(keys: &[KeyDef], mode: Mode, page: Page, edge: Edge) -> Vec<(Spot, Rect)> {
     let mut t: Vec<_> = keys.iter().enumerate().map(|(i, k)| (Spot::Key(i), key_rect(k))).collect();
     t.push((Spot::Mic, Rect::new(630.0, 42.0, 64.0, 60.0)));
     t.push((Spot::VrChat, Rect::new(710.0, 42.0, 150.0, 60.0)));
@@ -166,27 +184,28 @@ pub fn targets(keys: &[KeyDef], mode: Mode, page: Page) -> Vec<(Spot, Rect)> {
     }
     if let Page::Settings { mine, model, .. } = page {
         for i in 0..Layout::names().count() + mine as usize {
-            t.push((Spot::Layout(i), Rect::new(LEFT + i as f32 * 169.5, LAYOUTS_Y, 157.5, 64.0)));
+            t.push((Spot::Layout(i), Rect::new(LEFT + i as f32 * 169.5, LAYOUTS_Y, 157.5, ROW_H)));
         }
-        t.push((Spot::ChangeKeys, Rect::new(LEFT, CHANGE_Y, 327.0, 64.0)));
-        t.push((Spot::Sends, Rect::new(LEFT, VOICE_Y, 327.0, 64.0)));
+        t.push((Spot::ChangeKeys, Rect::new(LEFT, CHANGE_Y, 327.0, ROW_H)));
+        t.push((Spot::Sends, Rect::new(LEFT, VOICE_Y, 327.0, ROW_H)));
         if model {
-            t.push((Spot::DeleteModel, Rect::new(LEFT, VOICE_Y + 88.0, 327.0, 64.0)));
+            t.push((Spot::DeleteModel, Rect::new(LEFT, VOICE_Y + 68.0, 327.0, ROW_H)));
         }
+        t.extend((0..5).map(|i| (Spot::PlaceBar(Edge::CHOICES[i]), Rect::new(LEFT + i as f32 * 169.5, BAR_Y, 157.5, ROW_H))));
     }
-    t.push((Spot::Handle, Rect::new(520.0, 650.0, 400.0, 64.0)));
+    t.push((Spot::Handle, handle(edge)));
     t.push((Spot::Setup, Rect::new(1242.0, 656.0, 150.0, 46.0)));
     t
 }
 
 /// The words on the settings page. `strong` ones are headings.
 fn notes(page: Page) -> Vec<(Rect, Look)> {
-    let Page::Settings { layout, mine, model, .. } = page else { return Vec::new() };
-    let beside = |y: f32| Rect::new(400.0, y, 992.0, 64.0);
+    let Page::Settings { layout, mine, model, bars, .. } = page else { return Vec::new() };
+    let beside = |y: f32| Rect::new(400.0, y, 992.0, ROW_H);
     let note = |r: Rect, text: &str, strong: bool| (r, Look::Note { text: text.into(), strong });
     let ready = layout < Layout::names().count();
     let mut out = vec![
-        note(Rect::new(LEFT, 180.0, 800.0, 40.0), "Keys", true),
+        note(Rect::new(LEFT, 170.0, 800.0, 34.0), "Keys", true),
         note(
             beside(CHANGE_Y),
             match (ready, mine) {
@@ -196,17 +215,20 @@ fn notes(page: Page) -> Vec<(Rect, Look)> {
             },
             false,
         ),
-        note(Rect::new(LEFT, 416.0, 800.0, 40.0), "Voice typing", true),
+        note(Rect::new(LEFT, 340.0, 800.0, 34.0), "Voice typing", true),
         note(beside(VOICE_Y), "In VRChat, sends what you said when you pause. Otherwise Enter sends it.", false),
     ];
+    out.push(note(Rect::new(LEFT, 510.0, 800.0, 34.0), "Drag bar", true));
+    let words = if bars { "Default follows the wrist menu's Bars page." } else { "Drag bars are switched off on the wrist menu." };
+    out.push(note(Rect::new(904.0, BAR_Y, 488.0, ROW_H), words, false));
     if model {
-        out.push(note(beside(VOICE_Y + 88.0), "Frees about 170 MB. The microphone button can download it again.", false));
+        out.push(note(beside(VOICE_Y + 68.0), "Frees about 170 MB. The microphone button can download it again.", false));
     }
     out
 }
 
-pub fn hit(keys: &[KeyDef], mode: Mode, page: Page, x: f32, y: f32) -> Option<Spot> {
-    targets(keys, mode, page).into_iter().find(|(_, r)| r.contains(x, y)).map(|(s, _)| s)
+pub fn hit(keys: &[KeyDef], mode: Mode, page: Page, edge: Edge, x: f32, y: f32) -> Option<Spot> {
+    targets(keys, mode, page, edge).into_iter().find(|(_, r)| r.contains(x, y)).map(|(s, _)| s)
 }
 
 /// How something looks. Two equal looks are the same pixels.
@@ -273,9 +295,9 @@ fn window(line: &Line, room: f32) -> (String, String) {
 
 fn cells(s: &Scene) -> Vec<Cell> {
     let state = |spot, lit| State { lit, hover: s.hover.contains(&Some(spot)), down: s.pressed.contains(&Some(spot)) };
-    let mut out: Vec<Cell> = targets(s.keys, s.mode, s.page)
+    let mut out: Vec<Cell> = targets(s.keys, s.mode, s.page, s.bar.unwrap_or_default())
         .into_iter()
-        .filter(|(spot, _)| s.bar || *spot != Spot::Handle)
+        .filter(|(spot, _)| s.bar.is_some() || *spot != Spot::Handle)
         .map(|(spot, r)| {
             let label = |text: &str, lit: bool| Look::Label { text: text.into(), state: state(spot, lit), accent: s.theme.accent };
             let sign = |path, lit| Look::Icon { path, state: state(spot, lit), accent: if lit { s.theme.accent } else { [0; 3] } };
@@ -303,6 +325,7 @@ fn cells(s: &Scene) -> Vec<Cell> {
                     label(if over { "Start over from this" } else { "Change the keys" }, false)
                 }
                 Spot::Sends => label("Send after a pause", matches!(s.page, Page::Settings { sends: true, .. })),
+                Spot::PlaceBar(e) => label(Edge::label(e), matches!(s.page, Page::Settings { edge, .. } if edge == e)),
                 Spot::DeleteModel => label("Delete the speech model", false),
                 Spot::Change => label("Change", false),
                 Spot::Swap => label("Swap", matches!(s.page, Page::Edit { swapping: true, .. })),
@@ -411,8 +434,9 @@ fn paint(c: &mut Canvas, r: Rect, look: &Look) {
         }
         Look::Handle { live, accent } => {
             let (cx, cy) = r.center();
-            let w = if *live { 270.0 } else { 220.0 };
-            c.pill(Rect::new(cx - w / 2.0, cy - 6.0, w, 12.0), *accent);
+            let (long, short) = if *live { (240.0, 12.0) } else { (200.0, 12.0) };
+            let (w, h) = if r.h > r.w { (short, long) } else { (long, short) };
+            c.pill(Rect::new(cx - w / 2.0, cy - h / 2.0, w, h), *accent);
         }
         Look::Text { before, after, count, accent } => {
             let cy = r.y + r.h / 2.0;
@@ -446,6 +470,8 @@ pub struct Board {
     drawn: Vec<Cell>,
     /// Finished pictures of each key: shift changes most of them at once.
     tiles: Vec<Vec<(Look, Pixmap)>>,
+    /// Where the drag bar was last drawn.
+    bar: Option<Edge>,
 }
 
 /// Looks remembered for each key.
@@ -472,7 +498,7 @@ impl Board {
         c.well(MODES, 22.0);
         keys.iter().for_each(|k| c.key_shadow(key_rect(k), 20.0));
         let base = c.finish();
-        Board { map: base.clone(), base, glass: theme.glass, bed: None, drawn: Vec::new(), tiles: vec![Vec::new(); keys.len()] }
+        Board { map: base.clone(), base, glass: theme.glass, bed: None, bar: None, drawn: Vec::new(), tiles: vec![Vec::new(); keys.len()] }
     }
 
     /// The new picture, if it differs from the last one.
@@ -485,8 +511,10 @@ impl Board {
             return None;
         }
         let mut c = Canvas::over(std::mem::replace(&mut self.map, Pixmap::new(1, 1)?), &s.theme);
-        let buttons: Vec<Rect> = targets(s.keys, s.mode, s.page).into_iter().filter(|(t, _)| is_button(*t)).map(|(_, r)| r).collect();
-        if self.bed.as_ref().is_none_or(|(b, _)| *b != buttons) {
+        let buttons: Vec<Rect> = targets(s.keys, s.mode, s.page, Edge::Bottom).into_iter().filter(|(t, _)| is_button(*t)).map(|(_, r)| r).collect();
+        // Nothing may stay behind where the drag bar was either.
+        let moved = std::mem::replace(&mut self.bar, s.bar) != s.bar;
+        if moved || self.bed.as_ref().is_none_or(|(b, _)| *b != buttons) {
             let mut bed = Canvas::over(self.base.clone(), &s.theme);
             buttons.iter().for_each(|r| bed.key_shadow(*r, 20.0));
             let bed = bed.finish();
@@ -530,7 +558,7 @@ mod tests {
 
     #[test]
     fn nothing_overlaps_or_leaves_the_plate() {
-        let settings = Page::Settings { layout: 0, mine: true, sends: true, model: true };
+        let settings = Page::Settings { layout: 0, mine: true, sends: true, model: true, edge: None, bars: true };
         let edit = Page::Edit { picked: None, swapping: false };
         let mut looks = Vec::new();
         for mode in [Mode::Free, Mode::Locked, Mode::Follow] {
@@ -539,7 +567,8 @@ mod tests {
         let mut all: Vec<(Vec<KeyDef>, Mode, Page)> = looks.into_iter().map(|(l, m, p)| (l.keys(), m, p)).collect();
         all.push((Vec::new(), Mode::Follow, settings));
         for (keys, mode, page) in all {
-            let mut all: Vec<Rect> = targets(&keys, mode, page).into_iter().map(|(_, r)| r).collect();
+            let mut all: Vec<Rect> = targets(&keys, mode, page, Edge::Bottom).into_iter().map(|(_, r)| r).collect();
+            all.extend([Edge::Top, Edge::Left, Edge::Right].map(handle));
             all.extend([TEXT, HINT]);
             all.extend(notes(page).into_iter().map(|(r, _)| r));
             if mode == Mode::Follow && matches!(page, Page::Keys | Page::Settings { .. }) {
@@ -558,7 +587,7 @@ mod tests {
     #[test]
     fn words_fit_where_they_are() {
         for (layout, mine) in [(0, true), (0, false), (7, true)] {
-            for (r, look) in notes(Page::Settings { layout, mine, sends: true, model: true }) {
+            for (r, look) in notes(Page::Settings { layout, mine, sends: true, model: true, edge: None, bars: true }) {
                 let Look::Note { text, strong } = look else { unreachable!() };
                 assert!(Canvas::text_width(if strong { Face::Title(600.0) } else { Face::Body(400.0) }, 26.0, &text) < r.w, "{text}");
             }
@@ -583,7 +612,7 @@ mod tests {
                 _ => {}
             }
             let scene = Scene {
-                bar: true,
+                bar: [Some(Edge::Bottom), Some(Edge::Left), Some(Edge::Top), None][step],
                 theme: READY[(step == 3) as usize].1,
                 keys: &keys,
                 typing: &typing,
@@ -618,7 +647,7 @@ mod tests {
             if shift {
                 typing.press(0, keys.iter().find(|k| k.cap == Cap::Mod(Sticky::Shift)).unwrap());
             }
-            let scene = Scene { theme: Theme::default(), bar: true, keys: &keys, typing: &typing, line: &Line::default(), limit: None, mode, page: Page::Keys, mic: Mic::default(), device: "", slack: 0.1, hint: "", warn: false, hover: [Some(Spot::Key(hover)), None], pressed: [None; 2] };
+            let scene = Scene { theme: Theme::default(), bar: Some(Edge::Bottom), keys: &keys, typing: &typing, line: &Line::default(), limit: None, mode, page: Page::Keys, mic: Mic::default(), device: "", slack: 0.1, hint: "", warn: false, hover: [Some(Spot::Key(hover)), None], pressed: [None; 2] };
             let clock = std::time::Instant::now();
             board.draw(&scene);
             println!("{name} {:?}", clock.elapsed());

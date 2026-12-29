@@ -354,8 +354,9 @@ impl Canvas {
 
     pub fn pill(&mut self, r: Rect, accent: [u8; 3]) {
         let [cr, cg, cb] = accent;
-        self.fill(r, r.h / 2.0, &[(0.0, [cr, cg, cb, 255])]);
-        self.edge(r, r.h / 2.0, 1.5, &[(0.0, [255, 255, 255, 130]), (0.6, [255, 255, 255, 0]), (1.0, [255, 255, 255, 0])]);
+        let round = r.h.min(r.w) / 2.0;
+        self.fill(r, round, &[(0.0, [cr, cg, cb, 255])]);
+        self.edge(r, round, 1.5, &[(0.0, [255, 255, 255, 130]), (0.6, [255, 255, 255, 0]), (1.0, [255, 255, 255, 0])]);
     }
 
     /// The shiny white knob of sliders and switches.

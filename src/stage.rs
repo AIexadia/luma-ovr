@@ -11,14 +11,14 @@ use crate::snap::snap;
 use crate::space::{beam_pose, hit_curved, hit_panel, hit_plane, Hit, Pose, Ray};
 use crate::update::{Now, Phase, SharedUpdates, Wish};
 use crate::ui::drag::{self, Label};
-use crate::ui::{self, mixing, Action, Mix, Mixer, Theme, Choice, Dashboard, Panel, Picker, Settings, Stays, Toolbar, Touch, View};
-use crate::widget::{Bars, Command, Device, Key, Mods, Pointer, Status, Widget, World};
+use crate::ui::{self, mixing, Action, Mix, Mixer, Theme, Choice, Dashboard, Grip, Panel, Picker, Settings, Stays, Toolbar, Touch, View};
+use crate::widget::{Command, Device, Edge, Key, Mods, Pointer, Status, Widget, World};
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
 use std::collections::HashMap;
 use tiny_skia::Pixmap;
 
 const TOOLBAR_WIDTH: f32 = 0.74;
-const SETTINGS_WIDTH: f32 = 0.46;
+const SETTINGS_WIDTH: f32 = 0.44;
 /// How far to the right of the toolbar's middle the button for the settings
 /// is, as a part of its width.
 const SETTINGS_ASIDE: f32 = 0.24;
@@ -171,6 +171,8 @@ pub trait Desktop {
 pub enum Layer {
     Screen(u64),
     Toolbar,
+    /// The drag bar of the same screen, when it is not on the toolbar.
+    Grip,
     Settings,
     Picker,
     Widget(usize),
@@ -259,6 +261,7 @@ impl Screen {
 enum Thing {
     Screen(u64),
     Toolbar,
+    Grip,
     Settings,
     Picker,
     Widget(usize),
@@ -422,6 +425,7 @@ pub struct Stage {
     started: bool,
     save_in: Option<f32>,
     drawn: HashMap<Layer, (View, Touch)>,
+    grip_drawn: Option<Grip>,
     pictures: Vec<(Layer, Pixmap)>,
     quit: bool,
 }
@@ -477,6 +481,7 @@ impl Stage {
             started: false,
             save_in: None,
             drawn: HashMap::new(),
+            grip_drawn: None,
             pictures: Vec::new(),
             quit: false,
             config,
@@ -841,6 +846,10 @@ impl Stage {
                 self.config.wrist_bar = !self.config.wrist_bar;
                 self.changed();
             }
+            Command::PlaceWindowBars(edge) => {
+                self.config.bar_edge = edge;
+                self.changed();
+            }
             Command::ToggleWindowBars => {
                 self.config.window_bars = !self.config.window_bars;
                 self.changed();
@@ -887,12 +896,41 @@ impl Stage {
     /// The settings stand over the toolbar, above the button that opens them.
     fn settings_pose(&self, s: &Screen) -> Option<Pose> {
         let up = (panel_size::<Toolbar>(TOOLBAR_WIDTH).y + panel_size::<Settings>(SETTINGS_WIDTH).y) / 2.0;
-        Some(Self::toolbar_pose(s)?.offset(Vec3::new(Self::aside(self.config.bars()), up, self.settings_ahead)))
+        Some(Self::toolbar_pose(s)?.offset(Vec3::new(self.aside(s), up, self.settings_ahead)))
     }
 
     /// How far to the right of the screen's middle the settings open.
-    fn aside(bars: Bars) -> f32 {
-        TOOLBAR_WIDTH * (SETTINGS_ASIDE - Toolbar::shift(bars.windows))
+    fn aside(&self, s: &Screen) -> f32 {
+        TOOLBAR_WIDTH * (SETTINGS_ASIDE - Toolbar::shift(self.bar_inside(s)))
+    }
+
+    /// Whether a screen's drag bar is a part of its toolbar.
+    fn bar_inside(&self, s: &Screen) -> bool {
+        self.config.bars().on(s.c.bar_edge) == Some(Edge::Bottom)
+    }
+
+    /// Where a screen's drag bar stands on its own, and its size.
+    fn grip(&self, s: &Screen) -> Option<(Edge, Pose, Vec2)> {
+        let edge = self.config.bars().on(s.c.bar_edge).filter(|e| *e != Edge::Bottom)?;
+        let (w, h) = Grip::size(edge);
+        let size = Vec2::new(w as f32, h as f32) * (TOOLBAR_WIDTH / Toolbar::SIZE.0 as f32);
+        let p = s.at.pose()?;
+        let side = match edge {
+            Edge::Left => -1.0,
+            Edge::Right => 1.0,
+            _ => return Some((edge, p.offset(Vec3::new(0.0, (s.size().y + size.y) / 2.0, 0.02)), size)),
+        };
+        // The sides of a bent screen come forward and turn inwards.
+        let half = std::f32::consts::PI * s.c.curve;
+        let (x, z) = if half < 1e-3 {
+            (s.c.width / 2.0, 0.0)
+        } else {
+            let radius = s.c.width / (2.0 * half);
+            (radius * half.sin(), radius * (1.0 - half.cos()))
+        };
+        let brim = p.offset(Vec3::new(side * x, 0.0, z));
+        let brim = Pose { rot: (brim.rot * Quat::from_rotation_y(-side * half)).normalize(), ..brim };
+        Some((edge, brim.offset(Vec3::new(side * size.x / 2.0, 0.0, 0.01)), size))
     }
 
     /// Whether the trigger drags this widget by its bar.
@@ -903,8 +941,8 @@ impl Stage {
 
     /// How far before the toolbar the settings must stand to clear the sides of
     /// a bent screen, which come forward past its middle.
-    fn clear_of(s: &Screen, bars: Bars) -> f32 {
-        let aside = Self::aside(bars);
+    fn clear_of(&self, s: &Screen) -> f32 {
+        let aside = self.aside(s);
         0.05 + bulge(s.c.width, s.c.curve, aside - SETTINGS_WIDTH / 2.0, aside + SETTINGS_WIDTH / 2.0)
     }
 
@@ -918,6 +956,10 @@ impl Stage {
             Thing::Toolbar => {
                 let s = self.focused().filter(|_| self.bar.open)?;
                 Some((Self::toolbar_pose(s)?, panel_size::<Toolbar>(TOOLBAR_WIDTH), 0.0))
+            }
+            Thing::Grip => {
+                let s = self.focused().filter(|_| self.bar.open)?;
+                self.grip(s).map(|(_, pose, size)| (pose, size, 0.0))
             }
             Thing::Settings => {
                 let s = self.focused().filter(|_| self.settings.open)?;
@@ -937,7 +979,7 @@ impl Stage {
 
     fn things(&self) -> impl Iterator<Item = Thing> + '_ {
         let screens = self.screens.iter().map(|s| Thing::Screen(s.id));
-        let panels = [Thing::Toolbar, Thing::Settings, Thing::Picker];
+        let panels = [Thing::Toolbar, Thing::Grip, Thing::Settings, Thing::Picker];
         screens.chain(panels).chain((0..self.widgets.len()).map(Thing::Widget))
     }
 
@@ -952,13 +994,13 @@ impl Stage {
                 Some((t, hit_curved(ray, pose, size, curve)?))
             })
             .filter(|(_, h)| h.distance < REACH)
-            .filter(|(t, h)| *t != Thing::Toolbar || Toolbar::covers(self.config.window_bars, h.uv.x))
+            .filter(|(t, h)| *t != Thing::Toolbar || Toolbar::covers(self.focused().is_some_and(|s| self.bar_inside(s)), h.uv.x))
             .collect();
         let nearest = |of: &dyn Fn(Thing) -> bool| hits.iter().filter(|h| of(h.0)).min_by(|a, b| a.1.distance.total_cmp(&b.1.distance)).copied();
-        let above = nearest(&|t| !matches!(t, Thing::Screen(_) | Thing::Toolbar));
+        let above = nearest(&|t| !matches!(t, Thing::Screen(_) | Thing::Toolbar | Thing::Grip));
         above.or_else(|| match nearest(&|_| true)? {
             // A bent screen reaches past its own toolbar.
-            first if self.focus.is_some_and(|id| first.0 == Thing::Screen(id)) => nearest(&|t| t == Thing::Toolbar).or(Some(first)),
+            first if self.focus.is_some_and(|id| first.0 == Thing::Screen(id)) => nearest(&|t| matches!(t, Thing::Toolbar | Thing::Grip)).or(Some(first)),
             first => Some(first),
         })
     }
@@ -1025,10 +1067,15 @@ impl Stage {
         let ray = Ray::from_pose(aim);
         let size = panel_size::<Toolbar>(TOOLBAR_WIDTH);
         let hidden = self.screens.iter().filter(|s| s.c.hide_bar && s.live && !s.away && !self.hidden);
-        let hits = hidden.filter_map(|s| Some((s.id, hit_panel(ray, Self::toolbar_pose(s)?, size)?.distance)));
+        // Pointing at the place of the drag bar brings both out as well.
+        let hits = hidden.filter_map(|s| {
+            let bar = Self::toolbar_pose(s).and_then(|p| hit_panel(ray, p, size));
+            let grip = || self.grip(s).and_then(|(_, p, size)| hit_panel(ray, p, size));
+            Some((s.id, bar.or_else(grip)?.distance))
+        });
         let (id, distance) = hits.filter(|h| h.1 < REACH).min_by(|a, b| a.1.total_cmp(&b.1))?;
         // Not through something else.
-        self.cast(hand, ray).is_none_or(|(t, h)| t == Thing::Toolbar || h.distance > distance).then_some(id)
+        self.cast(hand, ray).is_none_or(|(t, h)| matches!(t, Thing::Toolbar | Thing::Grip) || h.distance > distance).then_some(id)
     }
 
     /// The button at a spot on one of the app's own panels.
@@ -1038,6 +1085,7 @@ impl Stage {
         }
         match t {
             Thing::Toolbar => at(Toolbar, &self.view(), uv),
+            Thing::Grip => Some(Action::Grab),
             Thing::Settings => at(Settings, &self.view(), uv),
             Thing::Picker => at(Picker, &self.view(), uv),
             _ => None,
@@ -1171,7 +1219,7 @@ impl Stage {
             }
         }
         let on_handle = match thing {
-            Thing::Toolbar => action == Some(Action::Grab),
+            Thing::Toolbar | Thing::Grip => action == Some(Action::Grab),
             Thing::Widget(w) => {
                 let (x, y) = self.pixel(w, hit.uv);
                 clicked && self.has_bar(w) && self.widgets[w].is_handle(x, y)
@@ -1410,7 +1458,7 @@ impl Stage {
     /// Takes hold of a thing, or of the screen its controls belong to.
     fn pick_up(&mut self, i: usize, thing: Thing, aim: Pose, trigger: bool, pc: &mut dyn Desktop) {
         let thing = match thing {
-            Thing::Toolbar | Thing::Settings => self.focus.map_or(thing, Thing::Screen),
+            Thing::Toolbar | Thing::Grip | Thing::Settings => self.focus.map_or(thing, Thing::Screen),
             t => t,
         };
         let stuck = match thing {
@@ -1467,7 +1515,7 @@ impl Stage {
                     p.carry_to(to);
                 }
             }
-            Thing::Toolbar | Thing::Settings => {}
+            Thing::Toolbar | Thing::Grip | Thing::Settings => {}
         }
     }
 
@@ -1585,7 +1633,7 @@ impl Stage {
         let hides = |id: u64| quiet.contains(&id);
         // Using a screen brings out its toolbar, unless that is to stay hidden.
         let mine = |t: Thing| self.focus.is_some_and(|id| t == Thing::Screen(id));
-        let used = |t: Thing| t == Thing::Toolbar || t == Thing::Settings || mine(t);
+        let used = |t: Thing| matches!(t, Thing::Toolbar | Thing::Grip | Thing::Settings) || mine(t);
         let calls = |t: Thing| used(t) && !(mine(t) && self.focus.is_some_and(hides));
         let calling = self.hands.iter().filter_map(over).any(calls);
         let on_it = self.hands.iter().filter_map(over).any(used);
@@ -1625,7 +1673,7 @@ impl Stage {
             // Pointing at a screen that follows that same hand must not turn it away.
             s.at.aimed_at = holder.and_then(|h| self.hands[h].over).is_some_and(|(t, _)| match t {
                 Thing::Screen(o) => o == id,
-                Thing::Toolbar | Thing::Settings => self.focus == Some(id),
+                Thing::Toolbar | Thing::Grip | Thing::Settings => self.focus == Some(id),
                 _ => false,
             });
             s.at.update(dt, lag, &find);
@@ -1637,7 +1685,7 @@ impl Stage {
             s.look(self.head, used, dt);
             ease(&mut s.fade, s.live && !s.away && !self.hidden, dt);
         }
-        if let Some(clear) = self.focus.and_then(|id| self.screen(id)).map(|s| Self::clear_of(s, self.config.bars())) {
+        if let Some(clear) = self.focus.and_then(|id| self.screen(id)).map(|s| self.clear_of(s)) {
             // Softly while the curve is being changed from there.
             let t = if self.settings.amount > 0.0 { 1.0 - (-dt / 0.1).exp() } else { 1.0 };
             self.settings_ahead += (clear - self.settings_ahead) * t;
@@ -1697,6 +1745,7 @@ impl Stage {
             Action::ToggleSavePower => self.adjust(|c| c.save_power = !c.save_power),
             Action::ToggleAutoHide => self.adjust(|c| c.auto_hide = !c.auto_hide),
             Action::ToggleHideBar => self.adjust(|c| c.hide_bar = !c.hide_bar),
+            Action::PlaceBar(e) => self.adjust(|c| c.bar_edge = e),
             Action::Rate(n) => self.adjust(|c| c.fps = n),
             Action::CloseScreen => {
                 self.settings.open = false;
@@ -2031,7 +2080,7 @@ impl Stage {
             pressed: each(&|h| match h.held {
                 Held::Key { thing, action, .. } if thing == panel => Some(action),
                 Held::Slider(k) if panel == Thing::Settings => Some(Action::Slide(k)),
-                Held::Carry { thing: Thing::Screen(id), .. } if panel == Thing::Toolbar && self.focus == Some(id) => Some(Action::Grab),
+                Held::Carry { thing: Thing::Screen(id), .. } if matches!(panel, Thing::Toolbar | Thing::Grip) && self.focus == Some(id) => Some(Action::Grab),
                 _ => None,
             }),
         }
@@ -2039,11 +2088,20 @@ impl Stage {
 
     fn draw(&mut self, dashboard_open: bool) {
         let view = self.view();
-        let plain = ScreenConfig { source: view.screen.source.clone(), locked: view.screen.locked, ..ScreenConfig::default() };
+        let plain = ScreenConfig { source: view.screen.source.clone(), locked: view.screen.locked, bar_edge: view.screen.bar_edge, ..ScreenConfig::default() };
         // Only what the toolbar shows, or it is redrawn while a slider moves.
         let bar = View { theme: view.theme, settings_open: view.settings_open, bars: view.bars, screen: plain, ..View::default() };
         if self.bar.open {
             self.redraw(Layer::Toolbar, Toolbar, bar, self.touch(Thing::Toolbar));
+        }
+        if let Some((edge, ..)) = self.focused().filter(|_| self.bar.open).and_then(|s| self.grip(s)) {
+            let touch = self.touch(Thing::Grip);
+            let live = touch.hovers(Action::Grab) || touch.presses(Action::Grab);
+            let now = Grip { theme: view.theme, edge, locked: view.screen.locked, live };
+            if self.grip_drawn != Some(now) {
+                self.grip_drawn = Some(now);
+                self.pictures.push((Layer::Grip, now.draw()));
+            }
         }
         if self.settings.open {
             self.redraw(Layer::Settings, Settings, view.clone(), self.touch(Thing::Settings));
@@ -2093,6 +2151,11 @@ impl Stage {
             if self.focus == Some(s.id) {
                 if let Some(p) = Self::toolbar_pose(s).filter(|_| self.bar.amount > 0.0) {
                     g.push(shown(Layer::Toolbar, p, TOOLBAR_WIDTH, self.bar.amount * s.fade));
+                }
+                // Only once it has been drawn for the side it is on now.
+                let grip = self.grip(s).filter(|g| self.bar.amount > 0.0 && self.grip_drawn.is_some_and(|d| d.edge == g.0));
+                if let Some((_, p, size)) = grip {
+                    g.push(shown(Layer::Grip, p, size.x, self.bar.amount * s.fade));
                 }
                 if let Some(p) = self.settings_pose(s).filter(|_| self.settings.amount > 0.0) {
                     over.push(vec![shown(Layer::Settings, p, SETTINGS_WIDTH, self.settings.amount * s.fade)]);

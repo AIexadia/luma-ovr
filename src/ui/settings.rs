@@ -1,6 +1,7 @@
 use super::draw::*;
 use super::{Action, Panel, Stays, Touch, View, RATES};
 use crate::config::Knob;
+use crate::widget::Edge;
 use tiny_skia::Pixmap;
 
 /// Everything about one screen, opened from its toolbar.
@@ -34,7 +35,7 @@ fn segment(i: usize, n: usize, y: f32) -> Rect {
 }
 
 impl Panel for Settings {
-    const SIZE: (u32, u32) = (840, 1490);
+    const SIZE: (u32, u32) = (840, 1662);
 
     fn targets(&self, view: &View) -> Vec<(Action, Rect)> {
         let mut t = vec![(Action::ToggleSettings, Rect::new(696.0, 48.0, 76.0, 76.0))];
@@ -44,17 +45,18 @@ impl Panel for Settings {
             t.push((Action::NextDevice, Rect::new(LEFT + 304.0, 882.0, 400.0, 62.0)));
         }
         t.extend((0..3).map(|i| (Action::Stay(STAYS[i].0), segment(i, 3, 952.0))));
+        t.extend((0..5).map(|i| (Action::PlaceBar(Edge::CHOICES[i]), segment(i, 5, 1124.0))));
         t.extend(SWITCHES.iter().enumerate().map(|(i, (a, _))| {
             // The last one has the row to itself, with room to explain.
             let wide = if i == 4 { WIDE } else { 344.0 };
-            (*a, Rect::new(LEFT + (i % 2) as f32 * 360.0, 1070.0 + (i / 2) as f32 * 120.0, wide, 108.0))
+            (*a, Rect::new(LEFT + (i % 2) as f32 * 360.0, 1242.0 + (i / 2) as f32 * 120.0, wide, 108.0))
         }));
         t
     }
 
     fn draw(&self, view: &View, touch: Touch) -> Pixmap {
         let v = &view.screen;
-        let mut c = Canvas::plates(Self::SIZE.0, Self::SIZE.1, &view.theme, &[(Rect::new(20.0, 14.0, 800.0, 1444.0), 64.0, true)]);
+        let mut c = Canvas::plates(Self::SIZE.0, Self::SIZE.1, &view.theme, &[(Rect::new(20.0, 14.0, 800.0, 1616.0), 64.0, true)]);
         let title = Canvas::fit(Face::Title(400.0), 46.0, 600.0, &v.source.title());
         c.text(Face::Title(400.0), 46.0, (LEFT, 88.0), INK, &title);
 
@@ -87,11 +89,19 @@ impl Panel for Settings {
         c.text(Face::Body(500.0), 31.0, (LEFT, 914.0), INK, "Where it stays");
         c.well(Rect::new(LEFT, 774.0, WIDE, 90.0), 34.0);
         c.well(Rect::new(LEFT, 952.0, WIDE, 90.0), 34.0);
+        c.text(Face::Body(500.0), 31.0, (LEFT, 1086.0), INK, "Drag bar");
+        c.well(Rect::new(LEFT, 1124.0, WIDE, 90.0), 34.0);
+        if !view.bars.windows {
+            let words = "Switched off on the wrist menu";
+            let w = Canvas::text_width(Face::Body(500.0), 25.0, words);
+            c.text(Face::Body(500.0), 25.0, (LEFT + WIDE - w, 1086.0), SOFT, words);
+        }
         for (action, r) in self.targets(view) {
             let choice = match action {
                 Action::Rate(0) => Some((v.fps == 0, "Max".to_string())),
                 Action::Rate(n) => Some((v.fps == n, n.to_string())),
                 Action::Stay(s) => STAYS.iter().find(|(k, _)| *k == s).map(|(_, l)| (view.stays == s, l.to_string())),
+                Action::PlaceBar(e) => Some((v.bar_edge == e, Edge::label(e).to_string())),
                 _ => None,
             };
             if let Some((on, label)) = choice {

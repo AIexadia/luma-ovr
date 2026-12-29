@@ -10,7 +10,7 @@ use crate::space::Pose;
 use crate::ui::Theme;
 use crate::ui::keyboard::{hit, Board, Mic, Mode, Page, Scene, Spot, SIZE};
 use crate::voice::{Heard, Phase, SharedVoice, Wish};
-use crate::widget::{Command, Key, Mods, Pointer, Widget, World};
+use crate::widget::{Command, Edge, Key, Mods, Pointer, Widget, World};
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use tiny_skia::Pixmap;
@@ -53,6 +53,8 @@ struct Saved {
     mine: Option<Vec<String>>,
     /// What was said to VRChat goes out after a pause, without Enter.
     speech_sends: bool,
+    /// Where the drag bar is. None goes by the general setting.
+    bar_edge: Option<Edge>,
 }
 
 impl Default for Saved {
@@ -70,6 +72,7 @@ impl Default for Saved {
             layout: Layout::names().next().unwrap_or_default().into(),
             mine: None,
             speech_sends: true,
+            bar_edge: None,
         }
     }
 }
@@ -155,8 +158,8 @@ pub struct Keyboard {
     /// Seconds until VRChat is looked for again.
     knock: f32,
     theme: Theme,
-    /// Shows the bar that drags it.
-    bar: bool,
+    /// Where the bar that drags it is, if there is one.
+    bar: Option<Edge>,
     hint: String,
     warn: bool,
     board: Board,
@@ -218,7 +221,7 @@ impl Keyboard {
             complained: 0.0,
             knock: 0.0,
             theme: Theme::default(),
-            bar: true,
+            bar: Some(Edge::Bottom),
             hint: String::new(),
             warn: false,
             saved,
@@ -389,6 +392,11 @@ impl Keyboard {
                 self.page = self.settings_page();
                 world.out.push(Command::Save);
             }
+            Spot::PlaceBar(e) => {
+                self.saved.bar_edge = e;
+                self.page = self.settings_page();
+                world.out.push(Command::Save);
+            }
             Spot::DeleteModel => {
                 self.keep_spoken(world.out);
                 self.voice.want(Wish::Remove);
@@ -400,7 +408,7 @@ impl Keyboard {
     fn settings_page(&self) -> Page {
         let model = matches!(self.phase, Phase::Off | Phase::Starting | Phase::Listening { .. });
         let layout = Layout::names().position(|n| n == self.saved.layout).unwrap_or(Layout::names().count());
-        Page::Settings { layout, mine: self.saved.mine.is_some(), sends: self.saved.speech_sends, model }
+        Page::Settings { layout, mine: self.saved.mine.is_some(), sends: self.saved.speech_sends, model, edge: self.saved.bar_edge, bars: self.bar.is_some() }
     }
 
     /// Turns to another page, or shows the keys of this one afresh.
@@ -755,8 +763,12 @@ impl Keyboard {
             "Shows above your head in VRChat as you type. Enter finishes the message.".into()
         } else {
             match self.mode() {
-                Mode::Free if !world.bars.windows => "Stays where you put it. Squeeze the grip on it to move it.",
-                Mode::Free => "Stays where you put it. Grab the bar at the bottom to move it.",
+                Mode::Free if self.bar.is_none() => "Stays where you put it. Squeeze the grip on it to move it.",
+                Mode::Free => match self.bar.unwrap_or_default() {
+                    Edge::Bottom => "Stays where you put it. Grab the bar at the bottom to move it.",
+                    Edge::Top => "Stays where you put it. Grab the bar at the top to move it.",
+                    _ => "Stays where you put it. Grab the bar at the side to move it.",
+                },
                 Mode::Locked => "Fixed to your controller or tracker, exactly as you placed it.",
                 Mode::Follow => "Stays put while you type or gesture, and comes along when your hand moves away.",
             }
@@ -829,7 +841,7 @@ impl Widget for Keyboard {
     }
 
     fn is_handle(&self, x: f32, y: f32) -> bool {
-        hit(&self.keys, self.mode(), self.page, x, y) == Some(Spot::Handle)
+        hit(&self.keys, self.mode(), self.page, self.bar.unwrap_or_default(), x, y) == Some(Spot::Handle)
     }
 
     fn open(&mut self, head: Pose) {
@@ -866,7 +878,7 @@ impl Widget for Keyboard {
     }
 
     fn tick(&mut self, world: &mut World) {
-        self.bar = world.bars.windows;
+        self.bar = world.bars.on(self.saved.bar_edge);
         if std::mem::replace(&mut self.theme, world.theme).glass != world.theme.glass {
             self.warm_up();
         }
@@ -885,14 +897,14 @@ impl Widget for Keyboard {
             Pointer::Hover(x, y) => {
                 self.typing.release(hand);
                 self.pressed[hand] = None;
-                let spot = hit(&self.keys, self.mode(), self.page, x, y);
+                let spot = hit(&self.keys, self.mode(), self.page, self.bar.unwrap_or_default(), x, y);
                 if spot != self.hover[hand] && spot.is_some() {
                     world.out.push(Command::Buzz { hand, strength: 0.1 });
                 }
                 self.hover[hand] = spot;
             }
             Pointer::Down(x, y) => {
-                let spot = hit(&self.keys, self.mode(), self.page, x, y);
+                let spot = hit(&self.keys, self.mode(), self.page, self.bar.unwrap_or_default(), x, y);
                 self.hover[hand] = spot;
                 self.pressed[hand] = spot;
                 if let Some(s) = spot {
@@ -979,7 +991,7 @@ mod tests {
         }
 
         fn tap(&mut self, spot: Spot) {
-            let r = targets(&self.k.keys, self.k.mode(), self.k.page).into_iter().find(|(s, _)| *s == spot).expect("it is on screen").1;
+            let r = targets(&self.k.keys, self.k.mode(), self.k.page, self.k.bar.unwrap_or_default()).into_iter().find(|(s, _)| *s == spot).expect("it is on screen").1;
             let (x, y) = r.center();
             self.with(|k, w| {
                 k.pointer(1, Pointer::Down(x, y), w);
