@@ -222,6 +222,7 @@ mod tests {
 
     /// Ignored because it asks Discord's website.
     #[test]
+    #[ignore]
     fn the_website_refuses_a_wrong_code() {
         let fields = [("grant_type", "refresh_token"), ("client_id", luma_ovr::discord::APP), ("refresh_token", "wrong")];
         let (status, answer) = Pc { file: PathBuf::new() }.post("oauth2/token", &fields).unwrap();
