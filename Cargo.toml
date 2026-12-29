@@ -1,6 +1,6 @@
 [package]
 name = "luma-ovr"
-version = "0.16.2"
+version = "0.17.0"
 edition = "2021"
 license = "MIT"
 description = "Your desktop, inside SteamVR"

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.17.0
+
+- **Zoom:** the window can now also be in the **Center** of your view, or float above your **Hand** and enlarge what is behind it, like a magnifying glass. Both show the window to one eye and leave the other eye's view plain. Pick them in the zoom's settings.
+
 ## 0.16.2
 
 - **Discord:** replies wait longer for Discord on a busy PC and try again before giving up. If one still fails, `log.txt` says at which step, never what you wrote.
