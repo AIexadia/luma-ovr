@@ -2,6 +2,7 @@
 //! them. Nothing here is ever written
 //! to disk or to the log.
 
+use crate::picture::Grab;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -38,12 +39,27 @@ pub enum Post {
     #[default]
     None,
     /// Nobody took it yet.
-    Waiting { chat: u64, text: String, since: Instant },
+    Waiting { chat: u64, text: String, picture: bool, since: Instant },
     /// From here on it cannot be called back.
     Sending,
     Sent(&'static str),
+    /// The text went without the picture.
+    Half(&'static str),
     /// Why not.
     Unsent(&'static str),
+}
+
+/// What the keyboard wants from the clipboard for a reply.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Clip {
+    #[default]
+    None,
+    Wanted,
+    /// The picture is not needed anymore.
+    Drop,
+    Here(Grab),
+    /// Why there is nothing.
+    Lost(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -112,6 +128,7 @@ pub struct Inbox {
     /// Set to have the keyboard write a reply.
     pub reply_to: Option<Chat>,
     pub post: Post,
+    pub clip: Clip,
     /// From when to when it told about messages, so that Windows need not.
     told: Option<(SystemTime, SystemTime)>,
     /// Every app that had a notification, wanted or not.
@@ -139,22 +156,22 @@ impl Inbox {
     }
 
     /// Hands a reply over to be sent.
-    pub fn send(&mut self, chat: u64, text: String) {
+    pub fn send(&mut self, chat: u64, text: String, picture: bool) {
         self.post = if self.direct == Direct::On {
-            Post::Waiting { chat, text, since: Instant::now() }
+            Post::Waiting { chat, text, picture, since: Instant::now() }
         } else {
             Post::Unsent("Not sent: the Discord app isn't connected right now.")
         };
     }
 
     /// Takes the reply that is to be sent, if there is one.
-    pub fn take_post(&mut self) -> Option<(u64, String)> {
+    pub fn take_post(&mut self) -> Option<(u64, String, bool)> {
         self.expire();
         if !matches!(self.post, Post::Waiting { .. }) {
             return None;
         }
-        let Post::Waiting { chat, text, .. } = std::mem::replace(&mut self.post, Post::Sending) else { return None };
-        Some((chat, text))
+        let Post::Waiting { chat, text, picture, .. } = std::mem::replace(&mut self.post, Post::Sending) else { return None };
+        Some((chat, text, picture))
     }
 
     fn expire(&mut self) {
@@ -167,9 +184,19 @@ impl Inbox {
     pub fn posted(&mut self) -> Post {
         self.expire();
         match &self.post {
-            Post::Sent(_) | Post::Unsent(_) => std::mem::take(&mut self.post),
+            Post::Sent(_) | Post::Half(_) | Post::Unsent(_) => std::mem::take(&mut self.post),
             other => other.clone(),
         }
+    }
+
+    /// Asks for what is on the clipboard.
+    pub fn want_clip(&mut self) {
+        self.clip = if self.direct == Direct::On { Clip::Wanted } else { Clip::Lost("The Discord app isn't connected right now.") };
+    }
+
+    /// What the clipboard gave, told once.
+    pub fn clipped(&mut self) -> Clip {
+        if matches!(self.clip, Clip::Here(_) | Clip::Lost(_)) { std::mem::take(&mut self.clip) } else { Clip::None }
     }
 
     /// Calls the reply back, unless it is on its way already.
