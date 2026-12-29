@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.0
+
+- **Discord:** the app can now get messages straight from the Discord app, without Windows notifications, and also from the chat you have open. Turn on **Connect to Discord** under **Alerts** in the wrist menu's settings, then press **Authorize** in Discord. For now only accounts invited as testers can connect. This replaces the attempt from 0.10.0, which did not work.
+
 ## 0.12.0
 
 - **Icon:** the app has a new one, a glowing curved screen. In the SteamVR dashboard it comes in your theme's colors.
