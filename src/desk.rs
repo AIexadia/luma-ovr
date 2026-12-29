@@ -469,7 +469,7 @@ mod tests {
         (0..60).for_each(|_| pump());
         let r = typing.join().unwrap();
         assert!(matches!(r, Report { typed: Typed::Gone, left: false, .. }), "{r:?}");
-        assert_eq!(sent, ["on my way ", "look "]);
+        assert_eq!(sent, [" on my way ", " look "], "Discord cuts off the spaces");
         assert_eq!(pasted.len(), 1);
         let end = pasted[0].windows(4).rposition(|w| w == b"IEND").unwrap() + 8;
         let got = Picture::read(Some(pasted[0][..end].to_vec()), None).unwrap();
