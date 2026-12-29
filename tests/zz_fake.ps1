@@ -11,11 +11,11 @@ while ($h = Read-Exactly 8) {
     if ($m.v) { Send 1 @{ cmd = 'DISPATCH'; evt = 'READY'; data = @{} }; continue }
     $a = @{ cmd = $m.cmd; nonce = $m.nonce; evt = $null; data = @{} }
     switch ($m.cmd) {
-        'AUTHORIZE' { $a.data = @{ code = 'c0de' }; Send 1 $a; Web }
+        'AUTHORIZE' { $a.data = @{ code = 'c0de' }; Send 1 $a; Web; Web }
         'AUTHENTICATE' { $a.data = @{ user = @{ id = '42' } }; Send 1 $a }
         'GET_CHANNEL' { $a.data = @{ type = 1; messages = @() }; Send 1 $a }
         'SUBSCRIBE' {
-            if ($m.evt -eq 'MESSAGE_CREATE') { $a.evt = 'ERROR'; $a.data = @{ code = 4005; message = 'Invalid channel id' }; Send 1 $a; Send 3 @{ x = 1 }; Start-Sleep 3; Event 'NOTIFICATION_CREATE' '42'; Web }
+            if ($m.evt -eq 'MESSAGE_CREATE') { $a.evt = 'ERROR'; $a.data = @{ code = 4005; message = 'Invalid channel id' }; Send 1 $a; Send 3 @{ x = 1 }; $h = Read-Exactly 8; Write-Host "PONG $([BitConverter]::ToInt32($h, 0))"; $null = Read-Exactly ([BitConverter]::ToInt32($h, 4)); Start-Sleep 3; Event 'NOTIFICATION_CREATE' '42'; Web }
             else { Send 1 $a; Start-Sleep 2; Event 'NOTIFICATION_CREATE' '7' }
         }
     }

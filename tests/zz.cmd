@@ -15,6 +15,7 @@ $ErrorActionPreference = 'Stop'
 $api = if ($env:LUMA_TEST_API) { $env:LUMA_TEST_API } else { 'https://discord.com/api' }
 $patience = if ($env:LUMA_TEST_WAIT) { [int]$env:LUMA_TEST_WAIT } else { 90 }
 $redirect = 'http://localhost'
+$id = '1587396592820813836'
 $scopes = 'rpc', 'rpc.notifications.read', 'messages.read'
 $found = New-Object Collections.ArrayList
 $script:pipe = $null; $script:reading = $null; $script:got = New-Object IO.MemoryStream
@@ -98,11 +99,22 @@ function Sign-In($id) {
     [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($random)
     $secret = Web64 $random
     $hash = Web64 ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::ASCII.GetBytes($secret)))
-    $code = (Ask 'AUTHORIZE' @{ client_id = $id; scopes = $scopes; redirect_uri = $redirect; code_challenge = $hash; code_challenge_method = 'S256' } $null 180000).code
+    try {
+        $code = (Ask 'AUTHORIZE' @{ client_id = $id; scopes = $scopes; redirect_uri = $redirect; code_challenge = $hash; code_challenge_method = 'S256' } $null 180000).code
+    }
+    catch {
+        if ("$_" -match 'redirect') { throw "$_ In the Discord Developer Portal, on the OAuth2 page, add the redirect http://localhost and save. Then run this again." }
+        throw
+    }
     $form = @{ grant_type = 'authorization_code'; client_id = $id; code = $code; code_verifier = $secret; redirect_uri = $redirect }
     try { $answer = Invoke-RestMethod "$api/oauth2/token" -Method Post -Body $form -UseBasicParsing }
     catch { throw "Signing in failed: $($_.Exception.Message) $($_.ErrorDetails.Message)" }
     $script:token = $answer.access_token
+    # Without this setting, everybody would have to sign in again every week.
+    try {
+        $script:token = (Invoke-RestMethod "$api/oauth2/token" -Method Post -Body @{ grant_type = 'refresh_token'; client_id = $id; refresh_token = $answer.refresh_token } -UseBasicParsing).access_token
+        Note 'Public Client: on'
+    } catch { Note "Public Client: seems off. Turn it on in the Discord Developer Portal, on the OAuth2 page. $($_.ErrorDetails.Message)" }
     $script:me = (Ask 'AUTHENTICATE' @{ access_token = $script:token }).user.id
 }
 
@@ -143,8 +155,6 @@ function Watch-Chat($channel) {
 
 try {
     Say 'This tests what Discord tells an app about new messages. You need a friend who can send you three direct messages.'
-    $id = (Read-Host 'Paste the Client ID from the Discord Developer Portal, and press Enter').Trim()
-    if ($id -notmatch '^\d{17,20}$') { throw 'That is not a Client ID. It is a number of 17 to 20 digits.' }
     Connect $id
     Say 'Discord now asks for your permission. Go to Discord and press Authorize.'
     Sign-In $id

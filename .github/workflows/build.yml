@@ -5,7 +5,7 @@ on:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 8
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
       - shell: pwsh
@@ -13,7 +13,7 @@ jobs:
           $f = Start-Process pwsh -ArgumentList '-File','tests/zz_fake.ps1' -PassThru -NoNewWindow -RedirectStandardOutput fake.txt -RedirectStandardError err.txt
           Start-Sleep 4
           $env:LUMA_TEST_API = 'http://localhost:8099'; $env:LUMA_TEST_WAIT = '10'
-          "123456789012345678`r`ny`r`nn`r`ny`r`n`r`n" | cmd /c "tests\zz.cmd"
+          "y`r`nn`r`ny`r`n`r`n" | cmd /c "tests\zz.cmd"
           Start-Sleep 1
           '--- clipboard'; Get-Clipboard
           '--- fake'; Get-Content fake.txt, err.txt
