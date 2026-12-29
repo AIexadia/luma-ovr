@@ -383,6 +383,7 @@ impl Gesture {
             (_, Some(r)) if r.takes.is_empty() && self.scope.is_some() => ("Hold them up, tap twice, then pause".into(), Tone::Plain),
             (_, Some(r)) if r.takes.is_empty() => ("Tap your wrist twice, then pause".into(), Tone::Plain),
             (_, Some(r)) => (format!("{} more, just the same", TAKES - r.takes.len()), Tone::Plain),
+            _ if self.scope.as_ref().is_some_and(|s| s.open && s.wish.instead.get()) => ("No game window fits, so it's below for now".into(), Tone::Bad),
             _ if recorded && self.scope.is_some() => ("At your eyes, push a stick up or down to zoom".into(), Tone::Plain),
             _ if recorded => ("Try it. Nothing hides while this menu is open.".into(), Tone::Plain),
             _ => (format!("You'll do it {TAKES} times, so it knows your tap"), Tone::Plain),
@@ -484,7 +485,7 @@ impl Widget for Gesture {
 
     fn pointer(&mut self, hand: usize, event: Pointer, world: &mut World) {
         let hand = hand.min(1);
-        let hit = |x, y| ui::hit(self.scope.is_some(), x, y);
+        let hit = |x, y| ui::hit(self.scope.as_ref().map(|s| s.look.place), x, y);
         match event {
             Pointer::Hover(x, y) => self.view.hover[hand] = hit(x, y),
             Pointer::Held(x, y) => {
@@ -733,7 +734,7 @@ mod tests {
         run(&mut r, Some([low, up]), 200);
         assert!(r.looking() && !r.g.holds_hands(), "the game keeps its buttons");
         r.press(Act::Own);
-        assert!(look(&r).left_hand && look(&r).frame && !look(&r).left_eye);
+        assert!(look(&r).left_hand && look(&r).frame);
         run(&mut r, Some([low, up]), 100);
         assert!(!r.looking(), "the left hand is down");
         let saved = r.g.save();

@@ -17,6 +17,8 @@ mod game;
 #[cfg(windows)]
 mod gauge;
 #[cfg(windows)]
+mod game_view;
+#[cfg(windows)]
 mod direct;
 #[cfg(windows)]
 mod desk;

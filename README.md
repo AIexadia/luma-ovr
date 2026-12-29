@@ -126,17 +126,19 @@ window right over that spot would only show itself. In the menu you can put the
 window above the spot instead, change its size, hide the corners, steady the
 picture, and have it close when you lower your hands.
 
-Two more places cover the spot, so only one eye sees the window and the other
-one keeps the plain view:
+Two more places cover the spot, so they take their picture from the game's own
+window on your desktop, which has no overlays in it:
 
-- **Center** is straight ahead. The right eye sees it, or the left if you switch
-  that on.
-- **Hand** floats above your right controller and enlarges what is behind it,
-  like a magnifying glass. The right eye sees it. One switch moves it to your
-  left hand and left eye.
+- **Center** is straight ahead.
+- **Hand** floats above your right controller, or your left if you switch that
+  on, and enlarges what is behind it, like a magnifying glass.
 
-With both eyes open the two views can mix. Closing the other eye clears that up,
-and **Below** and **Above** never do it.
+For these two, keep the game's window open on the desktop. It may be behind other
+windows, but not minimized. A larger window gives a sharper zoom, and a taller
+one shows more above and below; past its edges the zoom is dark. The app works
+out by itself which part of your view the window shows. If the game shows
+something else there, or has no window, the zoom goes below the spot instead and
+its menu says so.
 
 The zoom enlarges what the game already drew, so it cannot bring out detail that
 was not there. A higher render resolution in SteamVR makes it sharper.

@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Dxgi::IDXGIAdapter1;
 use luma_ovr::cursor::CursorImage;
 
 const SHADER: &str = r#"
-cbuffer C : register(b0) { float2 size; float radius; uint turn; float4 photo[3]; float4 lens; };
+cbuffer C : register(b0) { float2 size; float radius; uint turn; float4 photo[3]; float4 lens; float4 within; };
 Texture2D tex : register(t0);
 SamplerState smp : register(s0);
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD; };
@@ -75,6 +75,7 @@ float4 scope(V v) : SV_Target {
         [unroll] for (int j = 0; j < 3; j++)
             c += tex.SampleLevel(smp, float2(x[i].x, x[j].y), 0).rgb * w[i].x * w[j].y;
     c = saturate(c);
+    if (any(at < within.xy * lens.xy) || any(at > within.zw * lens.xy)) c = 0.004;
     if (photo[0].w > 0) c = c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055;
     float edge = saturate(d + 4) * 0.4;
     return float4(lerp(c, 1, edge) * inside, inside);
@@ -91,6 +92,7 @@ struct Constants {
     turn: u32,
     photo: [[f32; 4]; 3],
     lens: [f32; 4],
+    within: [f32; 4],
 }
 
 pub struct Gfx {
@@ -362,7 +364,7 @@ impl Gfx {
 /// A small part of a screen's picture.
 pub struct Cutout {
     texture: ID3D11Texture2D,
-    size: (u32, u32),
+    pub size: (u32, u32),
 }
 
 /// Its size in pixels, where Windows draws things at normal size.
@@ -370,29 +372,20 @@ const CUTOUT: (f32, f32) = (168.0, 112.0);
 
 /// Taking pictures of the headset's view.
 impl Gfx {
-    pub fn clear(&self, to: &Target) {
-        unsafe { self.ctx.ClearRenderTargetView(&to.rtv, &[0.0; 4]) };
-    }
-
-    /// Draws the zoom's window from one eye's view of `size` pixels. `half`
-    /// draws in the left (true) or right half only, for one eye.
-    pub fn magnify(&self, to: &Target, half: Option<bool>, eye: &ID3D11ShaderResourceView, size: (u32, u32), light: bool, part: &glam::Mat3) {
-        let mut view = full(to.size);
-        if let Some(left) = half {
-            // Kept off the edges, or a line of it would show to the other eye.
-            view.TopLeftX = if left { 0.0 } else { view.Width / 2.0 } + EDGE;
-            view.Width = view.Width / 2.0 - 2.0 * EDGE;
-        }
-        let whole = [view.Width, view.Height];
+    /// Draws the zoom's window from a picture of `size` pixels. Outside of
+    /// `within` (left, top, right, bottom) there is nothing to see.
+    pub fn magnify(&self, to: &Target, eye: &ID3D11ShaderResourceView, size: (u32, u32), light: bool, part: &glam::Mat3, within: Option<[f32; 4]>) {
+        let whole = [to.size.0 as f32, to.size.1 as f32];
         let row = |v: glam::Vec3, w: f32| [v.x, v.y, v.z, w];
         let k = Constants {
             size: whole,
             radius: whole[1] * 0.06,
             photo: [row(part.x_axis, light as u32 as f32), row(part.y_axis, 0.0), row(part.z_axis, 0.0)],
             lens: [size.0 as f32, size.1 as f32, 0.0, 0.0],
+            within: within.unwrap_or([-9.0, -9.0, 9.0, 9.0]),
             ..Default::default()
         };
-        self.draw(to, &self.scope, eye, view, k, false);
+        self.draw(to, &self.scope, eye, full(to.size), k, false);
     }
 
     /// Cuts `window` out of an eye's view. `light` says the view's values are
@@ -437,6 +430,27 @@ impl Gfx {
         Ok(to)
     }
 
+    /// For drawing from a target.
+    pub fn view(&self, t: &Target) -> Result<ID3D11ShaderResourceView> {
+        let mut view = None;
+        unsafe { self.device.CreateShaderResourceView(&t.texture, None, Some(&mut view))? };
+        Ok(view.expect("a view"))
+    }
+
+    /// A small copy of a picture. Fetched a few frames later with `fetch`,
+    /// nobody has to wait for the graphics card.
+    pub fn keep(&self, from: &ID3D11ShaderResourceView, light: bool, size: (u32, u32)) -> Result<Cutout> {
+        let small = self.target(size)?;
+        self.develop(&small, from, &glam::Mat3::IDENTITY, light);
+        let texture = self.readable(size)?;
+        unsafe { self.ctx.CopyResource(&texture, &small.texture) };
+        Ok(Cutout { texture, size })
+    }
+
+    pub fn fetch(&self, c: &Cutout) -> Result<Vec<u8>> {
+        self.pixels(&c.texture, c.size)
+    }
+
     /// Fetches a target's pixels, as solid RGBA. Waits for the graphics card.
     pub fn read(&self, t: &Target) -> Result<Vec<u8>> {
         let copy = self.readable(t.size)?;
@@ -470,9 +484,6 @@ impl Gfx {
         }
     }
 }
-
-/// Pixels left empty beside the picture for one eye.
-const EDGE: f32 = 4.0;
 
 fn full(size: (u32, u32)) -> D3D11_VIEWPORT {
     D3D11_VIEWPORT { Width: size.0 as f32, Height: size.1 as f32, MaxDepth: 1.0, ..Default::default() }

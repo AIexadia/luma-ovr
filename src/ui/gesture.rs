@@ -105,7 +105,9 @@ pub fn slide(x: f32) -> f32 {
     ((x - RIGHT - R) / (ASIDE - 2.0 * R)).clamp(0.0, 1.0)
 }
 
-fn targets(zoom: bool) -> Vec<(Act, Rect)> {
+/// `place` is where the zoom's window is, if this is the zoom's menu.
+fn targets(place: Option<Where>) -> Vec<(Act, Rect)> {
+    let zoom = place.is_some();
     let choice = |i: usize| {
         let w = (WIDE - 16.0) / 3.0;
         (Act::Closeness(CHOICES[i].0), Rect::new(LEFT + 8.0 + i as f32 * w, 808.0, w, 74.0))
@@ -125,19 +127,21 @@ fn targets(zoom: bool) -> Vec<(Act, Rect)> {
         t.extend(SLIDERS.map(|(a, _, y)| (a, Rect::new(RIGHT, y + 28.0, ASIDE, 60.0))));
         let w = (ASIDE - 16.0) / 4.0;
         t.extend((0..4).map(|i| (Act::Where(PLACES[i].0), Rect::new(RIGHT + 8.0 + i as f32 * w, 488.0, w, 74.0))));
-        t.extend((0..3).map(|i| (SWITCHES[i].0, Rect::new(RIGHT, 594.0 + i as f32 * 104.0, ASIDE, 94.0))));
+        // Straight ahead there is nothing to choose, and a hint takes the last row.
+        let switches = SWITCHES.iter().filter(|s| s.0 != Act::Own || place != Some(Where::Center));
+        t.extend(switches.enumerate().map(|(i, s)| (s.0, Rect::new(RIGHT, 594.0 + i as f32 * 104.0, ASIDE, 94.0))));
         t.push((Act::Look, Rect::new(RIGHT, 914.0, ASIDE, 108.0)));
     }
     t
 }
 
-pub fn hit(zoom: bool, x: f32, y: f32) -> Option<Act> {
-    targets(zoom).into_iter().find(|(_, r)| r.contains(x, y)).map(|(a, _)| a)
+pub fn hit(place: Option<Where>, x: f32, y: f32) -> Option<Act> {
+    targets(place).into_iter().find(|(_, r)| r.contains(x, y)).map(|(a, _)| a)
 }
 
 /// The bar, and the title, carry the menu.
 pub fn is_handle(zoom: bool, edge: Edge, x: f32, y: f32) -> bool {
-    hit(zoom, x, y).is_none() && (handle(zoom, edge).inset(-24.0).contains(x, y) || y < 130.0)
+    hit(zoom.then_some(Where::Below), x, y).is_none() && (handle(zoom, edge).inset(-24.0).contains(x, y) || y < 130.0)
 }
 
 /// How high in the graph a speed is, 0 to 1. The recorded taps, once there are
@@ -206,7 +210,7 @@ pub fn draw(v: &View) -> Pixmap {
     if let Some(z) = &v.zoom {
         draw_zoom(&mut c, v, z);
     }
-    for (act, r) in targets(zoom) {
+    for (act, r) in targets(v.zoom.map(|z| z.look.place)) {
         let (hovers, presses) = (v.hover.contains(&Some(act)), v.pressed.contains(&Some(act)));
         let key = |on: bool| match (presses, hovers) {
             (true, _) => Key::Down,
@@ -293,7 +297,10 @@ fn draw_zoom(c: &mut Canvas, v: &View, z: &Zoom) {
     }
     c.text(label, 31.0, (RIGHT, 444.0), INK, "Where the window is");
     c.well(Rect::new(RIGHT, 480.0, ASIDE, 90.0), 34.0);
-    for (act, r) in targets(true) {
+    if z.look.place == Where::Center {
+        c.text(label, 25.0, (RIGHT + 28.0, 849.0), SOFT, "Keep the game's window open on your desktop");
+    }
+    for (act, r) in targets(Some(z.look.place)) {
         if let Act::Where(place) = act {
             let on = z.look.place == place;
             if on {
@@ -312,8 +319,7 @@ fn draw_zoom(c: &mut Canvas, v: &View, z: &Zoom) {
             };
             c.flat(r, 30.0, [255, 255, 255, if live(act) { 30 } else { 15 }]);
             let name = match (act, z.look.place) {
-                (Act::Own, Where::Center) => "Show it to my left eye",
-                (Act::Own, Where::Hand) => "Use my left hand and eye",
+                (Act::Own, Where::Hand) => "Hold it in my left hand",
                 (Act::Own, _) => "Frame what is enlarged",
                 _ => name,
             };
@@ -377,12 +383,13 @@ mod tests {
 
     #[test]
     fn everything_can_be_pressed_and_nothing_overlaps() {
-        for zoom in [false, true] {
-            for (i, (a, r)) in targets(zoom).into_iter().enumerate() {
-                assert_eq!(hit(zoom, r.center().0, r.center().1), Some(a));
+        for place in [None, Some(Where::Below), Some(Where::Center), Some(Where::Hand)] {
+            let zoom = place.is_some();
+            for (i, (a, r)) in targets(place).into_iter().enumerate() {
+                assert_eq!(hit(place, r.center().0, r.center().1), Some(a));
                 assert!(Edge::ALL.iter().all(|e| !is_handle(zoom, *e, r.center().0, r.center().1)));
                 assert!(Edge::ALL.iter().all(|e| handle(zoom, *e).x + handle(zoom, *e).w <= r.x || handle(zoom, *e).x >= r.x + r.w || handle(zoom, *e).y + 14.0 <= r.y || handle(zoom, *e).y >= r.y + r.h));
-                for (b, s) in &targets(zoom)[i + 1..] {
+                for (b, s) in &targets(place)[i + 1..] {
                     let apart = r.x + r.w <= s.x || s.x + s.w <= r.x || r.y + r.h <= s.y || s.y + s.h <= r.y;
                     assert!(apart, "{a:?} and {b:?}");
                 }

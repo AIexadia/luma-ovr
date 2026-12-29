@@ -13,6 +13,7 @@ use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_BOX, D3D11_TEX
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -199,6 +200,20 @@ pub fn area(w: HWND) -> Option<[i32; 4]> {
     unsafe { DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32) }.ok()?;
     let minimised = unsafe { IsIconic(w) }.as_bool();
     (!minimised && r.right > r.left && r.bottom > r.top).then_some([r.left, r.top, r.right - r.left, r.bottom - r.top])
+}
+
+/// Where a window's own picture is within what is captured, without the title
+/// bar: left, top, right and bottom from 0 to 1.
+pub fn inside(w: HWND) -> Option<[f32; 4]> {
+    let [x, y, wide, tall] = area(w)?;
+    let (mut r, mut p) = (RECT::default(), POINT::default());
+    unsafe {
+        GetClientRect(w, &mut r).ok()?;
+        ClientToScreen(w, &mut p).ok().ok()?;
+    }
+    let at = |v: i32, most: i32| (v as f32 / most as f32).clamp(0.0, 1.0);
+    let part = [at(p.x - x, wide), at(p.y - y, tall), at(p.x - x + r.right, wide), at(p.y - y + r.bottom, tall)];
+    (part[2] > part[0] && part[3] > part[1]).then_some(part)
 }
 
 /// How much larger than normal Windows draws things.

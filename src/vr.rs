@@ -362,12 +362,6 @@ impl Overlay {
         unsafe { call!(self.api, SetOverlayFlag, self.handle, f, true) };
     }
 
-    /// The left half of its picture is for the left eye, the right half for the
-    /// right one. Its width is then that of one half.
-    pub fn each_eye_its_half(&self) {
-        self.flag(VROverlayFlags::VROverlayFlags_SideBySide_Parallel);
-    }
-
     pub fn width(&self, metres: f32) {
         unsafe { call!(self.api, SetOverlayWidthInMeters, self.handle, metres) };
     }
@@ -760,6 +754,12 @@ pub mod fake {
         sys::HmdMatrix44_t { m: glam::Mat4::IDENTITY.to_cols_array_2d() }
     }
 
+    /// The process SteamVR takes for the game.
+    pub static GAME: AtomicU32 = AtomicU32::new(0);
+    unsafe extern "C" fn game() -> u32 {
+        GAME.load(Relaxed)
+    }
+
     thread_local!(static MIRROR: Cell<bool> = const { Cell::new(false) });
 
     /// Has SteamVR hand out eye pictures: red for the left eye, green for the right.
@@ -818,13 +818,15 @@ pub mod fake {
         let mut input = table::<sys::VR_IVRInput_FnTable>();
         input.GetPoseActionDataForNextFrame = Some(aim);
         input.GetInputSourceHandle = Some(source);
+        let mut apps = table::<sys::VR_IVRApplications_FnTable>();
+        apps.GetCurrentSceneProcessId = Some(game);
         Vr {
             lib: unsafe { libloading::Library::new(dll) }.unwrap(),
             system: Box::leak(system),
             overlay: Box::leak(overlay),
             input: Box::leak(input),
             settings: Box::leak(table()),
-            apps: Box::leak(table()),
+            apps: Box::leak(apps),
             restore_priority: false,
             known: Vec::new(),
             looked_at: None,
