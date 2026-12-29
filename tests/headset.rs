@@ -264,7 +264,7 @@ impl Sim {
         let screens = self.stage.config().screens;
         let stays = screens.first().map(|s| Stays::from(&s.anchor)).unwrap_or_default();
         let choice = |s: &Source| luma_ovr::ui::Choice { title: s.title(), detail: String::new(), monitor: false, used: false };
-        View { choices: self.pc.sources.iter().map(choice).collect(), stays, ..View::default() }
+        View { choices: self.pc.sources.iter().map(choice).collect(), stays, bars: self.stage.settings().bars(), ..View::default() }
     }
 
     fn press_on<P: Panel>(&mut self, hand: usize, l: Layer, p: P, a: Action) {
@@ -920,6 +920,93 @@ fn the_real_keyboard_opens_from_the_wrist_and_types() {
     assert!(s.stage.config().widgets.contains_key("keyboard"));
 }
 
+/// A spot on the wrist menu, in the units of its design.
+fn on_menu(s: &Sim, x: f32, y: f32) -> Vec2 {
+    let p = &s.pictures[&WRIST];
+    Vec2::new((x + 14.0) * 1.5 / p.width() as f32, (y + 14.0) * 1.5 / p.height() as f32)
+}
+
+/// Holds one button on a panel, moves the hand and lets go. How far the panel went.
+fn tug(s: &mut Sim, l: Layer, uv: Vec2, press: fn(&mut HandInput, bool)) -> f32 {
+    s.aim_at(1, l, uv, s.aspect(l));
+    let before = s.pose(l).pos;
+    press(&mut s.hands[1], true);
+    s.run(3);
+    s.hands[1].aim.as_mut().unwrap().pos += Vec3::new(0.03, 0.04, 0.0);
+    s.run(60);
+    press(&mut s.hands[1], false);
+    s.run(60);
+    s.pose(l).pos.distance(before)
+}
+
+#[test]
+fn drag_bars_are_switched_off_separately_and_the_grip_still_works() {
+    let trigger: fn(&mut HandInput, bool) = |h, on| h.click = on;
+    let grip: fn(&mut HandInput, bool) = |h, on| h.grab = on;
+    let mut s = Sim::complete(Config::default());
+    s.look_at_wrist();
+    let bar = on_menu(&s, 440.0, 15.0);
+    assert!(tug(&mut s, WRIST, bar, trigger) > 0.03, "the bar moves the wrist menu");
+    let moved = s.stage.config().widgets["wrist"]["offset"].clone();
+    // It keeps its new place on the arm.
+    let arm = s.devices[0].pose.unwrap();
+    let place = arm.inverse().then(s.pose(WRIST));
+    s.devices[0].pose = Some(arm.offset(Vec3::new(0.02, 0.0, 0.01)));
+    s.run(30);
+    assert!(s.devices[0].pose.unwrap().inverse().then(s.pose(WRIST)).near(place));
+
+    let press = |s: &mut Sim, x: f32, y: f32| {
+        s.aim_at(1, WRIST, on_menu(s, x, y), s.aspect(WRIST));
+        s.click(1);
+    };
+    press(&mut s, 770.0, 54.0);
+    press(&mut s, 536.0, 295.0);
+    let bars = |s: &Sim| (s.stage.config().wrist_bar, s.stage.config().window_bars);
+    assert_eq!(bars(&s), (false, true));
+    assert_eq!(s.stage.config().widgets["wrist"]["offset"], moved);
+    assert!(tug(&mut s, WRIST, bar, trigger) < 1e-3, "no bar, so the trigger does nothing");
+    assert!(tug(&mut s, WRIST, bar, grip) > 0.03);
+    press(&mut s, 748.0, 295.0);
+    assert_eq!(bars(&s), (false, false));
+
+    // The keyboard and the screens go by the other switch.
+    for on in [true, false] {
+        let mut s = Sim::complete(Config { window_bars: on, ..Config::default() });
+        s.dashboard(Action::ToggleKeyboard);
+        s.run(30);
+        let handle = Vec2::new(0.5, 682.0 / s.pictures[&KEYS].height() as f32);
+        assert_eq!(tug(&mut s, KEYS, handle, trigger) > 0.03, on);
+        assert!(tug(&mut s, KEYS, handle, grip) > 0.03);
+        s.dashboard(Action::ToggleKeyboard);
+        s.put_down();
+
+        s.aim_at(1, SCREEN, Vec2::splat(0.5), 0.5625);
+        let has_bar = Toolbar.targets(&s.view()).iter().any(|t| t.0 == Action::Grab);
+        assert_eq!(has_bar, on);
+        // Without the bar its place is empty, and nothing there takes the pointer.
+        let t = s.layer(Layer::Toolbar).unwrap();
+        let at = t.pose.offset(Vec3::new(-0.45 * t.width, 0.0, 0.0)).pos;
+        s.aim(1, at);
+        s.run(3);
+        assert_eq!(s.stage.wants_buttons()[1], on);
+        // The buttons still sit where they are drawn.
+        s.toolbar(Action::ToggleLock);
+        assert!(s.stage.config().screens[0].locked);
+        s.toolbar(Action::ToggleLock);
+        s.toolbar(Action::ToggleSettings);
+        s.run(30);
+        assert!(s.layer(Layer::Settings).is_some());
+        let before = s.pose(SCREEN).pos;
+        s.put_down();
+        s.aim_at(1, SCREEN, Vec2::new(0.1, 0.2), 0.5625);
+        s.hands[1].grab = true;
+        s.run(3);
+        s.hands[1].aim.as_mut().unwrap().pos.x -= 0.2;
+        s.run(60);
+        assert!(s.pose(SCREEN).pos.distance(before) > 0.1);
+    }
+}
+
 /// The sides of a bent screen come forward, but never past its menu.
 #[test]
 fn a_bent_screen_never_covers_its_settings() {
@@ -1149,6 +1236,8 @@ fn draws_pictures_of_the_room() {
     s.photograph("room-carried", head(), (1400, 900), 2.2);
     let mut s = Sim::complete(Config::default());
     s.look_at_wrist();
+    let bar = on_menu(&s, 440.0, 15.0);
+    s.aim_at(1, WRIST, bar, s.aspect(WRIST));
     s.photograph("room-wrist", s.head.unwrap(), (1000, 900), 1.4);
 }
 

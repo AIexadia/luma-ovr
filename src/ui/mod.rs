@@ -25,7 +25,7 @@ pub use toolbar::Toolbar;
 use crate::config::{Knob, ScreenConfig, LAYOUTS};
 use crate::place::Anchor;
 use crate::update::Now;
-use crate::widget::Status;
+use crate::widget::{Bars, Status};
 use tiny_skia::Pixmap;
 
 /// Things a person can press on the app's own panels.
@@ -125,6 +125,7 @@ pub struct View {
     /// The hand or tracker the screen is attached to.
     pub device: String,
     pub settings_open: bool,
+    pub bars: Bars,
     pub choices: Vec<Choice>,
     pub page: usize,
     /// The picker changes a screen instead of adding one.
@@ -227,6 +228,7 @@ mod tests {
         let mut v = View { choices: vec![c; 20], page: 1, stays: Stays::Follows, ..View::default() };
         for _ in 0..2 {
             check(Toolbar, &v);
+            check(Toolbar, &View { bars: Bars { windows: false, ..Bars::default() }, ..v.clone() });
             check(Settings, &v);
             check(Picker, &v);
             check(Dashboard, &v);

@@ -372,6 +372,7 @@ impl Gesture {
         };
         self.view = View {
             theme: world.theme,
+            bar: world.bars.windows,
             recording: self.recording.as_ref().map(|r| r.takes.len()),
             recorded,
             on: self.settings.on && recorded,
@@ -562,6 +563,7 @@ mod tests {
                 hands_busy: self.busy,
                 sticks: [glam::Vec2::new(0.0, self.stick); 2],
                 status: Status::default(),
+                bars: Default::default(),
                 out: &mut self.out,
             };
             f(&mut self.g, &mut w);
