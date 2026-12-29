@@ -1,7 +1,8 @@
 name: Build
 on:
   push:
-    branches: ['**'] # not the tags that releases make
+    # Not the tags that releases make, nor main, which follows first-screen.
+    branches: ['**', '!main']
   workflow_dispatch:
 
 permissions:

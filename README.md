@@ -5,7 +5,8 @@ inside any SteamVR game. Free, open source, nothing to install.
 
 ## Use it
 
-1. Unzip the folder anywhere and start SteamVR.
+1. Download the zip from [Releases](https://github.com/AIexadia/luma-ovr/releases),
+   unzip all of it anywhere and start SteamVR.
 2. Run `Luma OVR.exe`.
 3. Point at the screen with a controller.
 
