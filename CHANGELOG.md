@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.0
+
+- **Dragging:** carry files, pictures, selected text and browser tabs from one screen to another. Hold the trigger, point at the other screen and let go. A frame shows where it lands, and letting go between screens puts it back.
+
 ## 0.8.1
 
 - **PC load:** the graphics card and its memory could show only a dash on PCs where Windows lists the card more than once. The app now follows the card that is in use, and `log.txt` says why if a number is still missing.
