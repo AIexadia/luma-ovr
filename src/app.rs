@@ -648,8 +648,8 @@ impl App {
         // Skipping it once left triggers dead everywhere.
         let seeing = head.filter(|_| !dashboard_open);
         let framing = self.camera.busy();
-        let wants = if seeing.is_none() { [false; 2] } else { self.stage.wants_buttons().map(|w| w || framing) };
-        let hands = self.pc.input.read(wants);
+        let wants = |hands: [bool; 2]| hands.map(|w| seeing.is_some() && (w || framing));
+        let hands = self.pc.input.read(wants(self.stage.reads_buttons()), wants(self.stage.wants_buttons()));
         match seeing {
             Some(head) => {
                 let free = self.stage.hands_free();

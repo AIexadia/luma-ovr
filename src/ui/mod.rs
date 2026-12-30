@@ -10,6 +10,7 @@ pub mod keyboard;
 mod mark;
 pub mod mixing;
 mod picker;
+mod release;
 pub mod photo;
 mod settings;
 pub mod theme;
@@ -22,6 +23,7 @@ pub use draw::{Canvas, Rect};
 pub use grip::Grip;
 pub use mark::{app_icon, shrunk};
 pub use picker::{Picker, PER_PAGE};
+pub use release::Release;
 pub use settings::Settings;
 pub use theme::{Mix, Mixer, Theme, READY};
 pub use toolbar::Toolbar;
@@ -51,6 +53,10 @@ pub enum Action {
     ToggleSavePower,
     ToggleAutoHide,
     ToggleHideBar,
+    TogglePassthrough,
+    ToggleBlockInput,
+    /// Ends the last one, pressed with both hands.
+    Release,
     /// Where the drag bar is. None goes by the general setting.
     PlaceBar(Option<Edge>),
     // The list of monitors and windows.

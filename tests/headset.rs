@@ -654,6 +654,126 @@ fn a_hidden_toolbar_only_comes_out_when_pointed_at() {
 }
 
 #[test]
+fn passthrough_leaves_the_buttons_to_the_game_as_well() {
+    let mut s = Sim::new();
+    s.toolbar(Action::ToggleSettings);
+    s.run(30);
+    s.settings(Action::TogglePassthrough);
+    assert!(s.stage.wants_buttons()[1], "its menu keeps the trigger to itself");
+    s.settings(Action::ToggleSettings);
+    s.aim_at(1, SCREEN, Vec2::new(0.3, 0.3), 0.5625);
+    assert_eq!((s.stage.reads_buttons(), s.stage.wants_buttons()), ([false, true], [false; 2]));
+    s.pc.did.clear();
+    s.click(1);
+    assert_eq!(s.pc.did, ["Left down 1", "Left up 1"]);
+    // A press that began there stays with the game until it ends.
+    s.hands[1].click = true;
+    s.run(3);
+    s.aim(1, s.pose(Layer::Toolbar).pos);
+    s.run(3);
+    assert!(!s.stage.wants_buttons()[1]);
+    s.hands[1].click = false;
+    s.run(3);
+    assert!(s.stage.wants_buttons()[1]);
+}
+
+#[test]
+fn a_screen_that_blocks_input_is_released_by_two_hands() {
+    let aspect = 176.0 / 640.0;
+    for (curve, width) in [(0.0, 1.6), (0.3, 1.0), (0.11, 0.5), (0.3, 6.0)] {
+        let place = Some(Pose { pos: Vec3::new(0.0, 1.6, -1.4 - width / 4.0), rot: Quat::IDENTITY });
+        let mut s = Sim::with(Config { screens: vec![ScreenConfig { curve, width, place, passthrough: true, block_input: true, ..Default::default() }], ..Config::default() });
+        s.aim(1, s.pose(SCREEN).offset(Vec3::Y * width * 0.2).pos);
+        s.run(30);
+        s.click(1);
+        s.hands[1].stick.y = 1.0;
+        s.hands[1].grab = true;
+        s.run(20);
+        s.hands[1] = HandInput { aim: s.hands[1].aim, ..Default::default() };
+        s.run(20);
+        assert!(s.pc.did.is_empty() && s.pc.at.is_none(), "{:?}", s.pc.did);
+        assert_eq!(s.stage.reads_buttons(), [false; 2]);
+        for l in [Layer::Toolbar, Layer::Release, Layer::Beam(1)] {
+            assert!(s.layer(l).is_none(), "{l:?} {curve} {width}");
+        }
+
+        // Just above the button.
+        let button = (width * 0.24).clamp(0.22, 0.9);
+        let (turn, radius) = ((1.0 - button / width) * std::f32::consts::PI * curve, width / (std::f32::consts::TAU * curve.max(1e-6)));
+        let across = if curve == 0.0 { Vec3::X * (width - button) / 2.0 } else { Vec3::new(radius * turn.sin(), 0.0, radius * (1.0 - turn.cos())) };
+        let bottom = -width * 0.5625 / 2.0;
+        s.aim(1, s.pose(SCREEN).offset(across + Vec3::Y * (bottom + button * 0.6)).pos);
+        s.run(20);
+        assert!(s.layer(Layer::Release).is_some_and(|l| l.alpha == 1.0) && !s.stage.reads_buttons()[1], "{curve} {width}");
+        for y in [0.2, 0.7] {
+            for x in [0.05, 0.95] {
+                s.aim_at(1, Layer::Release, Vec2::new(x, y), aspect);
+                assert_eq!((s.stage.reads_buttons()[1], s.stage.wants_buttons()[1]), (true, false), "{curve} {width}: {x} {y}");
+            }
+        }
+        s.aim_at(1, Layer::Release, Vec2::splat(0.4), aspect);
+        s.click(1);
+        s.hands[1].grab = true;
+        s.run(5);
+        s.hands[1].grab = false;
+        s.run(5);
+        s.aim_at(0, Layer::Release, Vec2::splat(0.4), aspect);
+        assert_eq!(s.stage.wants_buttons(), [true; 2], "the game does not get the presses that end it");
+        s.click(0);
+        s.click(1);
+        assert!(s.stage.config().screens[0].block_input, "one at a time does nothing");
+        s.hands[0].click = true;
+        s.run(10);
+        s.hands[1].click = true;
+        s.run(10);
+        let c = &s.stage.config().screens[0];
+        assert!(!c.block_input && c.passthrough);
+        assert_eq!(s.stage.wants_buttons(), [true; 2], "until they are let go of");
+        s.hands.iter_mut().for_each(|h| h.click = false);
+        s.run(30);
+        assert!(s.pc.did.is_empty(), "nor does the screen: {:?}", s.pc.did);
+        assert_eq!(s.stage.wants_buttons(), [false; 2]);
+        assert!(s.layer(Layer::Release).is_none());
+        s.click(1);
+        assert_eq!(s.pc.did.len(), 2);
+    }
+}
+
+#[test]
+fn blocking_input_brings_passthrough_along_and_takes_no_drops() {
+    let mut s = Sim::new();
+    s.toolbar(Action::ToggleSettings);
+    s.run(30);
+    let now = |s: &Sim| (s.stage.config().screens[0].passthrough, s.stage.config().screens[0].block_input);
+    s.settings(Action::ToggleBlockInput);
+    assert_eq!(now(&s), (true, true));
+    s.settings(Action::TogglePassthrough);
+    assert_eq!(now(&s), (false, false));
+    s.settings(Action::ToggleBlockInput);
+    s.settings(Action::ToggleSettings);
+    s.put_down();
+    s.run(200);
+    s.aim(1, s.pose(SCREEN).pos);
+    s.run(100);
+    assert!(s.layer(Layer::Toolbar).is_none());
+
+    let mut s = dragging(true);
+    let mut c = s.stage.config().screens;
+    c[1].block_input = true;
+    s = Sim::with(Config { screens: c, ..Config::default() });
+    s.pc.carries = true;
+    s.aim(1, Vec3::new(-0.7, 1.6, -1.6));
+    s.run(20);
+    s.hands[1].click = true;
+    s.run(3);
+    s.aim(1, OVER_2);
+    s.run(40);
+    s.hands[1].click = false;
+    s.run(40);
+    assert!(s.pc.did.iter().all(|d| !d.ends_with('2')), "{:?}", s.pc.did);
+}
+
+#[test]
 fn growing_keeps_the_bottom_edge_and_the_controls_in_place() {
     let mut s = Sim::new();
     s.toolbar(Action::ToggleLock);
@@ -1358,6 +1478,16 @@ fn draws_pictures_of_the_room() {
     s.toolbar(Action::ToggleSettings);
     s.run(30);
     s.photograph("room-settings", head(), (1400, 1100), 2.4);
+    let mut b = Sim::with(Config { screens: vec![ScreenConfig { curve: 0.2, block_input: true, passthrough: true, ..Default::default() }], ..Config::default() });
+    let corner = b.pose(SCREEN).offset(Vec3::new(0.6, -0.4, 0.4)).pos;
+    (0..2).for_each(|i| b.aim(i, corner));
+    b.hands[0].click = true;
+    b.run(20);
+    b.hands[0].click = false;
+    b.run(3);
+    b.hands[0].click = true;
+    b.run(3);
+    b.photograph("room-release", head(), (1400, 900), 2.2);
     s.toolbar(Action::ToggleSettings);
     s.dashboard(Action::AddScreen);
     s.aim_at(1, Layer::Picker, Vec2::new(0.5, 0.4), 960.0 / 900.0);

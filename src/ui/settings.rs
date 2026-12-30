@@ -11,12 +11,15 @@ const LEFT: f32 = 68.0;
 const WIDE: f32 = 704.0;
 const SLIDERS: [(Knob, &str, f32); 3] = [(Knob::Size, "Size", 380.0), (Knob::Curve, "Curve", 500.0), (Knob::Opacity, "Opacity", 620.0)];
 const STAYS: [(Stays, &str); 3] = [(Stays::InRoom, "In the room"), (Stays::Locked, "Attached"), (Stays::Follows, "Follows")];
-const SWITCHES: [(Action, &str); 5] = [
-    (Action::ToggleLock, "Lock"),
-    (Action::ToggleSnap, "Snapping"),
-    (Action::ToggleSavePower, "Save power"),
-    (Action::ToggleAutoHide, "Auto-hide"),
-    (Action::ToggleHideBar, "Hide toolbar"),
+/// What each switch is called, and a hint for those that have a row to themselves.
+const SWITCHES: [(Action, &str, &str); 7] = [
+    (Action::ToggleLock, "Lock", ""),
+    (Action::ToggleSnap, "Snapping", ""),
+    (Action::ToggleSavePower, "Save power", ""),
+    (Action::ToggleAutoHide, "Auto-hide", ""),
+    (Action::ToggleHideBar, "Hide toolbar", "Point just below the screen to see it"),
+    (Action::TogglePassthrough, "Passthrough", "Your clicks here go to the game as well"),
+    (Action::ToggleBlockInput, "Block Input", "The screen ignores you. Undo at its bottom right"),
 ];
 /// Knob radius; its centre stays this far inside the track.
 const R: f32 = 24.0;
@@ -35,7 +38,7 @@ fn segment(i: usize, n: usize, y: f32) -> Rect {
 }
 
 impl Panel for Settings {
-    const SIZE: (u32, u32) = (840, 1662);
+    const SIZE: (u32, u32) = (840, 1902);
 
     fn targets(&self, view: &View) -> Vec<(Action, Rect)> {
         let mut t = vec![(Action::ToggleSettings, Rect::new(696.0, 48.0, 76.0, 76.0))];
@@ -46,17 +49,16 @@ impl Panel for Settings {
         }
         t.extend((0..3).map(|i| (Action::Stay(STAYS[i].0), segment(i, 3, 952.0))));
         t.extend((0..5).map(|i| (Action::PlaceBar(Edge::CHOICES[i]), segment(i, 5, 1124.0))));
-        t.extend(SWITCHES.iter().enumerate().map(|(i, (a, _))| {
-            // The last one has the row to itself, with room to explain.
-            let wide = if i == 4 { WIDE } else { 344.0 };
-            (*a, Rect::new(LEFT + (i % 2) as f32 * 360.0, 1242.0 + (i / 2) as f32 * 120.0, wide, 108.0))
+        t.extend(SWITCHES.iter().enumerate().map(|(i, (a, ..))| {
+            let (column, row, wide) = if i < 4 { (i % 2, i / 2, 344.0) } else { (0, i - 2, WIDE) };
+            (*a, Rect::new(LEFT + column as f32 * 360.0, 1242.0 + row as f32 * 120.0, wide, 108.0))
         }));
         t
     }
 
     fn draw(&self, view: &View, touch: Touch) -> Pixmap {
         let v = &view.screen;
-        let mut c = Canvas::plates(Self::SIZE.0, Self::SIZE.1, &view.theme, &[(Rect::new(20.0, 14.0, 800.0, 1616.0), 64.0, true)]);
+        let mut c = Canvas::plates(Self::SIZE.0, Self::SIZE.1, &view.theme, &[(Rect::new(20.0, 14.0, 800.0, 1856.0), 64.0, true)]);
         let title = Canvas::fit(Face::Title(400.0), 46.0, 600.0, &v.source.title());
         c.text(Face::Title(400.0), 46.0, (LEFT, 88.0), INK, &title);
 
@@ -113,24 +115,23 @@ impl Panel for Settings {
                 c.text_centered(Face::Body(600.0), 29.0, r.center(), if on { [0x17, 0x18, 0x1b, 255] } else { SOFT }, &label);
                 continue;
             }
+            if let Some((_, label, hint)) = SWITCHES.iter().find(|s| s.0 == action) {
+                let on = match action {
+                    Action::ToggleLock => v.locked,
+                    Action::ToggleSnap => v.snap,
+                    Action::ToggleSavePower => v.save_power,
+                    Action::ToggleAutoHide => v.auto_hide,
+                    Action::ToggleHideBar => v.hide_bar,
+                    Action::TogglePassthrough => v.passthrough,
+                    _ => v.block_input,
+                };
+                c.flat(r, 34.0, [255, 255, 255, if touch.hovers(action) { 30 } else { 15 }]);
+                c.text(Face::Body(600.0), 31.0, (r.x + 28.0, r.y + if hint.is_empty() { 54.0 } else { 38.0 }), INK, label);
+                c.text(Face::Body(500.0), 25.0, (r.x + 28.0, r.y + 74.0), SOFT, hint);
+                c.switch(r.x + r.w - 128.0, r.y + 24.0, on, view.theme.accent);
+                continue;
+            }
             match action {
-                Action::ToggleLock | Action::ToggleSnap | Action::ToggleSavePower | Action::ToggleAutoHide | Action::ToggleHideBar => {
-                    let on = match action {
-                        Action::ToggleLock => v.locked,
-                        Action::ToggleSnap => v.snap,
-                        Action::ToggleSavePower => v.save_power,
-                        Action::ToggleAutoHide => v.auto_hide,
-                        _ => v.hide_bar,
-                    };
-                    let label = SWITCHES.iter().find(|s| s.0 == action).map_or("", |s| s.1);
-                    c.flat(r, 34.0, [255, 255, 255, if touch.hovers(action) { 30 } else { 15 }]);
-                    let hint = action == Action::ToggleHideBar;
-                    c.text(Face::Body(600.0), 31.0, (r.x + 28.0, r.y + if hint { 38.0 } else { 54.0 }), INK, label);
-                    if hint {
-                        c.text(Face::Body(500.0), 25.0, (r.x + 28.0, r.y + 74.0), SOFT, "Point just below the screen to see it");
-                    }
-                    c.switch(r.x + r.w - 128.0, r.y + 24.0, on, view.theme.accent);
-                }
                 Action::NextDevice => {
                     let face = c.key(r, 22.0, key_state(touch, action, None));
                     let name = Canvas::fit(Face::Body(600.0), 27.0, r.w - 80.0, &view.device);

@@ -87,6 +87,10 @@ pub struct ScreenConfig {
     pub auto_hide: bool,
     /// Keep the toolbar away until a hand points just below the screen.
     pub hide_bar: bool,
+    /// The game keeps its buttons while a hand points at the screen.
+    pub passthrough: bool,
+    /// Nor does the screen itself take any notice. Never without the above.
+    pub block_input: bool,
     /// Where the drag bar is. None goes by the general setting.
     pub bar_edge: Option<Edge>,
     /// Where the screen was left, in room coordinates.
@@ -110,6 +114,8 @@ impl Default for ScreenConfig {
             save_power: true,
             auto_hide: false,
             hide_bar: false,
+            passthrough: false,
+            block_input: false,
             bar_edge: None,
             place: None,
             home: None,
@@ -129,6 +135,7 @@ impl ScreenConfig {
         self.widths.iter_mut().for_each(|(_, w)| *w = w.clamp(MIN_WIDTH, MAX_WIDTH));
         self.curve = within(self.curve, 0.0, MAX_CURVE, 0.11);
         self.opacity = within(self.opacity, MIN_OPACITY, 1.0, 1.0);
+        self.passthrough |= self.block_input;
         self.place = self.place.filter(|p| p.is_sane());
         self.home = self.home.filter(|p| p.is_sane()).map(Pose::level);
         if let Anchor::Locked { offset, .. } | Anchor::Follow { offset, .. } = &self.anchor {

@@ -12,7 +12,7 @@ use crate::snap::snap;
 use crate::space::{beam_pose, hit_curved, hit_panel, hit_plane, Hit, Pose, Ray};
 use crate::update::{Now, Phase, SharedUpdates, Wish};
 use crate::ui::drag::{self, Label};
-use crate::ui::{self, mixing, Action, Mix, Mixer, Theme, Choice, Dashboard, Grip, Panel, Picker, Settings, Stays, Toolbar, Touch, View};
+use crate::ui::{self, mixing, Action, Mix, Mixer, Theme, Choice, Dashboard, Grip, Panel, Picker, Release, Settings, Stays, Toolbar, Touch, View};
 use crate::widget::{Command, Device, Edge, Key, Mods, Pointer, Status, Widget, World};
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
 use std::collections::HashMap;
@@ -65,6 +65,9 @@ const PINCH_WAIT: f32 = 0.15;
 const CLOSE: f32 = 0.12;
 /// Seconds of pointing below a screen before its hidden toolbar comes out.
 const BAR_PEEKS: f32 = 0.3;
+/// How far beside the button that ends Block Input a hand brings it out, as a
+/// share of its width.
+const NEARBY: f32 = 0.6;
 /// Metres past the edge of a screen that still count as on it, for something
 /// that is carried.
 const BRINK: f32 = 0.03;
@@ -176,6 +179,8 @@ pub enum Layer {
     Settings,
     Picker,
     Widget(usize),
+    /// The button on a screen that ignores its pointers.
+    Release,
     /// The frame around the screen that something carried will land on.
     Landing,
     /// What is carried, beside the pointer.
@@ -265,6 +270,8 @@ enum Thing {
     Settings,
     Picker,
     Widget(usize),
+    /// The button that lets this screen take input again.
+    Release(u64),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -321,6 +328,8 @@ struct Hand {
     held: Held,
     last: HandInput,
     pointing: bool,
+    /// The game gets the buttons as well.
+    shares: bool,
     /// What the pointer is on, and which button there.
     over: Option<(Thing, Option<Action>)>,
     fresh: Fresh,
@@ -372,6 +381,10 @@ pub struct Stage {
     bar_idle: f32,
     /// The screen whose hidden toolbar is pointed at, and for how long.
     peek: Option<(u64, f32)>,
+    /// The button that ends Block Input, on the screen it was last on.
+    release: Fade,
+    release_on: Option<u64>,
+    release_drawn: Option<Release>,
     settings: Fade,
     /// How far the settings stand before the toolbar.
     settings_ahead: f32,
@@ -437,6 +450,9 @@ impl Stage {
             bar: Fade::default(),
             bar_idle: 0.0,
             peek: None,
+            release: Fade::default(),
+            release_on: None,
+            release_drawn: None,
             settings: Fade::default(),
             settings_ahead: 0.0,
             picker: Fade::default(),
@@ -509,7 +525,12 @@ impl Stage {
 
     /// Which hands take their buttons away from the game.
     pub fn wants_buttons(&self) -> [bool; 2] {
-        [self.hands[0].pointing, self.hands[1].pointing]
+        [0, 1].map(|i| self.hands[i].pointing && !self.hands[i].shares)
+    }
+
+    /// Which hands' buttons are needed, whether or not the game gets them too.
+    pub fn reads_buttons(&self) -> [bool; 2] {
+        [0, 1].map(|i| self.hands[i].pointing)
     }
 
     /// Every screen, and the most pictures a second it needs now. 0 is as many
@@ -601,11 +622,13 @@ impl Stage {
         self.handle_tab(&frame.tab, pc);
         // SteamVR's own pointer is in charge while its dashboard is open.
         if self.hands_taken {
+            self.release.open = false;
             self.stand_down(pc);
         } else {
             let below = (0..2).find_map(|i| self.below(i, frame.hands[i].aim?));
             let waited = self.peek.filter(|p| Some(p.0) == below).map_or(0.0, |p| p.1);
             self.peek = below.map(|id| (id, waited + self.dt));
+            self.offer_release(frame.hands.map(|h| h.aim));
             for (i, now) in frame.hands.into_iter().enumerate() {
                 self.handle_hand(i, now, pc);
             }
@@ -915,17 +938,43 @@ impl Stage {
             Edge::Right => 1.0,
             _ => return Some((edge, p.offset(Vec3::new(0.0, (s.size().y + size.y) / 2.0, 0.02)), size)),
         };
-        // The sides of a bent screen come forward and turn inwards.
-        let half = std::f32::consts::PI * s.c.curve;
-        let (x, z) = if half < 1e-3 {
-            (s.c.width / 2.0, 0.0)
-        } else {
-            let radius = s.c.width / (2.0 * half);
-            (radius * half.sin(), radius * (1.0 - half.cos()))
-        };
-        let brim = p.offset(Vec3::new(side * x, 0.0, z));
-        let brim = Pose { rot: (brim.rot * Quat::from_rotation_y(-side * half)).normalize(), ..brim };
+        let brim = p.then(along(&s.c, side));
         Some((edge, brim.offset(Vec3::new(side * size.x / 2.0, 0.0, 0.01)), size))
+    }
+
+    /// Where the button that ends Block Input lies: in the bottom right corner.
+    fn release_place(s: &Screen) -> Option<(Pose, Vec2)> {
+        let (w, h) = Release::SIZE;
+        let size = Vec2::new(1.0, h as f32 / w as f32) * (s.c.width * 0.24).clamp(0.22, 0.9);
+        let at = s.at.pose()?.then(along(&s.c, 1.0 - size.x / s.c.width));
+        // A flat button on a bent screen needs more room before it.
+        let ahead = 0.02 + bulge(size.x, s.c.curve * size.x / s.c.width, -size.x, size.x);
+        Some((at.offset(Vec3::new(0.0, (size.y - s.size().y) / 2.0, ahead)), size))
+    }
+
+    /// Shows that button while a hand points at it or close by.
+    fn offer_release(&mut self, aims: [Option<Pose>; 2]) {
+        let near = |id: u64| {
+            let s = self.screen(id).filter(|s| s.c.block_input)?;
+            self.shape(Thing::Screen(id))?;
+            let (pose, size) = Self::release_place(s)?;
+            (0..2).any(|i| {
+                let Some(ray) = aims[i].map(Ray::from_pose) else { return false };
+                if !matches!(self.hands[i].held, Held::Nothing | Held::Key { thing: Thing::Release(_), .. }) {
+                    return false;
+                }
+                let Some(hit) = hit_plane(ray, pose, size).filter(|h| h.distance < REACH) else { return false };
+                let past = ((hit.uv - hit.uv.clamp(Vec2::ZERO, Vec2::ONE)) * size).length();
+                // Not through something else.
+                let first = self.cast(i, ray).is_none_or(|(t, h)| t == Thing::Screen(id) || t == Thing::Release(id) || h.distance > hit.distance);
+                past < size.x * NEARBY && first
+            })
+            .then_some(id)
+        };
+        // Both hands have to meet at one, so it does not jump to another.
+        let now = self.release_on.and_then(near).or_else(|| self.screens.iter().find_map(|s| near(s.id)));
+        self.release.open = now.is_some();
+        self.release_on = now.or(self.release_on);
     }
 
     /// Whether the trigger drags this widget by its bar.
@@ -969,13 +1018,18 @@ impl Stage {
                 let (x, y) = w.pixels();
                 Some((w.pose()?, Vec2::new(w.width(), w.width() * y as f32 / x as f32), 0.0))
             }
+            Thing::Release(id) => {
+                self.shape(Thing::Screen(id)).filter(|_| self.release.open && self.release_on == Some(id))?;
+                let (pose, size) = Self::release_place(self.screen(id).filter(|s| s.c.block_input)?)?;
+                Some((pose, size, 0.0))
+            }
         }
     }
 
     fn things(&self) -> impl Iterator<Item = Thing> + '_ {
         let screens = self.screens.iter().map(|s| Thing::Screen(s.id));
         let panels = [Thing::Toolbar, Thing::Grip, Thing::Settings, Thing::Picker];
-        screens.chain(panels).chain((0..self.widgets.len()).map(Thing::Widget))
+        screens.chain(panels).chain(self.release_on.map(Thing::Release)).chain((0..self.widgets.len()).map(Thing::Widget))
     }
 
     /// The nearest thing a hand points at. Menus and widgets come before
@@ -992,8 +1046,9 @@ impl Stage {
             .filter(|(t, h)| *t != Thing::Toolbar || Toolbar::covers(self.focused().is_some_and(|s| self.bar_inside(s)), h.uv.x))
             .collect();
         let nearest = |of: &dyn Fn(Thing) -> bool| hits.iter().filter(|h| of(h.0)).min_by(|a, b| a.1.distance.total_cmp(&b.1.distance)).copied();
-        let above = nearest(&|t| !matches!(t, Thing::Screen(_) | Thing::Toolbar | Thing::Grip));
+        let above = nearest(&|t| !matches!(t, Thing::Screen(_) | Thing::Toolbar | Thing::Grip | Thing::Release(_)));
         above.or_else(|| match nearest(&|_| true)? {
+            first @ (Thing::Screen(id), _) if self.release.open && self.release_on == Some(id) => nearest(&|t| t == Thing::Release(id)).or(Some(first)),
             // A bent screen reaches past its own toolbar.
             first if self.focus.is_some_and(|id| first.0 == Thing::Screen(id)) => nearest(&|t| matches!(t, Thing::Toolbar | Thing::Grip)).or(Some(first)),
             first => Some(first),
@@ -1039,7 +1094,10 @@ impl Stage {
     /// The screen that something carried is over, if any.
     fn carry_aim(&self, c: &Carry, ray: Ray) -> (Option<u64>, Hit) {
         if let Some((id, hit)) = self.screen_at(ray) {
-            return (Some(id), hit);
+            if self.screen(id).is_none_or(|s| !s.c.block_input) {
+                return (Some(id), hit);
+            }
+            return (None, Hit { uv: c.home, ..hit });
         }
         // Just past the edge is still on it.
         let near = c.on.and_then(|id| {
@@ -1061,7 +1119,7 @@ impl Stage {
         }
         let ray = Ray::from_pose(aim);
         let size = panel_size::<Toolbar>(TOOLBAR_WIDTH);
-        let hidden = self.screens.iter().filter(|s| s.c.hide_bar && s.live && !s.away && !self.hidden);
+        let hidden = self.screens.iter().filter(|s| s.c.hide_bar && !s.c.block_input && s.live && !s.away && !self.hidden);
         // Pointing at the place of the drag bar brings both out as well.
         let hits = hidden.filter_map(|s| {
             let bar = Self::toolbar_pose(s).and_then(|p| hit_panel(ray, p, size));
@@ -1081,6 +1139,7 @@ impl Stage {
         match t {
             Thing::Toolbar => at(Toolbar, &self.view(), uv),
             Thing::Grip => Some(Action::Grab),
+            Thing::Release(_) => Some(Action::Release),
             Thing::Settings => at(Settings, &self.view(), uv),
             Thing::Picker => at(Picker, &self.view(), uv),
             _ => None,
@@ -1096,14 +1155,25 @@ impl Stage {
 
     fn handle_hand(&mut self, i: usize, mut now: HandInput, pc: &mut dyn Desktop) {
         let found = now.aim.and_then(|a| self.aim(i, Ray::from_pose(a)).map(|(t, h)| (a, t, h)));
-        let Some((aim, thing, hit)) = found else { return self.leave(i, pc) };
-        if !std::mem::replace(&mut self.hands[i].pointing, true) {
+        // A screen that blocks input is as good as air.
+        let air = |t: Thing| matches!(t, Thing::Screen(id) if self.hands[i].held == Held::Nothing && self.screen(id).is_some_and(|s| s.c.block_input));
+        let Some((aim, thing, hit)) = found.filter(|f| !air(f.1)) else { return self.leave(i, pc) };
+        let arrives = !std::mem::replace(&mut self.hands[i].pointing, true);
+        if arrives {
             // Buttons already down when the hand arrives are ignored until
             // released: a shot fired in a game must not click the desktop.
             self.hands[i].fresh.arrive();
             pc.buzz(i, 0.15);
         }
         now.grab |= self.hands[i].squeeze.update(now.squeeze, self.config.grip_force);
+        let down = now.click || now.right || now.middle || now.grab;
+        if let Thing::Release(_) = thing {
+            // One hand here may just be playing. Two are here for the button.
+            self.hands[i].shares = self.hands[1 - i].over.map(|o| o.0) != Some(thing);
+        } else if arrives || !down && self.hands[i].held == Held::Nothing {
+            // Never in the middle of a press, or the game would see half of it.
+            self.hands[i].shares = matches!(thing, Thing::Screen(id) if self.screen(id).is_some_and(|s| s.c.passthrough));
+        }
         [now.click, now.right, now.middle, now.grab] =
             self.hands[i].fresh.filter([now.click, now.right, now.middle, now.grab]);
         let last = std::mem::replace(&mut self.hands[i].last, now);
@@ -1221,7 +1291,7 @@ impl Stage {
             }
             _ => false,
         };
-        if grabbed || clicked && on_handle {
+        if grabbed && !matches!(thing, Thing::Release(_)) || clicked && on_handle {
             return self.pick_up(i, thing, aim, !grabbed, pc);
         }
         match (thing, action) {
@@ -1402,6 +1472,26 @@ impl Stage {
     /// What two hands do together: pinch what is on a screen, or stretch the
     /// screen itself.
     fn use_both(&mut self, pc: &mut dyn Desktop) {
+        let presses = |h: &Hand| match (h.held, h.over) {
+            (Held::Key { thing: Thing::Release(id), .. }, Some((Thing::Release(at), _))) if id == at => Some(id),
+            _ => None,
+        };
+        if let Some(id) = presses(&self.hands[0]).filter(|id| presses(&self.hands[1]) == Some(*id)) {
+            for i in 0..2 {
+                self.hands[i].held = Held::Nothing;
+                pc.buzz(i, 0.7);
+            }
+            if let Some(s) = self.screen_mut(id) {
+                s.c.block_input = false;
+            }
+            // It says so while it fades away.
+            let done = Release { theme: self.config.theme, over: [true; 2], pressed: [true; 2] };
+            self.pictures.push((Layer::Release, done.draw()));
+            self.release_drawn = Some(done);
+            self.release.open = false;
+            self.changed();
+        }
+
         match (self.hands[0].held, self.hands[1].held) {
             (Held::Pinch { screen, uv: a }, Held::Pinch { uv: b, .. }) => {
                 self.pinching = Some(screen);
@@ -1510,7 +1600,7 @@ impl Stage {
                     p.carry_to(to);
                 }
             }
-            Thing::Toolbar | Thing::Grip | Thing::Settings => {}
+            Thing::Toolbar | Thing::Grip | Thing::Settings | Thing::Release(_) => {}
         }
     }
 
@@ -1667,7 +1757,7 @@ impl Stage {
             let holder = s.at.anchor.device().and_then(|d| ["left", "right"].iter().position(|h| *h == d));
             // Pointing at a screen that follows that same hand must not turn it away.
             s.at.aimed_at = holder.and_then(|h| self.hands[h].over).is_some_and(|(t, _)| match t {
-                Thing::Screen(o) => o == id,
+                Thing::Screen(o) | Thing::Release(o) => o == id,
                 Thing::Toolbar | Thing::Grip | Thing::Settings => self.focus == Some(id),
                 _ => false,
             });
@@ -1675,7 +1765,7 @@ impl Stage {
             let used = settings == Some(id)
                 || self.hands.iter().any(|h| match h.held {
                     Held::Carry { thing, .. } => thing == Thing::Screen(id),
-                    _ => matches!(h.over, Some((Thing::Screen(o), _)) if o == id),
+                    _ => matches!(h.over, Some((Thing::Screen(o) | Thing::Release(o), _)) if o == id),
                 });
             s.look(self.head, used, dt);
             ease(&mut s.fade, s.live && !s.away && !self.hidden, dt);
@@ -1686,7 +1776,7 @@ impl Stage {
             self.settings_ahead += (clear - self.settings_ahead) * t;
         }
         self.picker_at.update(dt, lag, &find);
-        for f in [&mut self.bar, &mut self.settings, &mut self.picker, &mut self.carried, &mut self.landing] {
+        for f in [&mut self.bar, &mut self.settings, &mut self.picker, &mut self.release, &mut self.carried, &mut self.landing] {
             ease(&mut f.amount, f.open, dt);
         }
     }
@@ -1725,7 +1815,7 @@ impl Stage {
     /// Does what a button says. `hand` is the one that pressed it.
     fn act(&mut self, a: Action, hand: Option<usize>, pc: &mut dyn Desktop) {
         match a {
-            Action::Grab | Action::Smaller | Action::Bigger | Action::Slide(_) => return,
+            Action::Grab | Action::Smaller | Action::Bigger | Action::Slide(_) | Action::Release => return,
             Action::ToggleSettings => {
                 self.settings.open = !self.settings.open;
                 return;
@@ -1740,6 +1830,14 @@ impl Stage {
             Action::ToggleSavePower => self.adjust(|c| c.save_power = !c.save_power),
             Action::ToggleAutoHide => self.adjust(|c| c.auto_hide = !c.auto_hide),
             Action::ToggleHideBar => self.adjust(|c| c.hide_bar = !c.hide_bar),
+            Action::TogglePassthrough => self.adjust(|c| {
+                c.passthrough = !c.passthrough;
+                c.block_input &= c.passthrough;
+            }),
+            Action::ToggleBlockInput => self.adjust(|c| {
+                c.block_input = !c.block_input;
+                c.passthrough |= c.block_input;
+            }),
             Action::PlaceBar(e) => self.adjust(|c| c.bar_edge = e),
             Action::Rate(n) => self.adjust(|c| c.fps = n),
             Action::CloseScreen => {
@@ -2102,6 +2200,18 @@ impl Stage {
                 self.pictures.push((Layer::Grip, now.draw()));
             }
         }
+        if self.release.open {
+            let hand = |f: &dyn Fn(&Hand) -> bool| [f(&self.hands[0]), f(&self.hands[1])];
+            let now = Release {
+                theme: self.config.theme,
+                over: hand(&|h| matches!(h.over, Some((Thing::Release(_), _)))),
+                pressed: hand(&|h| matches!(h.held, Held::Key { thing: Thing::Release(_), .. })),
+            };
+            if self.release_drawn != Some(now) {
+                self.release_drawn = Some(now);
+                self.pictures.push((Layer::Release, now.draw()));
+            }
+        }
         if self.settings.open {
             self.redraw(Layer::Settings, Settings, view.clone(), self.touch(Thing::Settings));
         }
@@ -2146,6 +2256,9 @@ impl Stage {
                 let curve = (s.c.curve * drag::GROWN).min(1.0);
                 let frame = shown(Layer::Landing, pose.offset(Vec3::Z * 0.004), width, self.landing.amount * s.fade);
                 g.push(Shown { curve, ..frame });
+            }
+            if let Some((p, size)) = Self::release_place(s).filter(|_| self.release_on == Some(s.id) && self.release.amount > 0.0) {
+                g.push(shown(Layer::Release, p, size.x, self.release.amount * s.fade));
             }
             if self.focus == Some(s.id) {
                 if let Some(p) = Self::toolbar_pose(s).filter(|_| self.bar.amount > 0.0) {
@@ -2201,6 +2314,17 @@ impl Stage {
         }
         out
     }
+}
+
+/// A place on a screen as seen from its middle, from -1 at its left edge to 1.
+/// The sides of a bent screen come forward and turn inwards.
+fn along(c: &ScreenConfig, side: f32) -> Pose {
+    let half = std::f32::consts::PI * c.curve;
+    if half < 1e-3 {
+        return Pose { pos: Vec3::X * side * c.width / 2.0, rot: Quat::IDENTITY };
+    }
+    let (radius, turn) = (c.width / (2.0 * half), side * half);
+    Pose { pos: Vec3::new(radius * turn.sin(), 0.0, radius * (1.0 - turn.cos())), rot: Quat::from_rotation_y(-turn) }
 }
 
 /// How far a bent screen comes forward between two places across it, both

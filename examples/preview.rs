@@ -53,6 +53,9 @@ fn main() {
     for (name, edge) in [("side", Edge::Left), ("top", Edge::Top)] {
         ui::Grip { theme: v.theme, edge, locked: false, live: false }.draw().save_png(format!("preview/grip-{name}.png")).unwrap();
     }
+    for (name, over, pressed) in [("one", [true, false], [false; 2]), ("two", [true; 2], [false, true])] {
+        ui::Release { theme: v.theme, over, pressed }.draw().save_png(format!("preview/release-{name}.png")).unwrap();
+    }
     v.settings_open = true;
     v.theme = ui::READY[1].1;
     v.stays = Stays::Follows;
@@ -60,7 +63,7 @@ fn main() {
     v.autostart = true;
     v.saving = true;
     let source = Source::Window { exe: "player.exe".into(), class: String::new(), title: "Music player with a long title".into() };
-    v.screen = ScreenConfig { source, locked: true, curve: 0.25, opacity: 0.6, width: 3.0, ..v.screen };
+    v.screen = ScreenConfig { source, locked: true, passthrough: true, block_input: true, curve: 0.25, opacity: 0.6, width: 3.0, ..v.screen };
     Toolbar.draw(&v, Touch::default()).save_png("preview/toolbar-2.png").unwrap();
     Dashboard.draw(&v, Touch::default()).save_png("preview/dashboard-2.png").unwrap();
     Settings.draw(&v, Touch::default()).save_png("preview/settings-2.png").unwrap();

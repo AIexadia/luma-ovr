@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.23.0
+
+- **Screens:** a new **Passthrough** switch in each screen's settings lets your game keep getting your controllers' buttons while you point at that screen. The screen still takes your clicks as well.
+- **Screens:** **Block Input**, right below it, also makes the screen itself ignore you: no clicks, no scrolling, no grabbing. To end that, point near the screen's bottom right corner and press the button there with both controllers together.
+
 ## 0.22.0
 
 - **Screens:** a screen now remembers its size for each desktop and program you show on it. Switch it from Discord to a desktop and back, and each returns to the size it last had there, even after a restart.

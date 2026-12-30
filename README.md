@@ -73,6 +73,12 @@ opacity, frame rate and:
   you look elsewhere and returns when you look back at its place.
 - **Hide toolbar**: off unless you turn it on. Keeps the toolbar under this
   screen out of sight. Point just below the screen for a moment to see it.
+- **Passthrough**: off unless you turn it on. Your game keeps getting the
+  controllers' buttons while you point at the screen, and the screen gets them too.
+- **Block Input**: off unless you turn it on. Goes one step further than
+  Passthrough: the screen itself now ignores your pointers as well, so nothing
+  clicks, scrolls or moves it. To end that, point near its bottom right corner and
+  press the button there with both controllers together. Passthrough stays on.
 
 **Add screen** in the dashboard tab or on the wrist menu lists your monitors and
 open windows. If a window closes, its screen waits and returns with it. Menus

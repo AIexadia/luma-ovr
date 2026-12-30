@@ -527,8 +527,9 @@ pub struct Input {
 }
 
 impl Input {
-    /// Reads both hands. Only a hand in `pointing` takes its buttons from the game.
-    pub fn read(&self, pointing: [bool; 2]) -> [HandInput; 2] {
+    /// Reads both hands: the buttons of those in `wanted`, which the game does
+    /// not get from those in `taken`.
+    pub fn read(&self, wanted: [bool; 2], taken: [bool; 2]) -> [HandInput; 2] {
         let set = |id, hand, priority| sys::VRActiveActionSet_t {
             ulActionSet: id,
             ulRestrictedToDevice: hand,
@@ -537,10 +538,9 @@ impl Input {
             nPriority: priority,
         };
         let mut sets = vec![set(self.base, 0, 0)];
-        for (hand, on) in self.hands.into_iter().zip(pointing) {
-            if on {
-                sets.push(set(self.pointer, hand, sys::k_nActionSetOverlayGlobalPriorityMin));
-            }
+        for (i, hand) in self.hands.into_iter().enumerate().filter(|(i, _)| wanted[*i]) {
+            // With an ordinary priority both the game and this app get them.
+            sets.push(set(self.pointer, hand, if taken[i] { sys::k_nActionSetOverlayGlobalPriorityMin } else { 0 }));
         }
         unsafe {
             call!(self.api, UpdateActionState, sets.as_mut_ptr(), size_of::<sys::VRActiveActionSet_t>() as u32, sets.len() as u32);
