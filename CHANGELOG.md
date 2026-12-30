@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.25.0
+
+- **Wrist menu:** on Index and Steam Frame controllers, a new message now plays a short melody through the controller's vibration instead of a plain buzz.
+- **Wrist menu:** choose **Melody**, **Buzz** or **Off** for new messages under **Alerts** in the menu's settings. Pressing one plays it right away. Other controllers have **Buzz** and **Off**.
+- **Keyboard:** hiding and showing it no longer moves it to you. It stays exactly where you left it, also after a restart, unless **Recenter when shown again** is on. **Recenter** on the wrist menu still brings it along.
+
 ## 0.24.0
 
 - **SteamVR dashboard:** Luma OVR no longer draws over it. Everything fades away when you open the dashboard and is back as you left it when you close it.
