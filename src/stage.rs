@@ -430,6 +430,8 @@ pub struct Stage {
     head: Pose,
     /// Which way the person faces, not counting glances at the wrist.
     heading: Option<Quat>,
+    /// Everything makes way for SteamVR's dashboard. How far it is back.
+    way: Fade,
     /// SteamVR's dashboard or the camera has the hands.
     hands_taken: bool,
     dt: f32,
@@ -488,6 +490,7 @@ impl Stage {
             autostart,
             head: Pose::IDENTITY,
             heading: None,
+            way: Fade { open: true, amount: 1.0 },
             hands_taken: false,
             dt: 0.0,
             devices: Vec::new(),
@@ -538,7 +541,9 @@ impl Stage {
     /// Every screen, and the most pictures a second it needs now. 0 is as many
     /// as there are, None is not to bother.
     pub fn screens(&self) -> impl Iterator<Item = (u64, &ScreenConfig, Option<u32>)> {
-        self.screens.iter().map(|s| (s.id, &s.c, (!self.hidden).then(|| s.rate())))
+        // Behind the dashboard just often enough to be there again at once.
+        let rate = |s: &Screen| if self.way.amount > 0.0 { s.rate() } else { RESTING };
+        self.screens.iter().map(move |s| (s.id, &s.c, (!self.hidden).then(|| rate(s))))
     }
 
     /// Pictures that changed since the last call.
@@ -593,6 +598,8 @@ impl Stage {
     pub fn tick(&mut self, frame: Frame, pc: &mut dyn Desktop) {
         self.dt = frame.dt;
         self.devices = frame.devices;
+        self.way.open = !frame.dashboard_open;
+        ease(&mut self.way.amount, self.way.open, self.dt);
         if let Some(t) = &mut self.save_in {
             *t -= frame.dt;
         }
@@ -1803,6 +1810,7 @@ impl Stage {
                 Tab::Up => {
                     if let Some(a) = self.tab_pressed.take().filter(|a| Some(*a) == self.tab_at) {
                         self.act(a, None, pc);
+                        self.point_out(a);
                     }
                 }
                 Tab::Leave => {
@@ -1813,6 +1821,18 @@ impl Stage {
                 }
             }
         }
+    }
+
+    /// Says where to look for what a button on the dashboard has just opened.
+    fn point_out(&mut self, a: Action) {
+        let what = match a {
+            Action::AddScreen => "Close the dashboard to choose what to add",
+            Action::OpenGesture if self.menu_open("gesture") => "Close the dashboard to set up your wrist tap",
+            Action::ToggleKeyboard if self.menu_open("keyboard") => "Close the dashboard to use the keyboard",
+            Action::TakePicture => "Close the dashboard and hold up both hands",
+            _ => return,
+        };
+        self.say(what);
     }
 
     /// Does what a button says. `hand` is the one that pressed it.
@@ -2242,7 +2262,8 @@ impl Stage {
 
     /// What to show, where.
     pub fn layers(&self) -> Vec<Shown> {
-        if !self.started {
+        // SteamVR draws its dashboard below any numbered overlay, near or far.
+        if !self.started || self.way.amount <= 0.0 {
             return Vec::new();
         }
         let shown = |layer, pose, width, alpha| Shown { layer, pose, width, height: None, curve: 0.0, alpha, sort: 0 };
@@ -2315,6 +2336,7 @@ impl Stage {
             let dot = shown(Layer::Dot(i), Pose { pos: point, rot: face }, (0.016 * hit.distance).clamp(0.008, 0.08), 1.0);
             out.push(Shown { sort: top + 1, ..dot });
         }
+        out.iter_mut().for_each(|s| s.alpha *= self.way.amount);
         out
     }
 }

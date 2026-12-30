@@ -775,6 +775,44 @@ fn blocking_input_brings_passthrough_along_and_takes_no_drops() {
 }
 
 #[test]
+fn everything_makes_way_for_the_dashboard_and_comes_back() {
+    let mut s = Sim::complete(two());
+    s.dashboard(Action::ToggleKeyboard);
+    s.look_at_wrist();
+    let list = |s: &Sim| s.stage.layers().into_iter().map(|l| (l.layer, l.pose, l.width, l.alpha)).collect::<Vec<_>>();
+    let before = list(&s);
+    assert!(before.iter().any(|l| l.0 == WRIST) && before.iter().any(|l| l.0 == KEYS) && before.iter().any(|l| l.0 == SCREEN));
+    s.dashboard = true;
+    s.run(8);
+    assert!(s.stage.layers().iter().all(|l| l.alpha < 0.7), "it fades");
+    s.run(20);
+    assert!(s.stage.layers().is_empty());
+    assert!(s.stage.screens().all(|(_, _, rate)| rate == Some(2)));
+    s.pc.did.clear();
+    s.aim(1, before.iter().find(|l| l.0 == SCREEN).unwrap().1.pos);
+    s.click(1);
+    assert!(s.pc.did.is_empty() && s.stage.reads_buttons() == [false; 2]);
+    s.hands = Default::default();
+    s.run(300);
+    s.dashboard = false;
+    s.run(30);
+    assert_eq!(list(&s), before);
+
+    // What its tab opens is there once it closes, and the tab says so.
+    let r = Dashboard.targets(&s.view()).into_iter().find(|t| t.0 == Action::OpenGesture).unwrap().1;
+    let at = Vec2::new(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    s.dashboard = true;
+    s.run(30);
+    s.pictures.remove(&Layer::Dashboard);
+    s.tab = vec![Tab::Move(at), Tab::Down(at), Tab::Up];
+    s.run(2);
+    assert!(s.stage.layers().is_empty() && s.pictures.contains_key(&Layer::Dashboard));
+    s.dashboard = false;
+    s.run(30);
+    assert!(s.layer(Layer::Widget(2)).is_some_and(|l| l.alpha == 1.0));
+}
+
+#[test]
 fn growing_keeps_the_bottom_edge_and_the_controls_in_place() {
     let mut s = Sim::new();
     s.toolbar(Action::ToggleLock);

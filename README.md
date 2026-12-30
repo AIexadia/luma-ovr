@@ -36,6 +36,9 @@ that understand touch, such as browsers, photos and maps.
 If you lose the screen, open the SteamVR dashboard, choose the Luma OVR tab
 and press **Bring all here**.
 
+Everything fades away while the SteamVR dashboard is open, so that nothing covers it,
+and is back as you left it once you close it.
+
 ### Drag bars
 
 Screens, the keyboard, the wrist menu and the menu for the wrist tap have a bar

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.0
+
+- **SteamVR dashboard:** Luma OVR no longer draws over it. Everything fades away when you open the dashboard and is back as you left it when you close it.
+- **Dashboard tab:** when a button there opens something, such as the keyboard or the list of windows, the tab now tells you to close the dashboard to see it.
+- **Wrist tap:** matching is more forgiving, so a tap no longer has to be nearly identical to your recording. If taps are still missed, `log.txt` says why.
+
 ## 0.23.0
 
 - **Screens:** a new **Passthrough** switch in each screen's settings lets your game keep getting your controllers' buttons while you point at that screen. The screen still takes your clicks as well.
