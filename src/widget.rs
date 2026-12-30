@@ -169,6 +169,8 @@ pub enum Command {
     /// Taps a key, by Windows' number for it, long enough for programs that
     /// listen in the background to notice.
     Shortcut { key: u16, mods: Mods },
+    /// A line for log.txt.
+    Log(String),
     /// The widget's settings changed; the app saves soon.
     Save,
 }

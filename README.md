@@ -115,7 +115,8 @@ same speed and rhythm, and stop as suddenly. Controllers cannot feel how hard
 you tap, so speed stands in for that.
 
 While that menu is open nothing hides, and it says what was different when a try
-does not match. **Loose**, **Close** and **Exact** set how strict it is.
+does not match. **Loose**, **Close** and **Exact** set how strict it is. If taps
+still go unnoticed, `log.txt` next to the app says what was off about each.
 
 ### Theme
 

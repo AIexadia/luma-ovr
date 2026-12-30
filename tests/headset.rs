@@ -99,6 +99,7 @@ impl Desktop for Pc {
     fn paste_news(&self) -> luma_ovr::paste::News {
         Default::default()
     }
+    fn log(&mut self, _: &str) {}
     fn start_with_steamvr(&mut self, on: bool) -> Result<(), String> {
         self.did.push(format!("autostart {on}"));
         Ok(())

@@ -20,6 +20,8 @@ const REST: f32 = 0.8;
 /// Seconds without another tap before an example is taken. Coming near the
 /// wrist can look like a tap too, and only the last two are the real ones.
 const QUIET: f32 = 0.5;
+/// The log stays small, however long the app runs.
+const MOST_LOGGED: u32 = 300;
 const NOTE: f32 = 6.0;
 /// The graph: points, and seconds between them.
 const POINTS: usize = 90;
@@ -72,6 +74,8 @@ pub struct Gesture {
     /// The latest double tap while recording, whose hand, and its age.
     pending: Option<(usize, Take, f32)>,
     rest: f32,
+    /// Lines written to the log so far.
+    logged: u32,
     feel: Option<(Feel, f32)>,
     note: Option<(String, Tone, f32)>,
     place: Placement,
@@ -101,6 +105,7 @@ impl Gesture {
             recording: None,
             pending: None,
             rest: 0.0,
+            logged: 0,
             feel: None,
             note: None,
             place: Placement::new(None, Anchor::Room),
@@ -130,18 +135,21 @@ impl Gesture {
     fn watch(&mut self, world: &mut World) {
         self.rest = (self.rest - world.dt).max(0.0);
         let hands = HANDS.map(|h| world.device(h).and_then(|d| d.pose));
-        // A hand that holds or presses something is not tapping.
-        if world.hands_busy || self.rest > 0.0 {
+        if self.rest > 0.0 {
             self.trackers.iter_mut().for_each(Tracker::forget);
             return;
         }
         for hand in 0..2 {
+            self.trackers[hand].lenient = self.recording.is_none();
             let takes = self.trackers[hand].update(hands[1 - hand], hands[hand], world.dt);
             let Some(last) = takes.last() else { continue };
             if self.recording.is_some() {
+                if world.hands_busy {
+                    continue;
+                }
                 self.pending = Some((hand, *last, 0.0));
             } else if hand == self.settings.hand {
-                self.judge(&takes, world.out);
+                self.judge(&takes, world.hands_busy, world.out);
             }
         }
         if let Some((hand, take, age)) = &mut self.pending {
@@ -155,22 +163,33 @@ impl Gesture {
     }
 
     /// A double tap while not recording: does it match?
-    fn judge(&mut self, takes: &[Take], out: &mut Vec<Command>) {
+    fn judge(&mut self, takes: &[Take], busy: bool, out: &mut Vec<Command>) {
         let Some(p) = &self.pattern else { return };
         let mut results = takes.iter().map(|t| p.check(t));
         if results.any(|r| r.is_ok()) {
+            // A hand that holds or presses something is not tapping.
+            if busy {
+                self.log("matched, but a hand was holding or pressing something", out);
+                return;
+            }
             self.rest = REST;
             if self.open {
                 self.say("That's it!", Tone::Good);
                 self.feel(Feel::Once);
             } else if self.settings.on {
                 self.feel(Feel::Once);
+                self.log("matched", out);
                 out.push(Command::ToggleHideAll);
             }
             return;
         }
-        let last = takes.last().filter(|t| self.open && p.is_near(t)).and_then(|t| p.check(t).err());
-        if let Some(miss) = last {
+        let Some(last) = takes.last().filter(|t| p.is_near(t)) else { return };
+        let Err(miss) = p.check(last) else { return };
+        if self.settings.on {
+            let line = format!("missed, {miss:?} with {:?}: {} of what is allowed", self.settings.closeness, p.compare(last));
+            self.log(&line, out);
+        }
+        if self.open {
             self.say(
                 match miss {
                     Miss::Place => "Not quite the same spot",
@@ -183,6 +202,14 @@ impl Gesture {
                 },
                 Tone::Bad,
             );
+        }
+    }
+
+    /// For log.txt, so that it can tell why a tap was not taken.
+    fn log(&mut self, what: &str, out: &mut Vec<Command>) {
+        if self.logged < MOST_LOGGED {
+            self.logged += 1;
+            out.push(Command::Log(format!("wrist tap {what}")));
         }
     }
 
@@ -471,6 +498,7 @@ mod tests {
             assert_eq!(r.toggles(), 0, "the other way around is another gesture");
             r.busy = true;
             r.tap(s);
+            assert!(r.out.iter().any(|c| matches!(c, Command::Log(l) if l.contains("holding"))));
             assert_eq!(r.toggles(), 0, "not while a hand holds something");
         }
     }
@@ -512,12 +540,23 @@ mod tests {
     fn a_try_says_what_was_different() {
         let mut r = Rig::recorded(USUAL);
         for (s, words) in [
-            (Style { lift: 0.16, ..USUAL }, "Too fast"),
-            (Style { spot: USUAL.spot + Vec3::Z * 0.09, ..USUAL }, "Not quite the same spot"),
+            (Style { lift: 0.24, ..USUAL }, "Too fast"),
+            (Style { spot: USUAL.spot + Vec3::Z * 0.12, ..USUAL }, "Not quite the same spot"),
         ] {
             r.tap(s);
             assert_eq!(r.g.view.note.0, words);
         }
+    }
+
+    #[test]
+    fn the_log_says_why_a_tap_was_missed() {
+        let mut r = Rig::recorded(USUAL);
+        r.press(Act::Close);
+        r.out.clear();
+        r.tap(Style { spot: USUAL.spot + Vec3::Z * 0.12, ..USUAL });
+        let lines: Vec<_> = r.out.iter().filter_map(|c| if let Command::Log(l) = c { Some(l.as_str()) } else { None }).collect();
+        assert!(lines.iter().any(|l| l.starts_with("wrist tap missed, Place with Close: place")), "{lines:?}");
+        assert_eq!(r.toggles(), 0);
     }
 
     #[test]

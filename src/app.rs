@@ -457,6 +457,10 @@ impl Desktop for Pc {
         self.paste.news()
     }
 
+    fn log(&mut self, line: &str) {
+        crate::log(line);
+    }
+
     fn start_with_steamvr(&mut self, on: bool) -> Result<(), String> {
         self.autostart.set(&self.manifest, on)
     }

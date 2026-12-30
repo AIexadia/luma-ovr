@@ -168,6 +168,8 @@ pub trait Desktop {
     fn paste_to_game(&mut self);
     fn paste_news(&self) -> News;
     fn start_with_steamvr(&mut self, on: bool) -> Result<(), String>;
+    /// Writes a line to log.txt.
+    fn log(&mut self, line: &str);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -853,6 +855,7 @@ impl Stage {
             Command::Shortcut { key, mods } => pc.shortcut(key, mods),
             Command::PasteToGame => pc.paste_to_game(),
             Command::Save => self.changed(),
+            Command::Log(line) => pc.log(&line),
             Command::ToggleWristBar => {
                 self.config.wrist_bar = !self.config.wrist_bar;
                 self.changed();
