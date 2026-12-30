@@ -1249,6 +1249,7 @@ mod tests {
     fn pictures() {
         std::fs::create_dir_all("preview").unwrap();
         let mut r = Rig::new(serde_json::Value::Null);
+        r.devices[0].sings = true;
         let now = SystemTime::now();
         let said = |id: u32, minutes: u64, from: &str, text: &str| Message {
             id,
