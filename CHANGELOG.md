@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.21.0
+
+- **Keyboard:** a **Haptics** slider on the keyboard's **Settings** page sets how strongly its keys vibrate, from off to twice as strong.
+- **Keyboard:** keys can now click as you press them. Turn on **Click with each key** on the same page and set the volume next to it.
+
 ## 0.20.0
 
 - **Voice typing:** in VRChat, your message no longer goes out while you are still thinking. It waits for 2.5 seconds of silence, or 5 if your sentence isn't finished. If you go on within 4 seconds after that, your words join the same message.
