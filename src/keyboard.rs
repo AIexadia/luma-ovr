@@ -153,6 +153,9 @@ pub struct Keyboard {
     grip: Option<Grip>,
     /// Not looked at yet whether the saved place is still any good.
     unchecked: bool,
+    /// Comes to the person when shown again, as "Recenter when shown again"
+    /// says. Otherwise it stays wherever it was left, however far away.
+    comes: bool,
     layout: Layout,
     /// What stands where the keys are.
     page: Page,
@@ -243,6 +246,7 @@ impl Keyboard {
             known: saved.anchor.clone(),
             grip: stale.then_some(Grip::Fetch),
             unchecked: true,
+            comes: false,
             placement,
             board: Board::new(&keys, &Theme::default()),
             layout,
@@ -376,8 +380,7 @@ impl Keyboard {
 
     fn move_along(&mut self, world: &mut World) {
         if self.saved.open && std::mem::take(&mut self.unchecked) && self.mode() == Mode::Free {
-            // A place from another room or a changed setup is no use.
-            if self.placement.pose().is_none_or(|p| p.pos.distance(world.head.pos) > LOST) {
+            if self.placement.pose().is_none_or(|p| self.comes && p.pos.distance(world.head.pos) > LOST) {
                 self.placement.put(in_front(world.head));
             }
         }
@@ -870,7 +873,7 @@ impl Keyboard {
         }
         self.reply = Some(chat);
         self.outcome = None;
-        if self.saved.open && self.mode() == Mode::Free && !self.is_near(world.head) {
+        if self.saved.open && self.comes && self.mode() == Mode::Free && !self.is_near(world.head) {
             self.placement.put(in_front(world.head));
         }
     }
@@ -1184,8 +1187,8 @@ impl Widget for Keyboard {
 
     fn open(&mut self, head: Pose) {
         let again = std::mem::replace(&mut self.saved.open, true);
-        let near = self.is_near(head);
-        if again || self.mode() == Mode::Free && !near {
+        let stays = self.placement.pose().is_some() && (!self.comes || self.is_near(head));
+        if again || self.mode() == Mode::Free && !stays {
             self.placement.put(in_front(head));
             self.grip = (self.mode() != Mode::Free).then_some(Grip::Here);
             self.unchecked = false;
@@ -1213,6 +1216,7 @@ impl Widget for Keyboard {
     }
 
     fn tick(&mut self, world: &mut World) {
+        self.comes = world.status.auto_recenter;
         self.bar = world.bars.on(self.saved.bar_edge);
         if std::mem::replace(&mut self.theme, world.theme).glass != world.theme.glass {
             self.warm_up();
@@ -1625,6 +1629,8 @@ mod tests {
         r.carry(at(0.4, 1.2, -0.7));
         assert!(r.out.contains(&Command::Save));
         let mut again = Rig::new(r.k.save());
+        // Also when the person starts out across the room.
+        again.head.pos.x += 5.0;
         again.run(5);
         assert!(again.place().distance(Vec3::new(0.4, 1.2, -0.7)) < 1e-3);
     }

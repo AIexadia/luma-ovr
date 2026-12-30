@@ -751,8 +751,13 @@ impl Stage {
         let there = |h: Pose| h.pos.distance(here.pos) < SAME_SPOT.0 && h.rot.angle_between(here.rot).to_degrees() < SAME_SPOT.1;
         let moves = |p: &Placement| p.anchor == Anchor::Room && !p.carried() && p.rest().is_some();
         let away = &self.put_away;
-        let open = self.widgets.iter_mut().enumerate().filter(|(i, w)| w.is_open() || away.contains(i));
-        let mut others: Vec<&mut Placement> = open.filter_map(|(_, w)| w.placement()).collect();
+        let mut others = Vec::new();
+        for (i, w) in self.widgets.iter_mut().enumerate() {
+            let shown = w.is_open() || away.contains(&i);
+            // A closed keyboard comes along too, to be there when it is opened.
+            let known = w.name() == "keyboard" && w.placement().is_some_and(|p| p.home.is_some());
+            others.extend(w.placement().filter(|_| shown || known));
+        }
         others.extend(self.picker.open.then_some(&mut self.picker_at));
         others.retain(|p| moves(p));
         let screens = || self.screens.iter().map(|s| &s.at).filter(|p| moves(p));
