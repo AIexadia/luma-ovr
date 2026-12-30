@@ -79,7 +79,7 @@ pub struct Dock {
     pub below: bool,
     pub as_luma: bool,
     pub lumas: Lumas,
-    /// The side it is on now, chosen or not.
+    /// Where the stars are now, chosen or not.
     pub side: Side,
     pub hover: [Option<Press>; 2],
     pub pressed: [Option<Press>; 2],
@@ -98,7 +98,7 @@ fn segment(i: usize, n: usize, y: f32) -> Rect {
     Rect::new(LEFT + 6.0 + i as f32 * w, y + 6.0, w, 66.0)
 }
 
-const SETS: [(&str, f32); 3] = [("Opens on this side of the menu", 160.0), ("Animation", 316.0), ("Lumas follow your view", 472.0)];
+const SETS: [(&str, f32); 3] = [("Stars beside the wrist menu", 160.0), ("Animation", 316.0), ("Lumas follow your view", 472.0)];
 
 impl Dock {
     fn app_row(&self, i: usize) -> Rect {
@@ -130,7 +130,7 @@ impl Dock {
             }
             Page::Settings => {
                 t.push((Press::Go(Page::Windows), HEAD));
-                t.extend([Side::Left, Side::Right].iter().enumerate().map(|(i, s)| (Press::Side(*s), segment(i, 2, SETS[0].1 + 24.0))));
+                t.extend(Side::ALL.iter().enumerate().map(|(i, s)| (Press::Side(*s), segment(i, 3, SETS[0].1 + 24.0))));
                 t.extend(Show::ALL.iter().enumerate().map(|(i, s)| (Press::Show(*s), segment(i, 4, SETS[1].1 + 24.0))));
                 t.extend(Leeway::ALL.iter().enumerate().map(|(i, l)| (Press::Leeway(*l), segment(i, 3, SETS[2].1 + 24.0))));
             }
@@ -214,7 +214,7 @@ impl Dock {
         for (p, r) in self.targets() {
             let choice = match p {
                 Press::AsLuma(on) => Some((on == self.as_luma, if on { "Luma" } else { "Window" })),
-                Press::Side(s) => Some((s == self.side, if s == Side::Left { "Left" } else { "Right" })),
+                Press::Side(s) => Some((s == self.side, s.name())),
                 Press::Show(s) => Some((s == self.lumas.show, s.name())),
                 Press::Leeway(l) => Some((l == self.lumas.leeway, l.name())),
                 _ => None,

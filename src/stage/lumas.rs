@@ -2,7 +2,7 @@
 //! view, the light that goes back and forth, and the panel of windows.
 
 use super::*;
-use crate::luma::{arrange, middle, Cloud, End, Flight, Gaze, Seat, Show, Side, Slot, AWAY as LUMA_AWAY, TUG, TWIST};
+use crate::luma::{arrange, middle, Cloud, End, Flight, Gaze, Seat, Show, Side, Slot, AWAY, TUG, TWIST};
 use crate::ui::dock::{self, App, Dock, Page, Press, Window};
 use crate::ui::star::{self, Icon, Look, Star as Picture};
 use crate::ui::wrist::{EDGES, UNITS};
@@ -18,6 +18,9 @@ const GLOW: f32 = 1.3;
 /// Stars in units of the wrist menu's design: how wide, and from one to the next.
 const STAR: f32 = 108.0;
 const STEP: f32 = 114.0;
+/// How many fit beside the menu in one column, and how tall the menu is.
+const COLUMN: usize = 4;
+const TALL: f32 = 493.0;
 /// Pixels of the panel in one of those units.
 const DENSE: f32 = 1.5;
 /// How far the panel is turned towards the face.
@@ -110,8 +113,10 @@ pub(super) struct Sky {
     /// Open ones in their order in the view, and the latest at the end.
     open: Vec<u64>,
     recent: Vec<u64>,
-    /// Put away by "Hide all".
-    pub(super) tucked: Vec<u64>,
+    /// Where they hang, and how far the group reaches.
+    slots: (Vec<Slot>, Vec2),
+    /// The windows are only hidden until the last Luma is home.
+    pub(super) aside: bool,
     gaze: Option<Gaze>,
     board: Option<Board>,
     flights: Vec<Flying>,
@@ -144,13 +149,25 @@ impl Stage {
     fn star_at(&self, id: u64) -> Option<End> {
         let b = self.sky.board?;
         let all = || self.screens.iter().filter(|s| s.c.luma);
-        let (n, i) = (all().count() as f32, all().position(|s| s.id == id)? as f32);
-        let step = STEP.min(2.0 * EDGES.0 / n);
+        let (n, i) = (all().count(), all().position(|s| s.id == id)?);
+        let side = self.star_side();
+        // On top in one row. Beside the menu from its top down, and in a second
+        // column further out when that is full.
+        let (length, line) = if side == Side::Top { (2.0 * EDGES.0, n) } else { (TALL, n.min(COLUMN.max(n.div_ceil(2)))) };
+        let step = STEP.min(length / line as f32);
         let small = step / STEP;
-        let x = (i - (n - 1.0) / 2.0) * step;
-        let bow = 14.0 * (1.0 - (x / EDGES.0).powi(2));
+        let (column, i) = (i / line, i % line);
+        let here = line.min(n - column * line);
+        let along = (i as f32 - (here as f32 - 1.0) / 2.0) * step;
+        let bow = 14.0 * (1.0 - (2.0 * along / length).powi(2));
+        let out = 8.0 + STAR / 2.0 * small + column as f32 * step + bow;
+        let i = i as f32;
         let bob = if self.config.lumas.show == Show::None { 0.0 } else { 2.2 * (self.sky.clock * 1.3 + i * 1.7).sin() };
-        let at = Vec3::new(x, EDGES.1 + 8.0 + STAR / 2.0 * small + bow + bob, 24.0);
+        let at = match side {
+            Side::Top => Vec3::new(along, EDGES.1 + out + bob, 24.0),
+            Side::Left => Vec3::new(-EDGES.0 - out, EDGES.1 - TALL / 2.0 - along + bob, 24.0),
+            Side::Right => Vec3::new(EDGES.0 + out, EDGES.1 - TALL / 2.0 - along + bob, 24.0),
+        };
         Some(End { pose: b.at.offset(at * b.unit), size: Vec2::splat(STAR * small * b.unit) })
     }
 
@@ -175,9 +192,22 @@ impl Stage {
         self.screen(id).is_some_and(|s| s.c.luma && self.star_alpha(s) > 0.5) && self.sky.board.is_some_and(|b| b.alpha > 0.5)
     }
 
+    /// The side of the menu that is away from the arm it is on.
+    fn away_side(&self) -> Side {
+        if self.sky.board.is_some_and(|b| b.hand == 1) { Side::Right } else { Side::Left }
+    }
+
+    fn star_side(&self) -> Side {
+        self.config.lumas.side.unwrap_or(self.away_side())
+    }
+
+    /// The panel keeps clear of the stars.
     fn dock_side(&self) -> Side {
-        let away = if self.sky.board.is_some_and(|b| b.hand == 1) { Side::Right } else { Side::Left };
-        self.config.lumas.side.unwrap_or(away)
+        match self.star_side() {
+            Side::Left => Side::Right,
+            Side::Right => Side::Left,
+            Side::Top => self.away_side(),
+        }
     }
 
     pub(super) fn dock_shape(&self) -> Option<(Pose, Vec2)> {
@@ -245,6 +275,11 @@ impl Stage {
             let mut gaze = Gaze::at(if self.glancing() { self.here() } else { self.head });
             gaze.call();
             self.sky.gaze = Some(gaze);
+        }
+        // Windows and Lumas take turns.
+        if !std::mem::replace(&mut self.hidden, true) {
+            self.sky.aside = true;
+            self.picker.open = false;
         }
         self.sky.open.insert(middle(self.sky.open.len()), id);
         self.sky.recent.push(id);
@@ -318,12 +353,14 @@ impl Stage {
             self.sky.open.retain(|o| *o != id);
             self.sky.recent.retain(|o| *o != id);
             let s = &mut self.screens[i];
-            s.turn_into(false);
+            s.turn_into(false, &[]);
             self.fetch(i);
             self.screens[i].fade = 0.0;
             if was {
                 pc.unfocus(self.sky.recent.last().copied());
             }
+            // It is a window to be seen now.
+            self.show_windows(pc);
         } else {
             let show = self.config.lumas.show;
             let seen = self.shape(Thing::Screen(id)).is_some() && self.screens[i].fade > 0.0;
@@ -331,7 +368,7 @@ impl Stage {
             self.screens[i].c.luma = true;
             self.burst(id, if seen { show } else { Show::None }, pc);
             self.screens[i].c.luma = false;
-            self.screens[i].turn_into(true);
+            self.screens[i].turn_into(true, &self.config.luma_widths);
             // The place for its star is only known now.
             if let Some((pose, wide, _)) = self.screens[i].star.left {
                 let size = Vec2::new(wide, wide * self.screens[i].aspect);
@@ -347,6 +384,13 @@ impl Stage {
             self.focus = None;
         }
         let was = self.sky.open.contains(&id);
+        // Its size outlives it, should the same program become one again.
+        if let Some(i) = self.screens.iter().position(|s| s.id == id) {
+            if !self.screens[i].fit {
+                self.screens[i].c.remember_width();
+            }
+            self.config.keep_luma_widths(&self.screens[i].c);
+        }
         self.screens.retain(|s| s.id != id);
         self.tidy_sky();
         if was {
@@ -358,23 +402,23 @@ impl Stage {
     pub(super) fn tidy_sky(&mut self) {
         let there: Vec<u64> = self.screens.iter().filter(|s| s.c.luma).map(|s| s.id).collect();
         let sky = &mut self.sky;
-        for list in [&mut sky.open, &mut sky.recent, &mut sky.tucked] {
+        for list in [&mut sky.open, &mut sky.recent] {
             list.retain(|id| there.contains(id));
         }
         sky.flights.retain(|f| there.contains(&f.id));
+        if sky.open.is_empty() && std::mem::take(&mut sky.aside) {
+            self.hidden = false;
+        }
     }
 
-    /// Puts all of them away for "Hide all", and out again.
-    pub(super) fn tuck(&mut self, away: bool, pc: &mut dyn Desktop) {
-        if away {
-            self.sky.tucked = self.sky.open.clone();
-            for id in self.sky.tucked.clone() {
-                self.send_home(id, Show::None, pc);
-            }
-        } else {
-            for id in std::mem::take(&mut self.sky.tucked) {
-                self.open_luma(id, Show::None, false, pc);
-            }
+    /// Shows all ordinary windows. They and Lumas take turns, so those go home.
+    pub(super) fn show_windows(&mut self, pc: &mut dyn Desktop) {
+        self.sky.aside = false;
+        if std::mem::take(&mut self.hidden) && self.config.auto_recenter {
+            self.recenter();
+        }
+        for id in self.sky.open.clone() {
+            self.send_home(id, self.config.lumas.show, pc);
         }
     }
 
@@ -386,9 +430,11 @@ impl Stage {
             s.star.held = None;
         }
         let from = *s.star.held.get_or_insert(to);
+        // The same movement of the hand carries what hangs further off further.
+        let far = TUG * s.star.seat.map_or(1.0, |t| (t.slot().away / AWAY).max(1.0));
         let by = to.pos - from.pos;
         s.star.tug = by * 0.6;
-        s.star.pulled |= !s.star.resized && (by.length() > TUG || from.rot.angle_between(to.rot).to_degrees() > TWIST);
+        s.star.pulled |= !s.star.resized && (by.length() > far || from.rot.angle_between(to.rot).to_degrees() > TWIST);
     }
 
     /// Both hands stretch it, which is not a throw however far they go.
@@ -434,8 +480,17 @@ impl Stage {
             return;
         }
         let sizes: Vec<Vec2> = self.sky.open.iter().filter_map(|id| self.screen(*id)).map(Screen::whole).collect();
-        let (slots, mut half) = arrange(&sizes);
         let used = |id: u64| self.sky.open.contains(&id);
+        // While a hand resizes one, all stay where they are.
+        let busy = self.hands.iter().any(|h| match h.held {
+            Held::Carry { thing: Thing::Screen(id), .. } => used(id),
+            Held::Slider(_) => self.focus.is_some_and(used),
+            _ => false,
+        });
+        if !busy || self.sky.slots.0.len() != sizes.len() {
+            self.sky.slots = arrange(&sizes);
+        }
+        let (slots, mut half) = self.sky.slots.clone();
         let hold = self.hands.iter().any(|h| match h.held {
             Held::Carry { thing: Thing::Screen(id), .. } => used(id),
             Held::Mouse { screen, .. } | Held::Wait { screen, .. } | Held::Pinch { screen, .. } => used(screen),
@@ -468,7 +523,7 @@ impl Stage {
             let menu = self.sky.board;
             let Some(s) = self.screen_mut(id) else { continue };
             let plan = s.star.show.plan();
-            let slot = s.star.seat.map_or(Slot { turn: Vec2::ZERO, scale: 1.0 }, |t| t.slot());
+            let slot = s.star.seat.map_or(Slot::MIDDLE, |t| t.slot());
             let place = view.map(|v| slot.pose(v));
             if !held {
                 s.star.tug *= (-dt / 0.09).exp();
@@ -536,7 +591,7 @@ impl Stage {
             f.flight.time += self.dt;
             let Some(star) = self.star_at(f.id).filter(|_| !f.flight.over()) else { return false };
             if let Some((place, s)) = self.sky.gaze.as_ref().zip(self.screen(f.id)).filter(|_| !f.flight.home) {
-                let slot = s.star.seat.map_or(Slot { turn: Vec2::ZERO, scale: 1.0 }, |t| t.slot());
+                let slot = s.star.seat.map_or(Slot::MIDDLE, |t| t.slot());
                 f.window = End { pose: slot.pose(place.pose()), size: s.whole() * slot.scale };
             }
             let sparks: Vec<_> = f.flight.sparks(f.window, star).collect();
@@ -579,7 +634,7 @@ impl Stage {
                 let Page::Apps(of) = self.sky.page else { return };
                 self.replacing = of;
                 let luma = of.is_none() && self.sky.as_luma;
-                if let Some(id) = self.pick(n, pc).filter(|_| luma) {
+                if let Some(id) = self.pick(n, luma, pc).filter(|_| luma) {
                     if self.screen(id).is_some_and(|s| !s.c.luma) {
                         self.toggle_luma(id, pc);
                     }
@@ -588,7 +643,14 @@ impl Stage {
                 self.changed();
             }
             Press::AsLuma(on) => self.sky.as_luma = on,
-            Press::Side(s) => self.config.lumas.side = Some(s),
+            Press::Side(s) => {
+                let was = self.dock_side();
+                self.config.lumas.side = Some(s);
+                if self.dock_side() != was {
+                    // It comes in anew on its other side.
+                    self.sky.dock.amount = 0.0;
+                }
+            }
             Press::Leeway(l) => self.config.lumas.leeway = l,
             Press::Show(s) => {
                 self.config.lumas.show = s;
@@ -649,7 +711,7 @@ impl Stage {
             below: all > first + each && page != Page::Settings,
             as_luma: self.sky.as_luma,
             lumas: self.config.lumas,
-            side: self.dock_side(),
+            side: self.star_side(),
             hover: [None; 2],
             pressed: [None; 2],
         });
@@ -740,7 +802,14 @@ impl Stage {
         if let Some((b, star)) = self.sky.tip_at.filter(|_| self.sky.tip.amount > 0.0 && self.sky.tip_drawn.is_some()).and_then(|id| self.sky.board.zip(self.star_at(id))) {
             let width = star::TIP.0 as f32 / DENSE * 0.95 * b.unit;
             let tall = width * star::TIP.1 as f32 / star::TIP.0 as f32;
-            let pose = star.pose.offset(Vec3::new(0.0, star.size.x * 0.62 + tall / 2.0, 0.004));
+            // Away from the menu and from the other stars.
+            let reach = self.sky.tip_drawn.as_ref().map_or(0.0, |t| star::tip_wide(&t.0, t.1)) / star::TIP.0 as f32 * width / 2.0;
+            let out = match self.star_side() {
+                Side::Top => Vec3::Y * (star.size.x * 0.62 + tall / 2.0),
+                Side::Left => Vec3::NEG_X * (star.size.x * 0.66 + reach),
+                Side::Right => Vec3::X * (star.size.x * 0.66 + reach),
+            };
+            let pose = star.pose.offset(out + Vec3::Z * 0.004);
             menu.push(shown(Layer::Tip, pose, width, soft(self.sky.tip.amount) * board));
         }
         for f in &self.sky.flights {
@@ -777,12 +846,13 @@ impl Screen {
     }
 
     /// Makes a Luma of it, or an ordinary window.
-    fn turn_into(&mut self, luma: bool) {
+    fn turn_into(&mut self, luma: bool, known: &[(String, f32)]) {
         // One that never got a picture has no size of its own yet.
         if !self.fit {
             self.c.remember_width();
         }
         self.c.luma = luma;
+        self.c.learn(known);
         let source = self.c.source.clone();
         self.fit = !self.c.show(source);
         (self.c.anchor, self.c.locked) = (Anchor::Room, false);
@@ -798,5 +868,3 @@ impl Screen {
 fn soft(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
-
-const _: () = assert!(LUMA_AWAY < AWAY, "Lumas hang before other screens");

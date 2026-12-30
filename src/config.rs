@@ -19,6 +19,8 @@ const SLIDER_WIDTHS: (f32, f32) = (0.4, 4.0);
 pub const LAYOUTS: usize = 3;
 /// For how many things a screen remembers its size.
 const WIDTHS: usize = 40;
+/// Sets their names apart for Lumas.
+const LUMA: &str = " (luma)";
 
 /// The settings that have a slider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,7 +163,7 @@ impl ScreenConfig {
     /// What its size is remembered by. One that hangs in the view has another
     /// than one that stands in the room.
     fn key(&self) -> String {
-        self.source.key() + if self.luma { " (luma)" } else { "" }
+        self.source.key() + if self.luma { LUMA } else { "" }
     }
 
     /// Notes how wide it is for what it shows now.
@@ -171,6 +173,12 @@ impl ScreenConfig {
         self.widths.push((key, self.width));
         let old = self.widths.len().saturating_sub(WIDTHS);
         self.widths.drain(..old);
+    }
+
+    /// Takes over widths for what it does not know yet.
+    pub fn learn(&mut self, known: &[(String, f32)]) {
+        let new: Vec<_> = known.iter().filter(|(k, _)| self.widths.iter().all(|(o, _)| o != k)).cloned().collect();
+        self.widths.extend(new.into_iter().filter(|(_, w)| w.is_finite()).map(|(k, w)| (k, w.clamp(MIN_WIDTH, MAX_WIDTH))));
     }
 
     /// Shows something else, as wide as that last was here. False if it never
@@ -227,6 +235,8 @@ pub struct Config {
     /// after everything was hidden.
     pub auto_recenter: bool,
     pub lumas: Lumas,
+    /// How wide removed Lumas were, by what they showed.
+    pub luma_widths: Vec<(String, f32)>,
     /// Open a picture frame when both hands make the framing gesture.
     pub photo_gesture: bool,
     /// Take pictures from the left eye instead of the right.
@@ -254,6 +264,7 @@ impl Default for Config {
             bar_edge: Edge::Bottom,
             auto_recenter: false,
             lumas: Lumas::default(),
+            luma_widths: Vec::new(),
             photo_gesture: true,
             photo_left_eye: false,
             photo_copy: true,
@@ -266,6 +277,17 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Keeps the sizes of a Luma that is about to go.
+    pub fn keep_luma_widths(&mut self, c: &ScreenConfig) {
+        let of = c.widths.iter().filter(|(k, _)| k.ends_with(LUMA));
+        for (k, w) in of {
+            self.luma_widths.retain(|(o, _)| o != k);
+            self.luma_widths.push((k.clone(), *w));
+        }
+        let old = self.luma_widths.len().saturating_sub(WIDTHS);
+        self.luma_widths.drain(..old);
+    }
+
     pub fn bars(&self) -> Bars {
         Bars { edge: self.bar_edge, wrist: self.wrist_bar, windows: self.window_bars }
     }
@@ -304,6 +326,7 @@ impl Config {
             bar_edge: serde_json::from_value(get("bar_edge")).unwrap_or(fresh.bar_edge),
             auto_recenter: get("auto_recenter").as_bool().unwrap_or(fresh.auto_recenter),
             lumas: serde_json::from_value(get("lumas")).unwrap_or_default(),
+            luma_widths: serde_json::from_value(get("luma_widths")).unwrap_or_default(),
             photo_gesture: get("photo_gesture").as_bool().unwrap_or(fresh.photo_gesture),
             photo_left_eye: get("photo_left_eye").as_bool().unwrap_or(fresh.photo_left_eye),
             photo_copy: get("photo_copy").as_bool().unwrap_or(fresh.photo_copy),
@@ -403,6 +426,7 @@ mod tests {
             assert_eq!(c.layouts, vec![Some(vec![]), None, None]);
             let mut c = Config::default();
             c.auto_recenter = true;
+            c.luma_widths = vec![("app".into(), 0.7)];
             c.lumas = Lumas { show: crate::luma::Show::Full, side: Some(crate::luma::Side::Right), ..Lumas::default() };
             c.screens.push(ScreenConfig { luma: true, ..ScreenConfig::default() });
             c.screens[0].place = Some(Pose::IDENTITY);

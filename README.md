@@ -109,7 +109,7 @@ file while the app is closed.
 
 ### Lumas
 
-A Luma is a window that waits as a small star above your wrist menu, with its
+A Luma is a window that waits as a small star beside your wrist menu, with its
 program's icon on it, until you need it.
 
 - **Press the star** and the window flies out to the middle of your view and gets
@@ -119,18 +119,21 @@ program's icon on it, until you need it.
   and it bursts into light that flies back to its star. Pressing the star again does
   the same, and also works for one that is locked. Resizing it with both hands or
   the stick does not send it away.
-- **Open several** and they make room for each other.
+- **Open several** and they make room for each other. Bigger ones hang further away
+  and smaller ones closer. Each keeps its size for every program it shows.
 - **Hold the trigger on the star** for its settings, as a Luma has no toolbar. Its
   bar is only there if bars are switched on.
 
 **Windows** on the wrist menu opens a panel beside it. There you make new windows,
 choose what each one shows, turn them into Lumas and back with the star, or remove
-them. The sliders at its top set on which side of the menu the panel opens, how much
+them. The sliders at its top set where the stars sit (left of the menu, on top or to
+the right; the panel keeps clear of them), how much
 of a show the stars make, from nothing at all to **Full**, and how closely open Lumas
 follow your view.
 
-Hide all puts open Lumas away and brings them back. After a restart they all wait as
-stars. A gray star means that its program is not open on your PC.
+Lumas and your other windows take turns. Opening a Luma hides the windows until the
+last one is back at its star, unless they were hidden already. Showing the windows
+sends all Lumas home. After a restart they all wait as stars. A gray star means that its program is not open on your PC.
 
 ### Wrist tap
 

@@ -1998,11 +1998,11 @@ impl Stage {
             Action::Dock(p) => return self.press_dock(p, pc),
             Action::Stay(how) => self.stay(how, hand),
             Action::NextDevice => self.next_device(),
-            Action::Pick(n) => drop(self.pick(n, pc)),
+            Action::Pick(n) => drop(self.pick(n, false, pc)),
             Action::PreviousPage => self.page = self.page.saturating_sub(1),
             Action::NextPage => self.page += 1,
             Action::ClosePicker => self.picker.open = false,
-            Action::BringHere => self.bring_all(),
+            Action::BringHere => self.bring_all(pc),
             Action::ToggleHideAll => self.toggle_hidden(pc),
             Action::ToggleLockAll => {
                 let on = !self.status().all_locked;
@@ -2106,9 +2106,8 @@ impl Stage {
     }
 
     fn toggle_hidden(&mut self, pc: &mut dyn Desktop) {
-        self.hidden = !self.hidden;
-        self.tuck(self.hidden, pc);
-        if self.hidden {
+        if !self.hidden {
+            self.hidden = true;
             self.picker.open = false;
             self.put_away.clear();
             // The wrist menu stays: it is how everything is shown again.
@@ -2117,9 +2116,7 @@ impl Stage {
                 self.put_away.push(i);
             }
         } else {
-            if self.config.auto_recenter {
-                self.recenter();
-            }
+            self.show_windows(pc);
             for i in std::mem::take(&mut self.put_away) {
                 self.widgets[i].open(self.head);
             }
@@ -2140,13 +2137,15 @@ impl Stage {
     }
 
     /// Puts something from the list on a screen, and says on which.
-    fn pick(&mut self, n: usize, pc: &mut dyn Desktop) -> Option<u64> {
+    fn pick(&mut self, n: usize, luma: bool, pc: &mut dyn Desktop) -> Option<u64> {
         let (source, _) = self.choices.get(n).cloned()?;
         self.picker.open = false;
-        if std::mem::take(&mut self.hidden) && self.config.auto_recenter {
-            self.recenter();
+        let known = self.screens.iter().position(|s| s.c.source.same(&source));
+        let changed = self.replacing.and_then(|id| self.screens.iter().position(|s| s.id == id));
+        if !luma && !known.or(changed).is_some_and(|i| self.screens[i].c.luma) {
+            self.show_windows(pc);
         }
-        if let Some(i) = self.screens.iter().position(|s| s.c.source.same(&source)) {
+        if let Some(i) = known {
             let id = self.screens[i].id;
             if self.screens[i].c.luma {
                 self.open_luma(id, self.config.lumas.show, true, pc);
@@ -2156,13 +2155,16 @@ impl Stage {
             self.set_focus(id);
             return Some(id);
         }
-        if let Some(i) = self.replacing.and_then(|id| self.screens.iter().position(|s| s.id == id)) {
+        if let Some(i) = changed {
             // A new number, so that nothing of the old picture is kept.
             self.next_id += 1;
             let s = &mut self.screens[i];
             // One that never got a picture has no size of its own yet.
             if !s.fit {
                 s.c.remember_width();
+            }
+            if s.c.luma {
+                s.c.learn(&self.config.luma_widths);
             }
             (s.id, s.live, s.fit) = (self.next_id, false, !s.c.show(source));
             (s.star, s.grown) = (lumas::Star::settled(), 1.0);
@@ -2177,8 +2179,8 @@ impl Stage {
         Some(id)
     }
 
-    fn bring_all(&mut self) {
-        self.hidden = false;
+    fn bring_all(&mut self, pc: &mut dyn Desktop) {
+        self.show_windows(pc);
         let head = self.head;
         let near = |p: Pose| p.pos.distance(head.pos) < 1.0;
         // Something worn within reach is where it should be.
@@ -2222,7 +2224,7 @@ impl Stage {
                 }
             }
         }
-        self.sky.tucked.clear();
+        self.sky.aside = false;
         self.tidy_sky();
         self.settle_in();
     }

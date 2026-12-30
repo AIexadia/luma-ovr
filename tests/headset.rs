@@ -1529,6 +1529,14 @@ fn a_recorded_wrist_tap_hides_everything_and_brings_it_back() {
 #[ignore]
 fn draws_pictures_of_the_room() {
     let mut s = Sim::complete(Config { screens: [lumas(4).screens, vec![ScreenConfig::default()]].concat(), ..Config::default() });
+    for (name, side) in [("left", Side::Left), ("top", Side::Top), ("right", Side::Right)] {
+        let mut c = lumas(4);
+        c.lumas.side = Some(side);
+        let mut s = Sim::complete(c);
+        s.open_dock();
+        s.aim_at(1, star(2), Vec2::splat(0.5), 1.0);
+        s.photograph(&format!("room-stars-{name}"), s.head.unwrap(), (1500, 900), 2.0);
+    }
     for (i, title) in ["Chat", "Music"].iter().enumerate() {
         s.pc.icons.insert(title.to_string(), Icon(std::sync::Arc::new(luma_ovr::ui::shrunk(&luma_ovr::ui::app_icon(&luma_ovr::ui::READY[i + 1].1), 128))));
     }
@@ -2162,13 +2170,13 @@ fn windows_are_made_assigned_and_removed_beside_the_menu() {
     let mut s = Sim::complete(Config::default());
     s.open_dock();
     assert!(s.layer(DOCK).is_some());
-    // On the side away from the hand, until told otherwise.
+    // Opposite the stars, which are on the side away from the arm at first.
     let side = |s: &Sim| s.pose(WRIST).inverse().then(s.pose(DOCK)).pos.x;
-    assert!(side(&s) < 0.0);
+    assert!(side(&s) > 0.0);
     s.dock(Press::Go(Page::Settings));
     s.dock(Press::Side(Side::Right));
     s.run(30);
-    assert!(side(&s) > 0.0);
+    assert!(side(&s) < 0.0);
     s.dock(Press::Leeway(Leeway::Loosely));
     s.dock(Press::Show(Show::Subtle));
     let l = s.stage.config().lumas;
@@ -2206,47 +2214,222 @@ fn windows_are_made_assigned_and_removed_beside_the_menu() {
     assert!(s.layer(DOCK).is_none(), "leaves with the menu");
 }
 
-#[test]
-fn lumas_get_along_with_hiding_recentering_and_restarts() {
+/// Which screens can be seen.
+fn seen(s: &Sim) -> Vec<u64> {
+    let mut v: Vec<u64> = s.stage.layers().iter().filter_map(|l| match l.layer {
+        Layer::Screen(id) if l.alpha > 0.9 => Some(id),
+        _ => None,
+    }).collect();
+    v.sort();
+    v
+}
+
+fn lumas_and_a_window() -> Sim {
     let mut c = lumas(2);
     c.screens.push(ScreenConfig::default());
-    let mut s = Sim::complete(c);
+    Sim::complete(c)
+}
+
+#[test]
+fn lumas_and_windows_take_turns() {
+    let mut s = lumas_and_a_window();
+    assert_eq!(seen(&s), [3]);
+    // The window makes way, and is back once the last Luma is home.
+    s.poke(1, 3);
+    s.look_ahead();
+    assert_eq!(seen(&s), [1]);
+    s.poke(2, 3);
+    s.look_ahead();
+    assert_eq!(seen(&s), [1, 2]);
+    s.poke(1, 3);
+    s.look_ahead();
+    assert_eq!(seen(&s), [2]);
+    s.aim_at(1, Layer::Screen(2), Vec2::splat(0.5), 0.5625);
+    s.hands[1].grab = true;
+    s.run(3);
+    s.hands[1].aim.as_mut().unwrap().pos.y += 0.4;
+    s.run(150);
+    s.put_down();
+    assert_eq!(seen(&s), [3]);
+    // Showing the windows puts Lumas away, and hiding them leaves them there.
     s.poke(1, 3);
     s.look_ahead();
     s.dashboard(Action::ToggleHideAll);
-    s.run(60);
-    assert!(s.layer(SCREEN).is_none() && s.layer(Layer::Screen(3)).is_none());
-    // One star brings one window, not all of them.
-    s.poke(2, 3);
-    s.look_ahead();
-    assert!(s.layer(Layer::Screen(2)).is_some() && s.layer(Layer::Screen(3)).is_none());
+    s.run(150);
+    assert_eq!((seen(&s), s.stage.lumas_out().len()), (vec![3], 0));
     s.dashboard(Action::ToggleHideAll);
     s.run(60);
-    assert_eq!(s.stage.lumas_out().len(), 2);
-    assert!(s.layer(Layer::Screen(3)).is_some());
-    s.dashboard(Action::BringHere);
+    assert_eq!((seen(&s), s.stage.lumas_out().len()), (vec![], 0));
+    // Windows that were hidden before stay so.
+    s.poke(1, 3);
+    s.look_ahead();
+    assert_eq!(seen(&s), [1]);
+    s.poke(1, 3);
+    s.look_ahead();
+    assert!(seen(&s).is_empty());
+    // A closed program puts its Luma away like a hand does.
+    s.dashboard(Action::ToggleHideAll);
+    s.poke(1, 3);
+    s.look_ahead();
+    s.pc.closed.push(1);
+    s.run(400);
+    assert_eq!(seen(&s), [3]);
+}
+
+#[test]
+fn every_way_to_show_windows_puts_lumas_away() {
+    for way in 0..4 {
+        let mut s = lumas_and_a_window();
+        s.dashboard(Action::ToggleKeyboard);
+        s.poke(1, 3);
+        s.look_ahead();
+        assert!(s.layer(KEYS).is_some(), "there to type into the Luma");
+        let mut now = vec![3];
+        match way {
+            0 => s.dashboard(Action::BringHere),
+            1 => {
+                s.look_at_wrist();
+                s.aim_at(1, WRIST, Vec2::new(0.54, 0.595), s.aspect(WRIST));
+                s.click(1);
+            }
+            2 => {
+                s.open_dock();
+                s.dock(Press::Star(2));
+                now = vec![2, 3];
+            }
+            _ => {
+                s.open_dock();
+                s.dock(Press::Go(Page::Apps(None)));
+                s.dock(Press::App(1));
+                now = vec![3, 4];
+            }
+        }
+        s.look_ahead();
+        assert_eq!((seen(&s), s.stage.lumas_out().len()), (now, 0), "way {way}");
+    }
+    // A new Luma is no reason to.
+    let mut s = lumas_and_a_window();
+    s.poke(1, 3);
+    s.open_dock();
+    s.dock(Press::Go(Page::Apps(None)));
+    s.dock(Press::AsLuma(true));
+    s.dock(Press::App(1));
+    s.look_ahead();
+    assert_eq!(seen(&s), [1]);
+}
+
+#[test]
+fn stars_and_the_panel_go_around_the_menu_without_touching() {
+    for n in [1usize, 4, 7] {
+        for side in Side::ALL {
+            let mut c = Config { screens: (0..n).map(|i| luma(&format!("App {i}"))).collect(), ..Config::default() };
+            c.lumas.side = Some(side);
+            let mut s = Sim::complete(c);
+            s.open_dock();
+            s.run(20);
+            let menu = s.pose(WRIST).inverse();
+            // The menu's own unit: its picture is 908 wide.
+            let unit = s.layer(WRIST).unwrap().width / 908.0;
+            let at = |l: Layer| menu.then(s.pose(l)).pos / unit;
+            let stars: Vec<Vec3> = (1..=n as u64).map(|i| at(star(i))).collect();
+            let dock = at(DOCK).x;
+            for (i, p) in stars.iter().enumerate() {
+                match side {
+                    Side::Left => assert!(p.x < -470.0 && dock > 440.0, "{p}"),
+                    Side::Right => assert!(p.x > 470.0 && dock < -440.0, "{p}"),
+                    Side::Top => assert!(p.y > 370.0 && p.x.abs() < 440.0 && dock.abs() > 440.0, "{p}"),
+                }
+                assert!(stars[i + 1..].iter().all(|q| p.truncate().distance(q.truncate()) > 80.0), "{stars:?}");
+            }
+            // Each can still be pressed, the outer ones too.
+            s.aim_at(1, star(n as u64), Vec2::splat(0.5), 1.0);
+            s.click(1);
+            assert_eq!(s.stage.lumas_out(), [n as u64], "{side:?} {n}");
+        }
+    }
+}
+
+#[test]
+fn a_luma_hangs_as_far_off_as_it_is_big_and_keeps_its_size() {
+    let mut s = Sim::complete(lumas(2));
+    let far = |s: &Sim, id: u64| s.pose(Layer::Screen(id)).pos.distance(head().pos);
+    s.poke(1, 3);
+    s.look_ahead();
+    let near = far(&s, 1);
+    s.aim_at(1, SCREEN, Vec2::splat(0.5), 0.5625);
+    s.hands[1].grab = true;
+    s.run(3);
+    s.hands[1].stick.x = 1.0;
+    s.run(70);
+    s.hands[1].stick.x = 0.0;
+    s.run(30);
+    let wide = s.stage.config().screens[0].width;
+    assert!(wide > 1.2, "{wide}");
+    assert!((far(&s, 1) - near).abs() < 0.03, "stays while it is held");
+    s.hands[1].grab = false;
+    s.run(5);
+    assert!(far(&s, 1) < near + 0.2, "glides");
+    s.run(150);
+    assert!(far(&s, 1) > near + 0.25 && s.stage.lumas_out() == [1]);
+    s.put_down();
+    // Beside a smaller one it stays further off.
+    s.poke(2, 3);
+    s.look_ahead();
+    assert!(far(&s, 1) > far(&s, 2) + 0.25);
+    // The size is there again after a trip home, a restart and another app.
+    s.poke(1, 3);
+    s.look_ahead();
+    s.poke(1, 3);
+    s.look_ahead();
+    assert_eq!(s.stage.config().screens[0].width, wide);
+    let saved = serde_json::to_string(&s.stage.config()).unwrap();
+    let mut s = Sim::complete(serde_json::from_str(&saved).unwrap());
+    s.pc.sources = vec![window("Chat"), Source::Monitor(1)];
+    s.open_dock();
+    let width = |s: &Sim| s.stage.config().screens[0].width;
+    s.dock(Press::Go(Page::Apps(Some(1))));
+    s.dock(Press::App(1));
+    s.run(30);
+    assert_ne!(width(&s), wide);
+    let id = s.stage.screens().nth(1).unwrap().0;
+    s.dock(Press::Remove(id));
+    let id = s.stage.screens().next().unwrap().0;
+    s.dock(Press::Remove(id));
+    // Even one that was removed and made anew.
+    s.dock(Press::Go(Page::Apps(None)));
+    s.dock(Press::AsLuma(true));
+    s.dock(Press::App(0));
+    s.run(30);
+    assert!(s.stage.config().screens[0].luma);
+    assert!((width(&s) - wide).abs() < 1e-3, "{}", width(&s));
+}
+
+#[test]
+fn lumas_get_along_with_recentering_and_restarts() {
+    let mut s = lumas_and_a_window();
     s.dashboard(Action::ToggleLockAll);
-    s.run(60);
-    assert!(off(&s, 1) < 60.0 && off(&s, 2) < 60.0);
     let c = s.stage.config();
     assert!(!c.screens[0].locked && c.screens[2].locked && c.screens[0].place.is_none());
     let again = Sim::complete(serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap());
-    assert!(again.stage.lumas_out().is_empty() && again.layer(Layer::Screen(3)).is_some());
-    // Its program is closed: the star stays, and does nothing until it is back.
-    s.pc.closed.push(1);
-    s.run(300);
-    assert_eq!(s.stage.lumas_out(), [2]);
+    assert!(again.stage.lumas_out().is_empty() && seen(&again) == [3]);
+    // Everything makes way for the SteamVR dashboard, and is back after it.
     s.poke(1, 3);
-    s.run(30);
-    assert_eq!(s.stage.lumas_out(), [2]);
-    assert!(s.layer(star(1)).is_some());
-    s.pc.closed.clear();
-    s.poke(1, 3);
-    assert_eq!(s.stage.lumas_out().len(), 2);
-    // Everything makes way for the SteamVR dashboard.
+    s.look_ahead();
     s.dashboard = true;
     s.run(60);
     assert!(s.layer(SCREEN).is_none() && s.layer(star(1)).is_none());
+    s.dashboard = false;
+    s.run(60);
+    assert_eq!(seen(&s), [1]);
+    // Its program is closed: the star stays, and does nothing until it is back.
+    s.pc.closed.push(1);
+    s.run(300);
+    s.poke(1, 3);
+    s.run(30);
+    assert!(s.stage.lumas_out().is_empty() && s.layer(star(1)).is_some());
+    s.pc.closed.clear();
+    s.poke(1, 3);
+    assert_eq!(s.stage.lumas_out(), [1]);
 }
 
 #[test]

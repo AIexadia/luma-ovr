@@ -228,9 +228,15 @@ pub fn cloud(cloud: &Cloud, theme: &Theme) -> Pixmap {
 /// The name beside a star that is pointed at.
 pub const TIP: (u32, u32) = (640, 128);
 
+/// How much of that picture the name and the hint fill.
+pub fn tip_wide(name: &str, hint: &str) -> f32 {
+    let name = Canvas::fit(Face::Body(600.0), 30.0, 520.0, name);
+    Canvas::text_width(Face::Body(600.0), 30.0, &name).max(Canvas::text_width(Face::Body(400.0), 24.0, hint)) + 64.0
+}
+
 pub fn tip(name: &str, hint: &str, theme: &Theme) -> Pixmap {
     let name = Canvas::fit(Face::Body(600.0), 30.0, 520.0, name);
-    let wide = Canvas::text_width(Face::Body(600.0), 30.0, &name).max(Canvas::text_width(Face::Body(400.0), 24.0, hint)) + 64.0;
+    let wide = tip_wide(&name, hint);
     let mut c = Canvas::new(TIP.0, TIP.1, theme);
     let plate = Rect::new((TIP.0 as f32 - wide) / 2.0, 14.0, wide, 94.0);
     c.shadow(plate, 34.0, 20.0, 5.0, 110);

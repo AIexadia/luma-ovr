@@ -145,7 +145,20 @@ impl Leeway {
 #[serde(rename_all = "lowercase")]
 pub enum Side {
     Left,
+    Top,
     Right,
+}
+
+impl Side {
+    pub const ALL: [Side; 3] = [Side::Left, Side::Top, Side::Right];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Side::Left => "Left",
+            Side::Top => "Top",
+            Side::Right => "Right",
+        }
+    }
 }
 
 /// What people can set about all of them.
@@ -154,8 +167,8 @@ pub enum Side {
 pub struct Lumas {
     pub show: Show,
     pub leeway: Leeway,
-    /// The side of the wrist menu that its panel of windows opens on. None is
-    /// the one away from the hand.
+    /// Where the stars sit around the wrist menu. None is the side away from
+    /// the arm. The panel of windows keeps to the other one.
     pub side: Option<Side>,
 }
 
@@ -251,12 +264,17 @@ impl Gaze {
 pub struct Slot {
     pub turn: Vec2,
     pub scale: f32,
+    /// Metres from the eyes.
+    pub away: f32,
 }
 
 impl Slot {
+    /// Right ahead.
+    pub const MIDDLE: Slot = Slot { turn: Vec2::ZERO, scale: 1.0, away: AWAY };
+
     pub fn pose(self, view: Pose) -> Pose {
         let rot = Quat::from_rotation_y(-self.turn.x.to_radians()) * Quat::from_rotation_x(self.turn.y.to_radians());
-        view.then(Pose { pos: rot * Vec3::NEG_Z * AWAY, rot })
+        view.then(Pose { pos: rot * Vec3::NEG_Z * self.away, rot })
     }
 }
 
@@ -264,28 +282,36 @@ impl Slot {
 #[derive(Clone, Copy, Debug)]
 pub struct Seat {
     at: Vec3,
-    drift: Spring,
+    away: f32,
+    drift: (Spring, Spring),
 }
 
 impl Seat {
     pub fn new(s: Slot) -> Seat {
-        Seat { at: s.turn.extend(s.scale), drift: Spring::default() }
+        Seat { at: s.turn.extend(s.scale), away: s.away, drift: Default::default() }
     }
 
     pub fn go(&mut self, to: Slot, dt: f32) {
-        self.at = self.drift.step(self.at, to.turn.extend(to.scale), 0.32, dt);
+        self.at = self.drift.0.step(self.at, to.turn.extend(to.scale), 0.32, dt);
+        self.away = self.drift.1.step(Vec3::X * self.away, Vec3::X * to.away, 0.32, dt).x;
     }
 
     pub fn slot(&self) -> Slot {
-        Slot { turn: self.at.truncate(), scale: self.at.z }
+        Slot { turn: self.at.truncate(), scale: self.at.z, away: self.away }
     }
+}
+
+/// How far away a window of this size hangs, in metres. Bigger ones are further
+/// off, but still look bigger.
+pub fn away(size: Vec2) -> f32 {
+    (AWAY * (size.x.max(size.y * 1.4) / 0.8).powf(0.6)).clamp(0.75, 4.0)
 }
 
 /// Finds a place for each window of these sizes, in metres, and says how far
 /// the group reaches from its middle. They stand in a row, or in several if
 /// there are too many, and shrink only if that is not enough either.
 pub fn arrange(sizes: &[Vec2]) -> (Vec<Slot>, Vec2) {
-    let angles: Vec<Vec2> = sizes.iter().map(|s| (*s / 2.0 / AWAY).map(f32::atan) * 360.0 / PI).collect();
+    let angles: Vec<Vec2> = sizes.iter().map(|s| (*s / 2.0 / away(*s)).map(f32::atan) * 360.0 / PI).collect();
     let n = angles.len();
     let rows = |r: usize| -> Vec<&[Vec2]> {
         let mut rest = &angles[..];
@@ -300,12 +326,13 @@ pub fn arrange(sizes: &[Vec2]) -> (Vec<Slot>, Vec2) {
     let (rows, scale) = (rows(best.0), best.1);
     let all = size(&rows) * scale;
     let mut slots = Vec::new();
+    let mut far = sizes.iter().map(|s| away(*s));
     let mut top = all.y / 2.0;
     for row in rows {
         let mut left = -wide(row) * scale / 2.0;
         let mid = top - tall(row) * scale / 2.0;
         for a in row {
-            slots.push(Slot { turn: Vec2::new(left + a.x * scale / 2.0, mid), scale });
+            slots.push(Slot { turn: Vec2::new(left + a.x * scale / 2.0, mid), scale, away: far.next().unwrap_or(AWAY) });
             left += (a.x + GAP.x) * scale;
         }
         top -= (tall(row) + GAP.y) * scale;
@@ -560,7 +587,7 @@ mod tests {
             let (slots, half) = arrange(&sizes);
             assert_eq!(slots.len(), n);
             assert!(n == 1 || half.x * 2.0 <= MOST.x + 0.1 && half.y * 2.0 <= MOST.y + 0.1, "{n}: {half}");
-            let boxes: Vec<(Vec2, Vec2)> = slots.iter().zip(&sizes).map(|(s, m)| (s.turn, (*m / 2.0 / AWAY).map(f32::atan) * 180.0 / PI * s.scale)).collect();
+            let boxes: Vec<(Vec2, Vec2)> = slots.iter().zip(&sizes).map(|(s, m)| (s.turn, (*m / 2.0 / away(*m)).map(f32::atan) * 180.0 / PI * s.scale)).collect();
             for (i, a) in boxes.iter().enumerate() {
                 assert!((a.0.abs() + a.1).cmple(half + 0.1).all(), "{n}: {a:?} in {half}");
                 for b in &boxes[i + 1..] {
@@ -570,6 +597,9 @@ mod tests {
         }
         let one = arrange(&[shapes[0]]).0[0];
         assert_eq!((one.turn, one.scale), (Vec2::ZERO, 1.0));
+        let (small, big) = (Vec2::new(0.4, 0.25), Vec2::new(2.0, 1.1));
+        assert!(away(small) < 0.9 && away(big) > 1.9);
+        assert!(small.x / away(small) < big.x / away(big), "a bigger one still looks bigger");
         assert_eq!(arrange(&shapes[..2]).0[0].scale, 1.0, "two stand side by side as they are");
         assert_eq!([0, 1, 2, 3, 4].map(middle), [0, 1, 1, 2, 2]);
     }

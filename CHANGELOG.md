@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.27.0
+
+- **Lumas:** the stars now sit to the left or right of your wrist menu, or on top of it. Choose under **Windows**, then the sliders. The Windows panel opens where the stars are not.
+- **Lumas:** they and your other windows now take turns. Opening a Luma hides the windows, and they are back once the last Luma is put away, unless you had hidden them yourself. Showing the windows puts all Lumas away, and hiding them again leaves the Lumas away.
+- **Lumas:** bigger ones hang further away and smaller ones closer. After you resize one, it glides to its new distance when you let go.
+- **Lumas:** each remembers its size for every program it shows, even if you remove it and make it again later.
+
 ## 0.26.0
 
 - **Lumas:** turn any window into a Luma, and it bursts into light that flies to your wrist menu and waits there as a star with its program's icon. Press the star to bring the window to the middle of your view, ready to type in. It follows you with some leeway.
