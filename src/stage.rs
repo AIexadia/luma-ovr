@@ -1903,7 +1903,11 @@ impl Stage {
             // A new number, so that nothing of the old picture is kept.
             self.next_id += 1;
             let s = &mut self.screens[i];
-            (s.id, s.live, s.fit, s.c.source) = (self.next_id, false, true, source);
+            // One that never got a picture has no size of its own yet.
+            if !s.fit {
+                s.c.remember_width();
+            }
+            (s.id, s.live, s.fit) = (self.next_id, false, !s.c.show(source));
             return self.set_focus(self.next_id);
         }
         let id = self.add(ScreenConfig { source, ..ScreenConfig::default() });
@@ -1949,6 +1953,8 @@ impl Stage {
             if let (Some(k), Some(s)) = (known, self.screens.last_mut()) {
                 // Already showing: keep its picture going.
                 (s.id, s.aspect, s.live, s.fade) = (k.id, k.aspect, k.live, k.fade);
+                // The sizes for other things are newer than the layout's.
+                s.c.widths = k.c.widths;
             }
         }
         self.settle_in();
@@ -2008,6 +2014,7 @@ impl Stage {
         let focus = self.focus.and_then(|id| self.screen(id));
         let mut screen = focus.map(|s| s.c.clone()).unwrap_or_default();
         (screen.place, screen.home) = (None, None);
+        screen.widths.clear();
         screen.anchor = Anchor::Room;
         screen.width = round(screen.width, 0.01);
         screen.curve = round(screen.curve, 0.001);

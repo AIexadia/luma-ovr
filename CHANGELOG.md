@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.22.0
+
+- **Screens:** a screen now remembers its size for each desktop and program you show on it. Switch it from Discord to a desktop and back, and each returns to the size it last had there, even after a restart.
+
 ## 0.21.0
 
 - **Keyboard:** a **Haptics** slider on the keyboard's **Settings** page sets how strongly its keys vibrate, from off to twice as strong.

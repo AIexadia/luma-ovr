@@ -702,6 +702,33 @@ fn a_window_can_be_added_changed_and_closed() {
 }
 
 #[test]
+fn each_thing_a_screen_shows_gets_its_own_size_back() {
+    // Started anew each time, so the sizes also have to survive that.
+    let mut s = Sim::new();
+    let turn_to = |s: &mut Sim, n: usize| {
+        s.toolbar(Action::Choose);
+        s.run(20);
+        s.press_on(1, Layer::Picker, Picker, Action::Pick(n));
+        s.run(30);
+        let c = s.stage.config();
+        *s = Sim::with(c);
+        s.stage.config().screens[0].clone()
+    };
+    let desktop = s.stage.config().screens[0].clone();
+    turn_to(&mut s, 2);
+    (0..3).for_each(|_| s.toolbar(Action::Bigger));
+    let notes = s.stage.config().screens[0].clone();
+    assert!((notes.width - desktop.width).abs() > 0.05, "{} {}", notes.width, desktop.width);
+    let back = turn_to(&mut s, 0);
+    assert_eq!((back.source, back.width), (Source::Monitor(0), desktop.width));
+    let at = back.place.unwrap().pos;
+    s.pc.sources[2] = window("Another page");
+    let again = turn_to(&mut s, 2);
+    assert_eq!((again.source, again.width), (window("Another page"), notes.width), "whatever its title says now");
+    assert!(again.place.unwrap().pos.distance(at) < 1e-3, "only the size changes");
+}
+
+#[test]
 fn a_closed_window_hides_and_returns_to_its_place() {
     let mut s = Sim::new();
     let was = s.pose(SCREEN);

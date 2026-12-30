@@ -57,8 +57,9 @@ under one screen, and its bar with them, until you point at their place.
 
 Point at a screen to bring out its toolbar. From left to right: the drag bar (unless
 it sits elsewhere), choose what it shows, make it smaller or bigger, open its
-settings, lock it in place, close it. The settings hold size, curve, opacity,
-frame rate and:
+settings, lock it in place, close it. When you change what it shows, it goes back to
+the size it last had for that desktop or program. The settings hold size, curve,
+opacity, frame rate and:
 
 - **Where it stays**: in the room, attached to a hand or tracker, or following
   one while ignoring small movements. Press the name to pick another hand or

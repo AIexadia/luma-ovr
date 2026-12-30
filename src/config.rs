@@ -16,6 +16,8 @@ pub const MIN_OPACITY: f32 = 0.1;
 /// Widths the slider covers. Each bit of travel grows the screen by the same share.
 const SLIDER_WIDTHS: (f32, f32) = (0.4, 4.0);
 pub const LAYOUTS: usize = 3;
+/// For how many things a screen remembers its size.
+const WIDTHS: usize = 40;
 
 /// The settings that have a slider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +54,17 @@ impl Source {
             _ => false,
         }
     }
+
+    /// What its size is remembered by. Titles change with every chat or page,
+    /// so all windows of a program count as one.
+    fn key(&self) -> String {
+        match self {
+            Source::Monitor(n) => format!("monitor {n}"),
+            // Windows shows all apps from its store through this one program.
+            Source::Window { exe, title, .. } if exe.eq_ignore_ascii_case("ApplicationFrameHost.exe") => title.clone(),
+            Source::Window { exe, .. } => exe.to_lowercase(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -59,6 +72,8 @@ impl Source {
 pub struct ScreenConfig {
     pub source: Source,
     pub width: f32,
+    /// How wide it last was with other things on it, the latest at the end.
+    pub widths: Vec<(String, f32)>,
     pub curve: f32,
     pub opacity: f32,
     /// Most pictures a second. 0 means as many as there are.
@@ -86,6 +101,7 @@ impl Default for ScreenConfig {
         ScreenConfig {
             source: Source::Monitor(0),
             width: 1.6,
+            widths: Vec::new(),
             curve: 0.11,
             opacity: 1.0,
             fps: 60,
@@ -109,6 +125,8 @@ fn within(v: f32, lo: f32, hi: f32, or: f32) -> f32 {
 impl ScreenConfig {
     fn checked(mut self) -> ScreenConfig {
         self.width = within(self.width, MIN_WIDTH, MAX_WIDTH, 1.6);
+        self.widths.retain(|(_, w)| w.is_finite());
+        self.widths.iter_mut().for_each(|(_, w)| *w = w.clamp(MIN_WIDTH, MAX_WIDTH));
         self.curve = within(self.curve, 0.0, MAX_CURVE, 0.11);
         self.opacity = within(self.opacity, MIN_OPACITY, 1.0, 1.0);
         self.place = self.place.filter(|p| p.is_sane());
@@ -119,6 +137,25 @@ impl ScreenConfig {
             }
         }
         self
+    }
+
+    /// Notes how wide it is for what it shows now.
+    pub fn remember_width(&mut self) {
+        let key = self.source.key();
+        self.widths.retain(|(k, _)| *k != key);
+        self.widths.push((key, self.width));
+        let old = self.widths.len().saturating_sub(WIDTHS);
+        self.widths.drain(..old);
+    }
+
+    /// Shows something else, as wide as that last was here. False if it never
+    /// was here.
+    pub fn show(&mut self, source: Source) -> bool {
+        self.source = source;
+        let key = self.source.key();
+        let known = self.widths.iter().find(|(k, _)| *k == key).map(|(_, w)| *w);
+        self.width = known.unwrap_or(self.width);
+        known.is_some()
     }
 
     /// Where a slider sits for this setting, 0 to 1.
@@ -272,6 +309,27 @@ mod tests {
         }
         c.set_knob(Knob::Curve, 0.02);
         assert_eq!(c.curve, 0.0);
+    }
+
+    #[test]
+    fn a_program_is_known_again_by_its_name_and_old_sizes_make_room() {
+        let window = |exe: &str, title: &str| Source::Window { exe: exe.into(), class: "C".into(), title: title.into() };
+        let mut c = ScreenConfig { width: 0.7, source: window("Discord.exe", "#general"), ..Default::default() };
+        c.remember_width();
+        assert!(!c.show(Source::Monitor(0)));
+        c.width = 2.0;
+        assert!(c.show(window("discord.exe", "@Mika")) && c.width == 0.7);
+        let store = |title| window("ApplicationFrameHost.exe", title);
+        c.show(store("Photos"));
+        c.remember_width();
+        assert!(!c.show(store("Calculator")), "another app in the same program");
+        for i in 0..100 {
+            c.show(Source::Monitor(i));
+            c.remember_width();
+        }
+        assert!(c.widths.len() == WIDTHS && c.show(Source::Monitor(99)) && !c.show(Source::Monitor(0)));
+        c.widths = vec![("a".into(), 99.0), ("b".into(), f32::NAN)];
+        assert_eq!(c.checked().widths, [("a".to_string(), MAX_WIDTH)]);
     }
 
     fn with_file(name: &str, test: impl Fn(&dyn Fn(&str) -> Config, &Path)) {
