@@ -2,6 +2,7 @@
 //! The app looks after overlays, textures, pointers and grabbing. Widgets know
 //! nothing about Windows or SteamVR, so they can be tested anywhere.
 
+use crate::click::Click;
 use crate::paste::News;
 use crate::place::Placement;
 use crate::space::Pose;
@@ -140,6 +141,8 @@ pub struct Status {
 pub enum Command {
     /// Hand 0 is left, 1 is right. Strength 0 to 1.
     Buzz { hand: usize, strength: f32 },
+    /// The sound of a key.
+    Click(Click),
     /// Opens the list of monitors and windows.
     AddScreen,
     ToggleKeyboard,

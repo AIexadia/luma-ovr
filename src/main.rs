@@ -40,6 +40,8 @@ mod player;
 #[cfg(windows)]
 mod renew;
 #[cfg(windows)]
+mod speaker;
+#[cfg(windows)]
 mod vr;
 #[cfg(windows)]
 mod window;

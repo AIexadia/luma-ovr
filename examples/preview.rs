@@ -138,8 +138,10 @@ fn keyboard() {
     let small = std::sync::Arc::new(luma_ovr::picture::Thumb((0..96 * 96u32).flat_map(|i| [(i / 96 * 2) as u8, 90, (i % 96 * 2) as u8, 255]).collect()));
     save("keyboard-reply", Scene { limit: Some(2000), vrchat: false, reply: true, picture: Some(&small), hint: "The picture goes to Mika. Enter sends it, Esc clears.", ..base(&typing) });
     save("keyboard-voice", Scene { mic: Mic { on: true, speech: true }, hint: "Listening. Pause for a moment to send what you said.", ..base(&typing) });
-    let settings = Page::Settings { layout: 0, mine: true, sends: true, wait: 2.5, model: true, edge: None, bars: true };
+    let settings = Page::Settings { layout: 0, mine: true, sends: true, wait: 2.5, model: true, haptics: 1.0, clicks: Some(0.5), edge: None, bars: true };
     save("keyboard-settings", Scene { keys: &[], page: settings, hover: [None; 2], hint: "Stays where you put it. Grab the bar at the bottom to move it.", ..base(&typing) });
+    let quiet = Page::Settings { layout: 2, mine: false, sends: false, wait: 2.5, model: false, haptics: 0.0, clicks: None, edge: None, bars: true };
+    save("keyboard-settings-off", Scene { keys: &[], page: quiet, hover: [None; 2], ..base(&typing) });
     let french = Layout::ready("French").unwrap().keys();
     let edit = Page::Edit { picked: Some(20), swapping: false };
     save("keyboard-side", Scene { bar: Some(Edge::Left), ..base(&typing) });

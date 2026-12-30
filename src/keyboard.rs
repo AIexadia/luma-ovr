@@ -2,7 +2,8 @@
 //! is put, and can hold on to a hand or tracker.
 
 use crate::chatbox::{Caption, Chatbox, LIMIT};
-use crate::keys::{KeyDef, Line, Stroke, Typing};
+use crate::click::Click;
+use crate::keys::{Cap, KeyDef, Line, Stroke, Typing};
 use crate::layout::{Layout, MINE, STEP};
 use crate::messages::{Chat, Clip, Post, SharedInbox};
 use crate::picture::{Grab, Thumb};
@@ -10,7 +11,7 @@ use crate::osc::{Link, VRCHAT};
 use crate::place::{Anchor, Leash, Placement};
 use crate::space::Pose;
 use crate::ui::Theme;
-use crate::ui::keyboard::{hit, Board, Mic, Mode, Page, Scene, Spot, SIZE};
+use crate::ui::keyboard::{hit, slide, Board, Mic, Mode, Page, Scene, Spot, SIZE};
 use crate::voice::{Heard, Phase, SharedVoice, Wish};
 use crate::widget::{Command, Edge, Key, Mods, Pointer, Widget, World};
 use glam::{Quat, Vec3};
@@ -21,6 +22,10 @@ use tiny_skia::Pixmap;
 const MIN_WIDTH: f32 = 0.25;
 const MAX_WIDTH: f32 = 1.6;
 const SLACK: (f32, f32) = (0.05, 0.5);
+/// Vibration at the right end of its slider, where 1 is the usual strength.
+const STRONGEST: f32 = 2.0;
+/// The sliders move in steps of this much of their length.
+const NOTCH: f32 = 0.05;
 /// Further than this from its hand or tracker, attaching fetches the keyboard.
 const ARMS_REACH: f32 = 0.6;
 /// A keyboard nobody holds on to is fetched when it is this far away.
@@ -65,6 +70,11 @@ struct Saved {
     speech_sends: bool,
     /// Seconds of silence that takes.
     speech_wait: f32,
+    /// Strength of the vibration, where 1 is the usual one and 0 is none.
+    haptics: f32,
+    /// Keys can be heard, this loud from 0 to 1.
+    clicks: bool,
+    click_volume: f32,
     /// Where the drag bar is. None goes by the general setting.
     bar_edge: Option<Edge>,
 }
@@ -85,6 +95,9 @@ impl Default for Saved {
             mine: None,
             speech_sends: true,
             speech_wait: 2.5,
+            haptics: 1.0,
+            clicks: false,
+            click_volume: 0.5,
             bar_edge: None,
         }
     }
@@ -96,6 +109,8 @@ impl Saved {
         let within = |v: f32, (lo, hi): (f32, f32), or: f32| if v.is_finite() { v.clamp(lo, hi) } else { or };
         self.width = within(self.width, (MIN_WIDTH, MAX_WIDTH), or.width);
         self.speech_wait = within(self.speech_wait, WAIT, or.speech_wait);
+        self.haptics = within(self.haptics, (0.0, STRONGEST), or.haptics);
+        self.click_volume = within(self.click_volume, (0.0, 1.0), or.click_volume);
         self.leash.metres = within(self.leash.metres, SLACK, or.leash.metres);
         self.leash.degrees = within(self.leash.degrees, (5.0, 90.0), or.leash.degrees);
         if !self.turns {
@@ -402,14 +417,20 @@ impl Keyboard {
     }
 
     fn press(&mut self, hand: usize, spot: Spot, world: &mut World) {
-        world.out.push(Command::Buzz { hand, strength: 0.4 });
+        // The sliders and the switch let the new setting be felt or heard.
+        if !matches!(spot, Spot::Haptics | Spot::Volume) {
+            self.buzz(hand, 0.4, world.out);
+            if spot != Spot::Clicks {
+                self.click(spot, world.out);
+            }
+        }
         match spot {
             Spot::Key(i) if self.page != Page::Keys => self.pick(hand, i, world.out),
             Spot::Key(i) => {
                 self.typed = 0.0;
                 if let Some(s) = self.typing.press(hand, &self.keys[i]) {
                     if !self.stroke(s, world.out) {
-                        world.out.push(Command::Buzz { hand, strength: 0.9 });
+                        self.buzz(hand, 0.9, world.out);
                     }
                 }
             }
@@ -439,7 +460,7 @@ impl Keyboard {
             },
             Spot::Layout(_) | Spot::ChangeKeys | Spot::Change | Spot::Swap | Spot::Narrower | Spot::Wider | Spot::Split | Spot::Remove | Spot::More | Spot::Back => {
                 if !self.rearrange(spot, world.out) {
-                    world.out.push(Command::Buzz { hand, strength: 0.9 });
+                    self.buzz(hand, 0.9, world.out);
                 }
             }
             Spot::Sends => {
@@ -462,14 +483,60 @@ impl Keyboard {
                 self.keep_spoken(world.out);
                 self.voice.want(Wish::Remove);
             }
+            Spot::Clicks => {
+                self.saved.clicks = !self.saved.clicks;
+                self.page = self.settings_page();
+                self.click(spot, world.out);
+                world.out.push(Command::Save);
+            }
+            // These follow the pointer.
+            Spot::Haptics | Spot::Volume => {}
             Spot::Mode(_) | Spot::Handle => {}
+        }
+    }
+
+    /// As strong as asked, or as much stronger or weaker as someone set.
+    fn buzz(&self, hand: usize, strength: f32, out: &mut Vec<Command>) {
+        let strength = (strength * self.saved.haptics).min(1.0);
+        if strength > 0.0 {
+            out.push(Command::Buzz { hand, strength });
+        }
+    }
+
+    fn click(&self, spot: Spot, out: &mut Vec<Command>) {
+        if self.saved.clicks {
+            let deep = matches!(spot, Spot::Key(i) if self.keys.get(i).is_some_and(|k| !matches!(k.cap, Cap::Char(..)) || k.w > 2.0));
+            out.push(Command::Click(Click::Now { volume: self.saved.click_volume, deep }));
+        }
+    }
+
+    /// Moves a slider to the pointer, and lets each step be felt or heard.
+    fn drag(&mut self, hand: usize, spot: Spot, x: f32, fresh: bool, out: &mut Vec<Command>) {
+        let Some(at) = slide(spot, x) else { return };
+        let at = (at / NOTCH).round() * NOTCH;
+        let (value, most) = match spot {
+            Spot::Haptics => (&mut self.saved.haptics, STRONGEST),
+            _ => (&mut self.saved.click_volume, 1.0),
+        };
+        if std::mem::replace(value, at * most) == at * most && !fresh {
+            return;
+        }
+        self.page = self.settings_page();
+        if spot == Spot::Haptics { self.buzz(hand, 0.4, out) } else { self.click(spot, out) }
+    }
+
+    /// The trigger was released, or the hand is gone.
+    fn let_go(&mut self, hand: usize, out: &mut Vec<Command>) {
+        self.typing.release(hand);
+        if matches!(self.pressed[hand].take(), Some(Spot::Haptics | Spot::Volume)) {
+            out.push(Command::Save);
         }
     }
 
     fn settings_page(&self) -> Page {
         let model = matches!(self.phase, Phase::Off | Phase::Starting | Phase::Listening { .. });
         let layout = Layout::names().position(|n| n == self.saved.layout).unwrap_or(Layout::names().count());
-        Page::Settings { layout, mine: self.saved.mine.is_some(), sends: self.saved.speech_sends, wait: self.saved.speech_wait, model, edge: self.saved.bar_edge, bars: self.bar.is_some() }
+        Page::Settings { layout, mine: self.saved.mine.is_some(), sends: self.saved.speech_sends, wait: self.saved.speech_wait, model, haptics: self.saved.haptics, clicks: self.saved.clicks.then_some(self.saved.click_volume), edge: self.saved.bar_edge, bars: self.bar.is_some() }
     }
 
     /// Turns to another page, or shows the keys of this one afresh.
@@ -502,7 +569,7 @@ impl Keyboard {
                 }
                 self.changed(which, out);
             }
-            _ => out.push(Command::Buzz { hand, strength: 0.9 }),
+            _ => self.buzz(hand, 0.9, out),
         }
     }
 
@@ -1164,11 +1231,13 @@ impl Widget for Keyboard {
         self.over[hand] = event != Pointer::Leave;
         match event {
             Pointer::Hover(x, y) => {
-                self.typing.release(hand);
-                self.pressed[hand] = None;
+                self.let_go(hand, world.out);
                 let spot = hit(&self.keys, self.mode(), self.page, self.bar.unwrap_or_default(), x, y);
                 if spot != self.hover[hand] && spot.is_some() {
-                    world.out.push(Command::Buzz { hand, strength: 0.1 });
+                    self.buzz(hand, 0.1, world.out);
+                    if self.saved.clicks {
+                        world.out.push(Command::Click(Click::Soon));
+                    }
                 }
                 self.hover[hand] = spot;
             }
@@ -1178,19 +1247,23 @@ impl Widget for Keyboard {
                 self.pressed[hand] = spot;
                 if let Some(s) = spot {
                     self.press(hand, s, world);
+                    self.drag(hand, s, x, true, world.out);
                 }
             }
             Pointer::Up(..) => {
-                self.typing.release(hand);
-                self.pressed[hand] = None;
+                self.let_go(hand, world.out);
             }
             Pointer::Leave => {
-                self.typing.release(hand);
-                self.pressed[hand] = None;
+                self.let_go(hand, world.out);
                 self.hover[hand] = None;
             }
             // A key keeps its press even if the hand drifts off it.
-            Pointer::Held(..) | Pointer::Scroll(_) => {}
+            Pointer::Held(x, _) => {
+                if let Some(s) = self.pressed[hand] {
+                    self.drag(hand, s, x, false, world.out);
+                }
+            }
+            Pointer::Scroll(_) => {}
         }
     }
 
@@ -1320,6 +1393,39 @@ mod tests {
         assert!(r.k.redraw().is_some());
         r.tap(Spot::Hide);
         assert!(!r.k.is_open() && r.k.pose().is_none());
+    }
+
+    #[test]
+    fn vibration_goes_by_its_slider() {
+        let mut r = Rig::new(serde_json::json!({ "haptics": 7.0, "click_volume": null }));
+        assert_eq!((r.k.saved.haptics, r.k.saved.click_volume), (1.0, 0.5), "damaged settings start over");
+        r.k.open(r.head);
+        r.run(1);
+        let buzzes = |r: &mut Rig| -> Vec<f32> {
+            let b = r.out.iter().filter_map(|c| if let Command::Buzz { strength, .. } = c { Some(*strength) } else { None }).collect();
+            r.out.clear();
+            b
+        };
+        r.write("a");
+        assert_eq!(buzzes(&mut r), [0.4], "as it always was");
+        r.tap(Spot::Setup);
+        buzzes(&mut r);
+        let bar = targets(&[], Mode::Free, r.k.page, Edge::Bottom).into_iter().find(|(s, _)| *s == Spot::Haptics).unwrap().1;
+        let y = bar.center().1;
+        r.with(|k, w| {
+            k.pointer(1, Pointer::Down(bar.x + bar.w - 2.0, y), w);
+            k.pointer(1, Pointer::Held(bar.x + bar.w - 1.0, y), w);
+        });
+        assert_eq!(buzzes(&mut r), [0.8], "felt once for each step");
+        r.with(|k, w| {
+            k.pointer(1, Pointer::Held(-50.0, y), w);
+            k.pointer(1, Pointer::Up(-50.0, y), w);
+        });
+        assert!(r.out.contains(&Command::Save) && r.k.saved.haptics == 0.0);
+        r.out.clear();
+        r.tap(Spot::Setup);
+        r.write("a");
+        assert!(buzzes(&mut r).is_empty(), "all the way down is off");
     }
 
     #[test]

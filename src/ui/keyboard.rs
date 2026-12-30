@@ -46,6 +46,10 @@ pub enum Page {
         wait: f32,
         /// The speech model is installed.
         model: bool,
+        /// Strength of the vibration, where 1 is the usual one.
+        haptics: f32,
+        /// How loud the keys click, if they do.
+        clicks: Option<f32>,
         /// Where the drag bar was chosen to be.
         edge: Option<Edge>,
         /// Drag bars are switched on.
@@ -94,6 +98,10 @@ pub enum Spot {
     Sooner,
     Later,
     DeleteModel,
+    /// These two are sliders.
+    Haptics,
+    Volume,
+    Clicks,
     /// Where the drag bar is. None goes by the general setting.
     PlaceBar(Option<Edge>),
     // For the picked key.
@@ -144,9 +152,28 @@ fn key_rect(k: &KeyDef) -> Rect {
 const LAYOUTS_Y: f32 = 210.0;
 const CHANGE_Y: f32 = 278.0;
 const VOICE_Y: f32 = 380.0;
-const BAR_Y: f32 = 550.0;
+const FEEL_Y: f32 = 482.0;
+const BAR_Y: f32 = 584.0;
 const ROW_H: f32 = 56.0;
-const WAIT: Rect = Rect::new(1224.0, VOICE_Y, 100.0, ROW_H);
+/// The headings stand this far above their rows.
+const HEAD: f32 = 40.0;
+const WAIT: Rect = Rect::new(455.0, VOICE_Y, 100.0, ROW_H);
+/// Where the click sound's switch and slider start.
+const CLICKS_X: f32 = 556.5;
+const HAPTICS: Rect = Rect::new(LEFT, FEEL_Y, 436.0, ROW_H);
+const VOLUME: Rect = Rect::new(956.0, FEEL_Y, 436.0, ROW_H);
+/// Radius of the sliders' knobs; the track sticks out this much.
+const KNOB: f32 = 18.0;
+
+/// The slider position for a point on the keyboard, 0 to 1.
+pub fn slide(spot: Spot, x: f32) -> Option<f32> {
+    let r = match spot {
+        Spot::Haptics => HAPTICS,
+        Spot::Volume => VOLUME,
+        _ => return None,
+    };
+    Some(((x - r.x - KNOB) / (r.w - 2.0 * KNOB)).clamp(0.0, 1.0))
+}
 
 /// Where a press takes the drag bar, and the bar itself inside that.
 fn handle(edge: Edge) -> Rect {
@@ -193,7 +220,7 @@ pub fn targets(keys: &[KeyDef], mode: Mode, page: Page, edge: Edge) -> Vec<(Spot
             }
         }
     }
-    if let Page::Settings { mine, model, sends, .. } = page {
+    if let Page::Settings { mine, model, sends, clicks, .. } = page {
         for i in 0..Layout::names().count() + mine as usize {
             t.push((Spot::Layout(i), Rect::new(LEFT + i as f32 * 169.5, LAYOUTS_Y, 157.5, ROW_H)));
         }
@@ -204,7 +231,12 @@ pub fn targets(keys: &[KeyDef], mode: Mode, page: Page, edge: Edge) -> Vec<(Spot
             t.push((Spot::Later, Rect::new(WAIT.x + WAIT.w + 12.0, VOICE_Y, 56.0, ROW_H)));
         }
         if model {
-            t.push((Spot::DeleteModel, Rect::new(LEFT, VOICE_Y + 68.0, 327.0, ROW_H)));
+            t.push((Spot::DeleteModel, Rect::new(1065.0, VOICE_Y, 327.0, ROW_H)));
+        }
+        t.push((Spot::Haptics, HAPTICS));
+        t.push((Spot::Clicks, Rect::new(CLICKS_X, FEEL_Y, 327.0, ROW_H)));
+        if clicks.is_some() {
+            t.push((Spot::Volume, VOLUME));
         }
         t.extend((0..5).map(|i| (Spot::PlaceBar(Edge::CHOICES[i]), Rect::new(LEFT + i as f32 * 169.5, BAR_Y, 157.5, ROW_H))));
     }
@@ -215,12 +247,12 @@ pub fn targets(keys: &[KeyDef], mode: Mode, page: Page, edge: Edge) -> Vec<(Spot
 
 /// The words on the settings page. `strong` ones are headings.
 fn notes(page: Page) -> Vec<(Rect, Look)> {
-    let Page::Settings { layout, mine, model, bars, sends, .. } = page else { return Vec::new() };
+    let Page::Settings { layout, mine, model, bars, sends, clicks, .. } = page else { return Vec::new() };
     let beside = |y: f32| Rect::new(400.0, y, 992.0, ROW_H);
     let note = |r: Rect, text: &str, strong: bool| (r, Look::Note { text: text.into(), strong });
     let ready = layout < Layout::names().count();
     let mut out = vec![
-        note(Rect::new(LEFT, 170.0, 800.0, 34.0), "Keys", true),
+        note(Rect::new(LEFT, LAYOUTS_Y - HEAD, 800.0, 34.0), "Keys", true),
         note(
             beside(CHANGE_Y),
             match (ready, mine) {
@@ -230,18 +262,25 @@ fn notes(page: Page) -> Vec<(Rect, Look)> {
             },
             false,
         ),
-        note(Rect::new(LEFT, 340.0, 800.0, 34.0), "Voice typing", true),
+        note(Rect::new(LEFT, VOICE_Y - HEAD, 327.0, 34.0), "Voice typing", true),
         if sends {
-            note(Rect::new(400.0, VOICE_Y, 748.0, ROW_H), "In VRChat, after this much silence. Twice that in mid-sentence.", false)
+            note(Rect::new(635.0, VOICE_Y, 420.0, ROW_H), "of silence. Twice that in mid-sentence.", false)
         } else {
-            note(beside(VOICE_Y), "In VRChat, only Enter sends what you said.", false)
+            note(Rect::new(400.0, VOICE_Y, 655.0, ROW_H), "In VRChat, only Enter sends what you said.", false)
         },
     ];
-    out.push(note(Rect::new(LEFT, 510.0, 800.0, 34.0), "Drag bar", true));
+    out.push(note(Rect::new(LEFT, BAR_Y - HEAD, 800.0, 34.0), "Drag bar", true));
     let words = if bars { "Default follows the wrist menu's Bars page." } else { "Drag bars are switched off on the wrist menu." };
     out.push(note(Rect::new(904.0, BAR_Y, 488.0, ROW_H), words, false));
+    out.push(note(Rect::new(LEFT, FEEL_Y - HEAD, 300.0, 34.0), "Haptics", true));
+    out.push(note(Rect::new(CLICKS_X, FEEL_Y - HEAD, 327.0, 34.0), "Key sounds", true));
+    if clicks.is_some() {
+        out.push(note(Rect::new(VOLUME.x, FEEL_Y - HEAD, 300.0, 34.0), "Volume", true));
+    } else {
+        out.push(note(Rect::new(CLICKS_X + 352.0, FEEL_Y, 483.0, ROW_H), "Lets you hear each key, in your headset.", false));
+    }
     if model {
-        out.push(note(beside(VOICE_Y + 68.0), "Frees about 170 MB. The microphone button can download it again.", false));
+        out.push(note(Rect::new(1065.0, VOICE_Y - HEAD, 327.0, 34.0), "Frees 170 MB, can be undone.", false));
     }
     out
 }
@@ -262,6 +301,8 @@ enum Look {
     Text { picture: Option<Arc<Thumb>>, before: String, after: String, count: Option<(usize, usize)>, accent: [u8; 3] },
     Hint { text: String, warn: bool },
     Slack(String),
+    /// Where its knob is, 0 to 1.
+    Slider { at: f32, live: bool, accent: [u8; 3] },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -348,6 +389,16 @@ fn cells(s: &Scene) -> Vec<Cell> {
                 }
                 Spot::Sends => label("Send after a pause", matches!(s.page, Page::Settings { sends: true, .. })),
                 Spot::PlaceBar(e) => label(Edge::label(e), matches!(s.page, Page::Settings { edge, .. } if edge == e)),
+                Spot::Clicks => label("Click with each key", matches!(s.page, Page::Settings { clicks: Some(_), .. })),
+                Spot::Haptics | Spot::Volume => {
+                    let at = match s.page {
+                        Page::Settings { haptics, .. } if spot == Spot::Haptics => haptics / 2.0,
+                        Page::Settings { clicks, .. } => clicks.unwrap_or_default(),
+                        _ => 0.0,
+                    };
+                    let st = state(spot, false);
+                    Look::Slider { at, live: st.hover || st.down, accent: s.theme.accent }
+                }
                 Spot::DeleteModel => label("Delete the speech model", false),
                 Spot::Change => label("Change", false),
                 Spot::Swap => label("Swap", matches!(s.page, Page::Edit { swapping: true, .. })),
@@ -385,6 +436,12 @@ fn cells(s: &Scene) -> Vec<Cell> {
     out.extend(notes(s.page));
     if let Page::Settings { sends: true, wait, .. } = s.page {
         out.push((WAIT, Look::Slack(format!("{wait:.1} s"))));
+    }
+    if let Page::Settings { haptics, clicks, .. } = s.page {
+        let above = |r: Rect| Rect::new(r.x + r.w - 56.0, r.y - HEAD, 56.0, 34.0);
+        let part = |v: f32| Look::Slack(if v == 0.0 { "Off".into() } else { format!("{:.0}%", v * 100.0) });
+        out.push((above(HAPTICS), part(haptics)));
+        out.extend(clicks.map(|v| (above(VOLUME), part(v))));
     }
     if s.mode == Mode::Follow && matches!(s.page, Page::Keys | Page::Settings { .. }) {
         out.push((SLACK, Look::Slack(format!("{:.0} cm", s.slack * 100.0))));
@@ -487,6 +544,13 @@ fn paint(c: &mut Canvas, r: Rect, look: &Look) {
             let ink = if *warn { [0xff, 0xb4, 0x54, 255] } else { SOFT };
             c.text(Face::Body(400.0), 21.0, (r.x + 4.0, r.y + r.h / 2.0), ink, &Canvas::fit(Face::Body(400.0), 21.0, r.w - 8.0, text));
         }
+        Look::Slider { at, live, accent } => {
+            let mid = r.y + r.h / 2.0;
+            let x = r.x + KNOB + at * (r.w - 2.0 * KNOB);
+            c.well(Rect::new(r.x, mid - 7.0, r.w, 14.0), 7.0);
+            c.pill(Rect::new(r.x, mid - 7.0, x - r.x, 14.0), *accent);
+            c.knob(x, mid, if *live { KNOB } else { KNOB - 2.0 });
+        }
         Look::Slack(text) => c.text_centered(BOLD, 21.0, r.center(), INK, text),
     }
 }
@@ -517,7 +581,7 @@ fn around(r: Rect) -> Rect {
 }
 
 fn is_button(spot: Spot) -> bool {
-    !matches!(spot, Spot::Key(_) | Spot::Handle | Spot::Mode(_))
+    !matches!(spot, Spot::Key(_) | Spot::Handle | Spot::Mode(_) | Spot::Haptics | Spot::Volume)
 }
 
 impl Board {
@@ -544,8 +608,8 @@ impl Board {
         }
         let mut c = Canvas::over(std::mem::replace(&mut self.map, Pixmap::new(1, 1)?), &s.theme);
         let buttons: Vec<Rect> = targets(s.keys, s.mode, s.page, Edge::Bottom).into_iter().filter(|(t, _)| is_button(*t)).map(|(_, r)| r).collect();
-        // Nothing may stay behind where the drag bar was either.
-        let moved = std::mem::replace(&mut self.bar, s.bar) != s.bar;
+        // Nothing may stay behind where the drag bar or a slider was either.
+        let moved = std::mem::replace(&mut self.bar, s.bar) != s.bar || !self.drawn.iter().map(|c| c.0).eq(cells.iter().map(|c| c.0));
         if moved || self.bed.as_ref().is_none_or(|(b, _)| *b != buttons) {
             let mut bed = Canvas::over(self.base.clone(), &s.theme);
             buttons.iter().for_each(|r| bed.key_shadow(*r, 20.0));
@@ -590,7 +654,7 @@ mod tests {
 
     #[test]
     fn nothing_overlaps_or_leaves_the_plate() {
-        let settings = Page::Settings { layout: 0, mine: true, sends: true, wait: 2.5, model: true, edge: None, bars: true };
+        let settings = Page::Settings { layout: 0, mine: true, sends: true, wait: 2.5, model: true, haptics: 1.0, clicks: Some(0.5), edge: None, bars: true };
         let edit = Page::Edit { picked: None, swapping: false };
         let mut looks = Vec::new();
         for mode in [Mode::Free, Mode::Locked, Mode::Follow] {
@@ -618,8 +682,8 @@ mod tests {
 
     #[test]
     fn words_fit_where_they_are() {
-        for (layout, mine) in [(0, true), (0, false), (7, true)] {
-            for (r, look) in notes(Page::Settings { layout, mine, sends: true, wait: 2.5, model: true, edge: None, bars: true }) {
+        for (layout, mine, clicks) in [(0, true, None), (0, false, Some(0.5)), (7, true, None)] {
+            for (r, look) in notes(Page::Settings { layout, mine, sends: true, wait: 2.5, model: true, haptics: 1.0, clicks, edge: None, bars: true }) {
                 let Look::Note { text, strong } = look else { unreachable!() };
                 assert!(Canvas::text_width(if strong { Face::Title(600.0) } else { Face::Body(400.0) }, 26.0, &text) < r.w, "{text}");
             }

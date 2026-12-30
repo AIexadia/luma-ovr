@@ -2,6 +2,7 @@
 //! be tested and previewed anywhere.
 
 pub mod chatbox;
+pub mod click;
 pub mod config;
 pub mod cursor;
 pub mod discord;

@@ -3,6 +3,7 @@
 use glam::{Mat3, Quat, Vec2, Vec3};
 use std::collections::HashMap;
 use tiny_skia::Pixmap;
+use luma_ovr::click::Click;
 use luma_ovr::config::{Config, ScreenConfig, Source};
 use luma_ovr::place::{Anchor, Placement};
 use luma_ovr::space::Pose;
@@ -28,6 +29,7 @@ struct Pc {
     fingers: Vec<Option<f32>>,
     /// What is dragged can go to other windows.
     carries: bool,
+    clicks: Vec<Click>,
     /// Screens that take no drops, and why.
     shut: HashMap<u64, Landing>,
 }
@@ -82,7 +84,12 @@ impl Desktop for Pc {
     fn shortcut(&mut self, key: u16, _: Mods) {
         self.did.push(format!("shortcut {key}"));
     }
-    fn buzz(&mut self, _: usize, _: f32) {}
+    fn buzz(&mut self, _: usize, strength: f32) {
+        assert!(strength > 0.0 && strength <= 1.0);
+    }
+    fn click(&mut self, click: Click) {
+        self.clicks.push(click);
+    }
     fn take_picture(&mut self) {
         self.did.push("picture".into());
     }
@@ -906,6 +913,38 @@ impl Sim {
         std::fs::create_dir_all("preview").unwrap();
         out.save_png(format!("preview/{name}.png")).unwrap();
     }
+}
+
+#[test]
+fn a_slider_on_the_real_keyboard_follows_the_hand_and_keys_click() {
+    let mut s = Sim::complete(Config::default());
+    s.dashboard(Action::ToggleKeyboard);
+    s.run(30);
+    let spot = |x: f32, y: f32| Vec2::new(x / 1440.0, y / 748.0);
+    let press = |s: &mut Sim, x, y| {
+        s.aim_at(1, KEYS, spot(x, y), s.aspect(KEYS));
+        s.click(1);
+    };
+    press(&mut s, 700.0, 400.0);
+    assert!(s.pc.clicks.is_empty(), "off until someone wants it");
+    press(&mut s, 1317.0, 679.0);
+    press(&mut s, 720.0, 510.0);
+    let half = Click::Now { volume: 0.5, deep: false };
+    assert_eq!(s.pc.clicks.last(), Some(&half));
+    s.aim_at(1, KEYS, spot(1174.0, 510.0), s.aspect(KEYS));
+    s.run(2);
+    s.hands[1].click = true;
+    s.run(2);
+    s.aim_at(1, KEYS, spot(1390.0, 560.0), s.aspect(KEYS));
+    s.run(2);
+    assert_eq!(s.pc.clicks.last(), Some(&Click::Now { volume: 1.0, deep: false }), "also when the hand strays off the slider");
+    s.hands[1].click = false;
+    s.run(200);
+    assert_eq!(s.stage.config().widgets["keyboard"]["click_volume"], 1.0);
+    press(&mut s, 1317.0, 679.0);
+    s.pc.clicks.clear();
+    press(&mut s, 700.0, 400.0);
+    assert!(s.pc.clicks.contains(&Click::Soon) && matches!(s.pc.clicks.last(), Some(Click::Now { volume, .. }) if *volume == 1.0), "{:?}", s.pc.clicks);
 }
 
 #[test]

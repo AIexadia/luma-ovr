@@ -5,6 +5,7 @@ use crate::capture::{monitors, Capture};
 use crate::drag::{self, Grip, PutBack};
 use crate::game::PasteToGame;
 use crate::gfx::{Cutout, Gfx, Target};
+use crate::speaker::Speaker;
 use crate::touch::Fingers;
 use crate::vr::{Autostart, Input, Overlay, Vr};
 use crate::window::{self, WindowCapture};
@@ -27,6 +28,7 @@ use luma_ovr::keyboard::Keyboard;
 use luma_ovr::messages::SharedInbox;
 use luma_ovr::wrist::Wrist;
 use luma_ovr::update::SharedUpdates;
+use luma_ovr::click::Click;
 use luma_ovr::voice::SharedVoice;
 use luma_ovr::widget::{Key, Mods, Widget};
 use windows::Win32::Foundation::HWND;
@@ -108,6 +110,7 @@ struct Pc {
     input: Input,
     manifest: PathBuf,
     autostart: Autostart,
+    speaker: Speaker,
     picture_wanted: bool,
     paste: PasteToGame,
     pointed: Option<(u64, Vec2)>,
@@ -438,6 +441,10 @@ impl Desktop for Pc {
         self.input.buzz(hand, strength);
     }
 
+    fn click(&mut self, click: Click) {
+        self.speaker.tell(click);
+    }
+
     fn take_picture(&mut self) {
         self.picture_wanted = true;
     }
@@ -570,6 +577,7 @@ impl App {
                 input,
                 manifest,
                 autostart,
+                speaker: Speaker::default(),
                 picture_wanted: false,
                 paste: PasteToGame::new(vr.scene()),
                 pointed: None,

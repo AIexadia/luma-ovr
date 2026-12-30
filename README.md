@@ -247,7 +247,10 @@ off it costs nothing. While you speak it uses up to about a sixth of one
 processor core, and about 250 MB of memory until a minute after you stop.
 
 **Settings**, at the bottom right, holds the rest: whether speech is sent after
-a pause and how long that pause is, a button to delete the speech model, and which keys there are. Choose
+a pause and how long that pause is, a button to delete the speech model, how strongly the
+controllers vibrate, whether keys click and how loud, and which keys there are.
+The clicks play on the device Windows plays sound on, which SteamVR sets to the
+headset. Choose
 US, UK, Dvorak, Colemak, German, French or Spanish, or press **Change the keys**
 to make your own: pick a key, then change what it types, swap it with another,
 make it wider or narrower, split it in two or remove it. AltGr gives the third
