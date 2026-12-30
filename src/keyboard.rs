@@ -1324,6 +1324,7 @@ mod tests {
                 theme: Theme::default(),
                 glide: 0.1,
                 hands_busy: false,
+                beside: false,
                 status: Status { paste: self.paste, ..Status::default() },
                 bars: Default::default(),
                 out: &mut self.out,

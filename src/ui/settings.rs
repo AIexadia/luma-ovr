@@ -1,6 +1,7 @@
 use super::draw::*;
 use super::{Action, Panel, Stays, Touch, View, RATES};
 use crate::config::Knob;
+use crate::luma::Leeway;
 use crate::widget::Edge;
 use tiny_skia::Pixmap;
 
@@ -21,6 +22,17 @@ const SWITCHES: [(Action, &str, &str); 7] = [
     (Action::TogglePassthrough, "Passthrough", "Your clicks here go to the game as well"),
     (Action::ToggleBlockInput, "Block Input", "The screen ignores you. Undo at its bottom right"),
 ];
+/// Those of a Luma, which has its place in the view, and where they are: the
+/// column, the row, and how wide.
+const LUMA: [(Action, usize, usize, f32); 6] = [
+    (Action::ToggleLock, 0, 0, HALF),
+    (Action::ToggleSavePower, 1, 0, HALF),
+    (Action::TogglePassthrough, 0, 1, WIDE),
+    (Action::ToggleBlockInput, 0, 2, WIDE),
+    (Action::ToggleLuma, 0, 3, HALF),
+    (Action::CloseScreen, 1, 3, HALF),
+];
+const HALF: f32 = 344.0;
 /// Knob radius; its centre stays this far inside the track.
 const R: f32 = 24.0;
 
@@ -44,21 +56,26 @@ impl Panel for Settings {
         let mut t = vec![(Action::ToggleSettings, Rect::new(696.0, 48.0, 76.0, 76.0))];
         t.extend(SLIDERS.map(|(k, _, y)| (Action::Slide(k), Rect::new(LEFT - 24.0, y + 22.0, WIDE + 48.0, 76.0))));
         t.extend((0..4).map(|i| (Action::Rate(RATES[i]), segment(i, 4, 774.0))));
+        t.extend((0..5).map(|i| (Action::PlaceBar(Edge::CHOICES[i]), segment(i, 5, 1124.0))));
+        let at = |column: usize, row: usize, wide| Rect::new(LEFT + column as f32 * 360.0, 1242.0 + row as f32 * 120.0, wide, 108.0);
+        if view.screen.luma {
+            t.extend((0..3).map(|i| (Action::Leeway(Leeway::ALL[i]), segment(i, 3, 952.0))));
+            t.extend(LUMA.map(|(a, column, row, wide)| (a, at(column, row, wide))));
+            return t;
+        }
         if view.stays != Stays::InRoom {
             t.push((Action::NextDevice, Rect::new(LEFT + 304.0, 882.0, 400.0, 62.0)));
         }
         t.extend((0..3).map(|i| (Action::Stay(STAYS[i].0), segment(i, 3, 952.0))));
-        t.extend((0..5).map(|i| (Action::PlaceBar(Edge::CHOICES[i]), segment(i, 5, 1124.0))));
         t.extend(SWITCHES.iter().enumerate().map(|(i, (a, ..))| {
-            let (column, row, wide) = if i < 4 { (i % 2, i / 2, 344.0) } else { (0, i - 2, WIDE) };
-            (*a, Rect::new(LEFT + column as f32 * 360.0, 1242.0 + row as f32 * 120.0, wide, 108.0))
+            (*a, if i < 4 { at(i % 2, i / 2, HALF) } else { at(0, i - 2, WIDE) })
         }));
         t
     }
 
     fn draw(&self, view: &View, touch: Touch) -> Pixmap {
         let v = &view.screen;
-        let mut c = Canvas::plates(Self::SIZE.0, Self::SIZE.1, &view.theme, &[(Rect::new(20.0, 14.0, 800.0, 1856.0), 64.0, true)]);
+        let mut c = Canvas::plates(Self::SIZE.0, Self::SIZE.1, &view.theme, &[(Rect::new(20.0, 14.0, 800.0, if v.luma { 1736.0 } else { 1856.0 }), 64.0, true)]);
         let title = Canvas::fit(Face::Title(400.0), 46.0, 600.0, &v.source.title());
         c.text(Face::Title(400.0), 46.0, (LEFT, 88.0), INK, &title);
 
@@ -88,7 +105,7 @@ impl Panel for Settings {
         }
 
         c.text(Face::Body(500.0), 31.0, (LEFT, 742.0), INK, "Frame rate");
-        c.text(Face::Body(500.0), 31.0, (LEFT, 914.0), INK, "Where it stays");
+        c.text(Face::Body(500.0), 31.0, (LEFT, 914.0), INK, if v.luma { "Lumas follow your view" } else { "Where it stays" });
         c.well(Rect::new(LEFT, 774.0, WIDE, 90.0), 34.0);
         c.well(Rect::new(LEFT, 952.0, WIDE, 90.0), 34.0);
         c.text(Face::Body(500.0), 31.0, (LEFT, 1086.0), INK, "Drag bar");
@@ -103,6 +120,7 @@ impl Panel for Settings {
                 Action::Rate(0) => Some((v.fps == 0, "Max".to_string())),
                 Action::Rate(n) => Some((v.fps == n, n.to_string())),
                 Action::Stay(s) => STAYS.iter().find(|(k, _)| *k == s).map(|(_, l)| (view.stays == s, l.to_string())),
+                Action::Leeway(l) => Some((view.leeway == l, l.name().to_string())),
                 Action::PlaceBar(e) => Some((v.bar_edge == e, Edge::label(e).to_string())),
                 _ => None,
             };
@@ -137,6 +155,14 @@ impl Panel for Settings {
                     let name = Canvas::fit(Face::Body(600.0), 27.0, r.w - 80.0, &view.device);
                     c.text_centered(Face::Body(600.0), 27.0, (face.center().0 - 12.0, face.center().1), INK, &name);
                     c.icon(icon::NEXT, (face.x + face.w - 34.0, face.center().1), 26.0, SOFT);
+                }
+                Action::ToggleLuma | Action::CloseScreen => {
+                    let face = c.key(r.inset(4.0), 34.0, key_state(touch, action, None));
+                    let (path, label) = if action == Action::ToggleLuma { (icon::WINDOW, "Make a window") } else { (icon::CLOSE, "Remove") };
+                    let w = Canvas::text_width(Face::Body(600.0), 28.0, label) + 46.0;
+                    let (x, y) = face.center();
+                    c.icon(path, (x - w / 2.0 + 15.0, y), 30.0, INK);
+                    c.text(Face::Body(600.0), 28.0, (x - w / 2.0 + 46.0, y), INK, label);
                 }
                 Action::ToggleSettings => {
                     let face = c.key(r, 26.0, key_state(touch, action, None));

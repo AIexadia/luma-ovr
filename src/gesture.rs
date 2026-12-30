@@ -440,6 +440,7 @@ mod tests {
                 theme: Default::default(),
                 glide: 0.16,
                 hands_busy: self.busy,
+                beside: false,
                 status: Status::default(),
                 bars: Default::default(),
                 out: &mut self.out,

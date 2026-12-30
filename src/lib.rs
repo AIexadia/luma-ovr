@@ -10,6 +10,7 @@ pub mod gesture;
 pub mod keyboard;
 pub mod keys;
 pub mod layout;
+pub mod luma;
 pub mod osc;
 pub mod media;
 pub mod melody;

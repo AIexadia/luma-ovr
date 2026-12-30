@@ -5,6 +5,7 @@ use crate::capture::{monitors, Capture};
 use crate::drag::{self, Grip, PutBack};
 use crate::game::PasteToGame;
 use crate::gfx::{Cutout, Gfx, Target};
+use crate::icon::Icons;
 use crate::speaker::Speaker;
 use crate::touch::Fingers;
 use crate::vr::{Autostart, Input, Overlay, Vr};
@@ -113,6 +114,8 @@ struct Pc {
     speaker: Speaker,
     picture_wanted: bool,
     paste: PasteToGame,
+    focus: window::Focus,
+    icons: Icons,
     pointed: Option<(u64, Vec2)>,
     sent: Option<(i32, i32)>,
     press: Option<Press>,
@@ -291,6 +294,20 @@ impl Desktop for Pc {
     fn name(&self, screen: u64) -> Option<String> {
         let now = self.feeds.get(&screen)?.window().map(window::title);
         now.filter(|t| !t.is_empty())
+    }
+
+    fn icon(&mut self, source: &Source) -> Option<ui::star::Icon> {
+        self.icons.of(source)
+    }
+
+    fn focus(&mut self, screen: u64) {
+        if let Some(w) = self.feeds.get(&screen).and_then(Feed::window) {
+            self.focus.give(w);
+        }
+    }
+
+    fn unfocus(&mut self, next: Option<u64>) {
+        self.focus.hand_on(next.and_then(|id| self.feeds.get(&id)?.window()));
     }
 
     fn point(&mut self, screen: u64, uv: Vec2) {
@@ -588,6 +605,8 @@ impl App {
                 speaker: Speaker::default(),
                 picture_wanted: false,
                 paste: PasteToGame::new(vr.scene()),
+                focus: window::Focus::default(),
+                icons: Icons::default(),
                 pointed: None,
                 sent: None,
                 press: None,
@@ -645,6 +664,7 @@ impl App {
         self.last_tick = Instant::now();
         self.pc.update(self.stage.screens());
         self.pc.paste.tick(dt);
+        self.pc.focus.tick();
         self.pc.finish_putting_back(false);
         if !self.pc.gfx.alive() {
             return Err("the graphics driver was reset".into());
@@ -755,9 +775,9 @@ impl App {
             }
         }
         // Screens that were closed take their overlay with them.
-        let open: Vec<_> = self.stage.screens().map(|s| Layer::Screen(s.0)).collect();
+        let open: Vec<_> = self.stage.screens().map(|s| s.0).collect();
         self.quads.retain(|l, q| {
-            let keep = !matches!(l, Layer::Screen(_)) || open.contains(l);
+            let keep = !matches!(l, Layer::Screen(id) | Layer::Star(id) if !open.contains(id));
             if !keep {
                 q.overlay.destroy();
             }

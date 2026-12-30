@@ -51,6 +51,8 @@ pub struct World<'a> {
     /// A hand holds or presses something, or both hands belong to SteamVR's
     /// dashboard or the camera.
     pub hands_busy: bool,
+    /// A hand points at something that belongs to the wrist menu, beside it.
+    pub beside: bool,
     pub status: Status,
     pub bars: Bars,
     /// Push here to have the app do something.
@@ -134,6 +136,8 @@ pub struct Status {
     pub all_locked: bool,
     pub all_hidden: bool,
     pub keyboard_open: bool,
+    /// The panel of windows beside the wrist menu.
+    pub dock_open: bool,
     /// Showing everything again also recenters it.
     pub auto_recenter: bool,
     /// How pasting into the game is going.
@@ -148,8 +152,8 @@ pub enum Command {
     Note { hand: usize, note: Note },
     /// The sound of a key.
     Click(Click),
-    /// Opens the list of monitors and windows.
-    AddScreen,
+    /// The panel of windows beside the wrist menu.
+    ToggleDock,
     ToggleKeyboard,
     OpenKeyboard,
     ToggleLockAll,

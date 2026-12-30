@@ -83,8 +83,8 @@ opacity, frame rate and:
   clicks, scrolls or moves it. To end that, point near its bottom right corner and
   press the button there with both controllers together. Passthrough stays on.
 
-**Add screen** in the dashboard tab or on the wrist menu lists your monitors and
-open windows. If a window closes, its screen waits and returns with it. Menus
+**Add screen** in the dashboard tab, or **Windows** and then **New window** on the
+wrist menu, lists your monitors and open windows. If a window closes, its screen waits and returns with it. Menus
 that a program opens as separate windows only show on a monitor screen. On
 Windows 10, Windows draws a yellow edge around a captured window.
 
@@ -106,6 +106,31 @@ off before deleting the app.
 Two more settings live in `settings.json`: `grip_force` (how hard to squeeze, 0
 to 1) and `glide` (how softly a carried screen follows, in seconds). Edit that
 file while the app is closed.
+
+### Lumas
+
+A Luma is a window that waits as a small star above your wrist menu, with its
+program's icon on it, until you need it.
+
+- **Press the star** and the window flies out to the middle of your view and gets
+  the keyboard. It comes along when you turn or walk away, but leaves small looks
+  around alone, and stays still while you use it.
+- **Grab the window and move it** in any way, by its bar or anywhere with the grip,
+  and it bursts into light that flies back to its star. Pressing the star again does
+  the same, and also works for one that is locked. Resizing it with both hands or
+  the stick does not send it away.
+- **Open several** and they make room for each other.
+- **Hold the trigger on the star** for its settings, as a Luma has no toolbar. Its
+  bar is only there if bars are switched on.
+
+**Windows** on the wrist menu opens a panel beside it. There you make new windows,
+choose what each one shows, turn them into Lumas and back with the star, or remove
+them. The sliders at its top set on which side of the menu the panel opens, how much
+of a show the stars make, from nothing at all to **Full**, and how closely open Lumas
+follow your view.
+
+Hide all puts open Lumas away and brings them back. After a restart they all wait as
+stars. A gray star means that its program is not open on your PC.
 
 ### Wrist tap
 

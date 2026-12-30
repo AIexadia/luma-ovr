@@ -86,9 +86,47 @@ fn main() {
         ui::photo::hint(h, &ui::READY[1].1).save_png(format!("preview/photo-{h:?}.png")).unwrap();
     }
     ui::beam().save_png("preview/beam.png").unwrap();
+    lumas();
     keyboard();
     gesture();
     carried();
+}
+
+fn lumas() {
+    use luma_ovr::luma::{Lumas, Show, Side};
+    use std::sync::Arc;
+    use ui::dock::{App, Dock, Page, Press, Window};
+    use ui::star::{self, Icon, Look, Star};
+    let theme = ui::READY[0].1;
+    let icons = [1, 2, 3].map(|n| Icon(Arc::new(ui::shrunk(&ui::app_icon(&ui::READY[n % ui::READY.len()].1), 128))));
+    let window = |id: u64, title: &str, luma, out, asleep| Window { id, title: title.into(), icon: icons.get(id as usize).cloned(), monitor: id == 3, luma, out, asleep };
+    let app = |n: usize, title: &str, detail: &str| App { title: title.into(), detail: detail.into(), icon: icons.get(n).cloned(), monitor: detail.is_empty(), used: n == 1 };
+    let base = Dock {
+        theme,
+        page: Page::Windows,
+        windows: vec![window(0, "Chat with a long name that does not fit", true, true, false), window(1, "Music", true, false, false), window(2, "Notes", true, false, true), window(3, "Desktop 1", false, false, false)],
+        first: 0,
+        apps: Vec::new(),
+        above: false,
+        below: true,
+        as_luma: true,
+        lumas: Lumas { show: Show::Normal, ..Lumas::default() },
+        side: Side::Left,
+        hover: [Some(Press::Star(1)), None],
+        pressed: [None; 2],
+    };
+    let apps = vec![app(3, "Desktop 1", ""), app(0, "Chat", "chat"), app(1, "Music", "player"), app(9, "Browser", "browser")];
+    let save = |name: &str, d: &Dock| d.draw().save_png(format!("preview/{name}.png")).unwrap();
+    save("dock", &base);
+    save("dock-apps", &Dock { page: Page::Apps(None), windows: Vec::new(), apps, hover: [Some(Press::App(2)), None], ..base.clone() });
+    save("dock-settings", &Dock { page: Page::Settings, windows: Vec::new(), below: false, hover: [None; 2], ..base });
+    for (name, look, ring) in [("home", Look::Home, 0), ("out", Look::Out, 0), ("asleep", Look::Asleep, 0), ("held", Look::Home, 15)] {
+        Star { theme, icon: Some(icons[0].clone()), name: String::new(), monitor: false, look, ring }.draw().save_png(format!("preview/star-{name}.png")).unwrap();
+    }
+    star::flare(&theme).save_png("preview/flare.png").unwrap();
+    star::tip("Chat", "Press to open, hold for settings", &theme).save_png("preview/star-tip.png").unwrap();
+    let v = View { screen: ScreenConfig { luma: true, ..Default::default() }, ..View::default() };
+    Settings.draw(&v, Touch::default()).save_png("preview/settings-luma.png").unwrap();
 }
 
 fn carried() {

@@ -8,6 +8,9 @@ use luma_ovr::config::{Config, ScreenConfig, Source};
 use luma_ovr::place::{Anchor, Placement};
 use luma_ovr::space::Pose;
 use luma_ovr::stage::*;
+use luma_ovr::luma::{Leeway, Show, Side};
+use luma_ovr::ui::dock::{self, Page, Press};
+use luma_ovr::ui::star::Icon;
 use luma_ovr::ui::{Action, Dashboard, Panel, Picker, Settings, Stays, Toolbar, View};
 use luma_ovr::gesture::Gesture;
 use luma_ovr::keyboard::Keyboard as RealKeyboard;
@@ -32,6 +35,7 @@ struct Pc {
     clicks: Vec<Click>,
     /// Screens that take no drops, and why.
     shut: HashMap<u64, Landing>,
+    icons: HashMap<String, Icon>,
 }
 
 impl Desktop for Pc {
@@ -65,6 +69,15 @@ impl Desktop for Pc {
     }
     fn name(&self, _: u64) -> Option<String> {
         None
+    }
+    fn icon(&mut self, source: &Source) -> Option<Icon> {
+        self.icons.get(&source.title()).cloned()
+    }
+    fn focus(&mut self, screen: u64) {
+        self.did.push(format!("focus {screen}"));
+    }
+    fn unfocus(&mut self, next: Option<u64>) {
+        self.did.push(format!("unfocus {next:?}"));
     }
     fn wheel(&mut self, screen: u64, amount: i32, sideways: bool) {
         self.did.push(format!("wheel {screen} {} {sideways}", amount.signum()));
@@ -1515,6 +1528,37 @@ fn a_recorded_wrist_tap_hides_everything_and_brings_it_back() {
 #[test]
 #[ignore]
 fn draws_pictures_of_the_room() {
+    let mut s = Sim::complete(Config { screens: [lumas(4).screens, vec![ScreenConfig::default()]].concat(), ..Config::default() });
+    for (i, title) in ["Chat", "Music"].iter().enumerate() {
+        s.pc.icons.insert(title.to_string(), Icon(std::sync::Arc::new(luma_ovr::ui::shrunk(&luma_ovr::ui::app_icon(&luma_ovr::ui::READY[i + 1].1), 128))));
+    }
+    s.open_dock();
+    let wrist = s.head.unwrap();
+    s.photograph("room-dock", wrist, (1600, 1100), 1.7);
+    s.dock(Press::Go(Page::Apps(None)));
+    s.photograph("room-dock-apps", wrist, (1600, 1100), 1.7);
+    s.dock(Press::Go(Page::Windows));
+    s.dock(Press::Close);
+    s.poke(1, 3);
+    s.look_ahead();
+    s.poke(2, 3);
+    s.run(20);
+    s.photograph("room-luma-opens", s.head.unwrap(), (1400, 1000), 2.4);
+    s.look_ahead();
+    s.photograph("room-lumas", head(), (1400, 900), 2.4);
+    s.aim_at(1, Layer::Screen(1), Vec2::splat(0.5), 0.5625);
+    s.hands[1].grab = true;
+    s.run(3);
+    s.hands[1].aim.as_mut().unwrap().pos.y += 0.25;
+    let (mut frame, mut gone) = (0, 0);
+    while gone < 60 {
+        s.run(1);
+        gone += (s.stage.lumas_out().len() < 2) as i32;
+        if [6, 16, 26, 45].contains(&gone) {
+            s.photograph(&format!("room-burst-{frame}"), head(), (1000, 800), 2.4);
+            frame += 1;
+        }
+    }
     let mut s = Sim::complete(two());
     s.dashboard(Action::ToggleKeyboard);
     s.toolbar(Action::ToggleSettings);
@@ -1868,4 +1912,356 @@ fn screens_from_an_older_version_can_be_recentered() {
     s.go(on_bed());
     s.wrist_key(on_bed(), RECENTER);
     assert!(same(s.from(on_bed(), SCREEN), was[0]) && same(s.from(on_bed(), SECOND), was[1]));
+}
+
+// Lumas.
+
+const DOCK: Layer = Layer::Dock;
+
+fn luma(title: &str) -> ScreenConfig {
+    ScreenConfig { source: window(title), luma: true, width: 0.8, ..Default::default() }
+}
+
+fn lumas(n: usize) -> Config {
+    Config { screens: ["Chat", "Music", "Notes", "Maps"][..n].iter().map(|t| luma(t)).collect(), ..Config::default() }
+}
+
+fn star(id: u64) -> Layer {
+    Layer::Star(id)
+}
+
+impl Sim {
+    /// Points the free hand at a star and pulls the trigger for some frames.
+    fn poke(&mut self, id: u64, frames: usize) {
+        self.look_at_wrist();
+        self.aim_at(1, star(id), Vec2::splat(0.5), 1.0);
+        self.hands[1].click = true;
+        self.run(frames);
+        self.hands[1].click = false;
+        self.run(3);
+    }
+
+    /// Looks up from the wrist, with both hands down.
+    fn look_ahead(&mut self) {
+        self.head = Some(head());
+        self.devices[0].pose = Some(Pose { pos: Vec3::new(-0.2, 0.9, -0.2), rot: Quat::IDENTITY });
+        self.put_down();
+        self.run(150);
+    }
+
+    fn turn(&mut self, left: f32) {
+        self.head = Some(Pose { rot: Quat::from_rotation_y(left.to_radians()), ..head() });
+    }
+
+    /// Presses a button on the panel of windows.
+    fn dock(&mut self, p: Press) {
+        let r = self.stage.dock().unwrap().targets().into_iter().find(|t| t.0 == p).unwrap_or_else(|| panic!("no {p:?}")).1;
+        let (w, h) = (dock::SIZE.0 as f32, dock::SIZE.1 as f32);
+        self.aim_at(1, DOCK, Vec2::new((r.x + r.w / 2.0) / w, (r.y + r.h / 2.0) / h), h / w);
+        self.click(1);
+        self.run(20);
+    }
+
+    fn open_dock(&mut self) {
+        self.look_at_wrist();
+        self.aim_at(1, WRIST, Vec2::new(0.12, 0.595), self.aspect(WRIST));
+        self.click(1);
+        self.run(30);
+    }
+}
+
+/// Degrees from where the head looks to a screen.
+fn off(s: &Sim, id: u64) -> f32 {
+    let h = s.head.unwrap();
+    (h.rot * Vec3::NEG_Z).angle_between(s.pose(Layer::Screen(id)).pos - h.pos).to_degrees()
+}
+
+#[test]
+fn a_star_opens_its_window_ahead_and_takes_it_back() {
+    let mut s = Sim::complete(lumas(1));
+    assert!(s.layer(SCREEN).is_none() && s.layer(star(1)).is_none(), "nothing in the way at the start");
+    s.look_at_wrist();
+    assert!(s.layer(star(1)).is_some());
+    s.poke(1, 3);
+    assert_eq!(s.pc.did, ["focus 1"]);
+    s.run(8);
+    assert!(s.layer(Layer::Cloud(0)).is_some(), "light flies along");
+    s.look_ahead();
+    assert!(off(&s, 1) < 6.0, "{}", off(&s, 1));
+    assert!((s.layer(SCREEN).unwrap().width - 0.8).abs() < 0.01);
+    assert!(s.layer(Layer::Cloud(0)).is_none());
+    // It can be used like any other window, and has no toolbar.
+    s.pc.did.clear();
+    s.aim_at(1, SCREEN, Vec2::new(0.3, 0.4), 0.5625);
+    s.click(1);
+    assert_eq!(s.pc.did, ["Left down 1", "Left up 1"]);
+    assert!(s.pc.at.unwrap().1.distance(Vec2::new(0.3, 0.4)) < 0.02);
+    assert!(s.layer(Layer::Toolbar).is_none() && s.layer(Layer::Grip).is_some());
+    s.pc.did.clear();
+    s.poke(1, 3);
+    s.run(12);
+    assert!(s.layer(Layer::Flare(0)).is_some(), "it bursts");
+    s.run(150);
+    assert!(s.layer(SCREEN).is_none() && s.layer(star(1)).is_some());
+    assert_eq!(s.pc.did, ["unfocus None"]);
+}
+
+#[test]
+fn a_luma_follows_the_view_with_some_leeway() {
+    let mut s = Sim::complete(lumas(1));
+    s.poke(1, 3);
+    s.look_ahead();
+    let start = s.pose(SCREEN).pos;
+    s.turn(8.0);
+    s.run(200);
+    assert!(s.pose(SCREEN).pos.distance(start) < 0.01, "small looks around leave it alone");
+    s.turn(80.0);
+    let (mut last, mut fastest) = (s.pose(SCREEN).pos, 0.0f32);
+    for _ in 0..300 {
+        s.run(1);
+        let now = s.pose(SCREEN).pos;
+        fastest = fastest.max(now.distance(last) / DT);
+        last = now;
+    }
+    assert!(off(&s, 1) < 4.0, "{}", off(&s, 1));
+    assert!(fastest < 9.0, "{fastest} m/s is a jump");
+    // A hand that uses it holds it still.
+    s.aim_at(1, SCREEN, Vec2::splat(0.5), 0.5625);
+    s.hands[1].click = true;
+    s.run(3);
+    let there = s.pose(SCREEN).pos;
+    s.turn(140.0);
+    s.run(60);
+    assert!(s.pose(SCREEN).pos.distance(there) < 0.01);
+}
+
+#[test]
+fn grabbing_a_luma_by_its_middle_or_its_bar_sends_it_home() {
+    for bar in [false, true] {
+        let mut s = Sim::complete(lumas(1));
+        s.poke(1, 3);
+        s.look_ahead();
+        s.pc.did.clear();
+        s.aim_at(1, SCREEN, Vec2::splat(0.5), 0.5625);
+        if bar {
+            s.aim_at(1, Layer::Grip, Vec2::splat(0.5), s.aspect(Layer::Grip));
+        }
+        let hold = |s: &mut Sim, on| if bar { s.hands[1].click = on } else { s.hands[1].grab = on };
+        let before = s.pose(SCREEN).pos;
+        // A twitch only tugs at it.
+        hold(&mut s, true);
+        s.run(3);
+        s.hands[1].aim.as_mut().unwrap().pos.y += 0.03;
+        s.run(40);
+        assert!(s.pose(SCREEN).pos.distance(before) > 0.005);
+        hold(&mut s, false);
+        s.run(60);
+        assert!(s.pose(SCREEN).pos.distance(before) < 0.01, "back in its place");
+        hold(&mut s, true);
+        s.run(3);
+        s.hands[1].aim.as_mut().unwrap().pos.y += 0.25;
+        s.run(60);
+        assert!(s.stage.lumas_out().is_empty(), "bar: {bar}");
+        s.run(100);
+        assert!(s.layer(SCREEN).is_none());
+        assert_eq!(s.pc.did, ["unfocus None"], "the held trigger reaches nothing else");
+    }
+}
+
+#[test]
+fn resizing_a_luma_keeps_it_open() {
+    let mut s = Sim::complete(lumas(1));
+    s.poke(1, 3);
+    s.look_ahead();
+    s.aim_at(1, SCREEN, Vec2::new(0.8, 0.5), 0.5625);
+    s.aim_at(0, SCREEN, Vec2::new(0.2, 0.5), 0.5625);
+    s.hands.iter_mut().for_each(|h| h.grab = true);
+    s.run(3);
+    for _ in 0..30 {
+        s.hands[0].aim.as_mut().unwrap().pos.x -= 0.01;
+        s.hands[1].aim.as_mut().unwrap().pos.x += 0.01;
+        s.run(1);
+    }
+    s.run(30);
+    s.hands[0].grab = false;
+    s.run(30);
+    s.hands[1].grab = false;
+    s.run(30);
+    assert_eq!(s.stage.lumas_out(), [1]);
+    let wide = s.stage.config().screens[0].width;
+    assert!(wide > 1.0, "{wide}");
+    // The stick does it too, while held.
+    s.put_down();
+    s.aim_at(1, SCREEN, Vec2::splat(0.5), 0.5625);
+    s.hands[1].grab = true;
+    s.run(3);
+    s.hands[1].stick.x = -1.0;
+    s.run(30);
+    s.hands[1].stick.x = 0.0;
+    s.run(5);
+    assert_eq!(s.stage.lumas_out(), [1]);
+    assert!(s.stage.config().screens[0].width < wide);
+}
+
+#[test]
+fn several_lumas_make_room_for_each_other() {
+    let mut s = Sim::complete(lumas(4));
+    for id in 1..=4 {
+        s.poke(id, 3);
+        s.look_ahead();
+        let mut spans: Vec<_> = s.stage.lumas_out().iter().map(|i| {
+            let l = s.layer(Layer::Screen(*i)).unwrap();
+            let at = l.pose.pos - head().pos;
+            (at.x.atan2(-at.z), at.y, l.width / 2.0 / at.length(), l.width * 0.5625 / 2.0)
+        }).collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for a in 0..spans.len() {
+            for b in a + 1..spans.len() {
+                let (p, q) = (spans[a], spans[b]);
+                assert!((p.0 - q.0).abs() > (p.2 + q.2) * 0.95 || (p.1 - q.1).abs() > (p.3 + q.3) * 0.95, "{id} open: {spans:?}");
+            }
+        }
+    }
+    s.pc.did.clear();
+    s.poke(2, 3);
+    s.look_ahead();
+    assert_eq!(s.pc.did, ["unfocus Some(4)"]);
+    assert_eq!(s.stage.lumas_out().len(), 3);
+}
+
+#[test]
+fn holding_the_trigger_on_a_star_opens_its_settings() {
+    let mut s = Sim::complete(lumas(2));
+    s.poke(2, 70);
+    s.run(30);
+    assert!(s.stage.lumas_out().is_empty() && s.pc.did.is_empty(), "it does not open as well");
+    assert!(s.layer(Layer::Settings).is_some());
+    // The panel is usable, moves by itself, and turns it back into a window.
+    let before = s.pose(Layer::Settings).pos;
+    s.aim_at(1, Layer::Settings, Vec2::new(0.5, 0.02), s.aspect(Layer::Settings));
+    s.hands[1].grab = true;
+    s.run(3);
+    s.hands[1].aim.as_mut().unwrap().pos.y += 0.1;
+    s.run(60);
+    s.hands[1].grab = false;
+    s.run(30);
+    assert!(s.pose(Layer::Settings).pos.distance(before) > 0.05);
+    let v = View { screen: luma("Music"), ..s.view() };
+    let r = Settings.targets(&v).into_iter().find(|t| t.0 == Action::ToggleLuma).unwrap().1;
+    let (w, h) = (Settings::SIZE.0 as f32, Settings::SIZE.1 as f32);
+    s.aim_at(1, Layer::Settings, Vec2::new((r.x + r.w / 2.0) / w, (r.y + r.h / 2.0) / h), h / w);
+    s.click(1);
+    s.look_ahead();
+    let now = s.stage.config().screens;
+    assert_eq!((now[0].luma, now[1].luma), (true, false));
+    assert!(s.layer(Layer::Screen(2)).is_some() && s.layer(star(2)).is_none());
+}
+
+#[test]
+fn windows_are_made_assigned_and_removed_beside_the_menu() {
+    let mut s = Sim::complete(Config::default());
+    s.open_dock();
+    assert!(s.layer(DOCK).is_some());
+    // On the side away from the hand, until told otherwise.
+    let side = |s: &Sim| s.pose(WRIST).inverse().then(s.pose(DOCK)).pos.x;
+    assert!(side(&s) < 0.0);
+    s.dock(Press::Go(Page::Settings));
+    s.dock(Press::Side(Side::Right));
+    s.run(30);
+    assert!(side(&s) > 0.0);
+    s.dock(Press::Leeway(Leeway::Loosely));
+    s.dock(Press::Show(Show::Subtle));
+    let l = s.stage.config().lumas;
+    assert_eq!((l.side, l.leeway, l.show), (Some(Side::Right), Leeway::Loosely, Show::Subtle));
+    s.dock(Press::Go(Page::Windows));
+
+    // A new one, straight into a star.
+    s.dock(Press::Go(Page::Apps(None)));
+    s.dock(Press::AsLuma(true));
+    s.dock(Press::App(2));
+    s.run(60);
+    let c = s.stage.config().screens;
+    assert_eq!((c.len(), c[1].luma, c[1].source.title()), (2, true, "Notes".into()));
+    assert!(s.layer(star(2)).is_some() && s.layer(Layer::Screen(2)).is_none());
+    // The one that was there becomes one too.
+    s.dock(Press::Star(1));
+    s.run(4);
+    assert!(s.layer(Layer::Flare(0)).is_some() || s.layer(Layer::Cloud(0)).is_some());
+    s.run(150);
+    assert!(s.stage.config().screens[0].luma && s.layer(SCREEN).is_none() && s.layer(star(1)).is_some());
+    // It gets another monitor.
+    s.dock(Press::Go(Page::Apps(Some(1))));
+    s.dock(Press::App(1));
+    s.run(60);
+    assert_eq!(s.stage.config().screens[0].source, Source::Monitor(1));
+    let gone = s.stage.screens().next().unwrap().0;
+    s.dock(Press::Remove(gone));
+    s.run(30);
+    assert_eq!(s.stage.config().screens.len(), 1);
+    s.dock(Press::Close);
+    s.run(30);
+    assert!(s.layer(DOCK).is_none());
+    s.open_dock();
+    s.look_ahead();
+    assert!(s.layer(DOCK).is_none(), "leaves with the menu");
+}
+
+#[test]
+fn lumas_get_along_with_hiding_recentering_and_restarts() {
+    let mut c = lumas(2);
+    c.screens.push(ScreenConfig::default());
+    let mut s = Sim::complete(c);
+    s.poke(1, 3);
+    s.look_ahead();
+    s.dashboard(Action::ToggleHideAll);
+    s.run(60);
+    assert!(s.layer(SCREEN).is_none() && s.layer(Layer::Screen(3)).is_none());
+    // One star brings one window, not all of them.
+    s.poke(2, 3);
+    s.look_ahead();
+    assert!(s.layer(Layer::Screen(2)).is_some() && s.layer(Layer::Screen(3)).is_none());
+    s.dashboard(Action::ToggleHideAll);
+    s.run(60);
+    assert_eq!(s.stage.lumas_out().len(), 2);
+    assert!(s.layer(Layer::Screen(3)).is_some());
+    s.dashboard(Action::BringHere);
+    s.dashboard(Action::ToggleLockAll);
+    s.run(60);
+    assert!(off(&s, 1) < 60.0 && off(&s, 2) < 60.0);
+    let c = s.stage.config();
+    assert!(!c.screens[0].locked && c.screens[2].locked && c.screens[0].place.is_none());
+    let again = Sim::complete(serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap());
+    assert!(again.stage.lumas_out().is_empty() && again.layer(Layer::Screen(3)).is_some());
+    // Its program is closed: the star stays, and does nothing until it is back.
+    s.pc.closed.push(1);
+    s.run(300);
+    assert_eq!(s.stage.lumas_out(), [2]);
+    s.poke(1, 3);
+    s.run(30);
+    assert_eq!(s.stage.lumas_out(), [2]);
+    assert!(s.layer(star(1)).is_some());
+    s.pc.closed.clear();
+    s.poke(1, 3);
+    assert_eq!(s.stage.lumas_out().len(), 2);
+    // Everything makes way for the SteamVR dashboard.
+    s.dashboard = true;
+    s.run(60);
+    assert!(s.layer(SCREEN).is_none() && s.layer(star(1)).is_none());
+}
+
+#[test]
+fn without_animation_nothing_flies() {
+    let mut c = lumas(1);
+    c.lumas.show = Show::None;
+    let mut s = Sim::complete(c);
+    s.look_at_wrist();
+    s.aim_at(1, star(1), Vec2::splat(0.5), 1.0);
+    for _ in 0..4 {
+        s.click(1);
+        for _ in 0..40 {
+            s.run(1);
+            assert!(!s.stage.layers().iter().any(|l| matches!(l.layer, Layer::Cloud(_) | Layer::Flare(_))));
+        }
+    }
+    assert!(s.stage.lumas_out().is_empty());
 }

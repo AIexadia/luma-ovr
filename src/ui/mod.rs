@@ -2,6 +2,7 @@
 //! person picks.
 
 mod dashboard;
+pub mod dock;
 mod draw;
 pub mod drag;
 pub mod gesture;
@@ -13,6 +14,7 @@ mod picker;
 mod release;
 pub mod photo;
 mod settings;
+pub mod star;
 pub mod theme;
 mod toolbar;
 pub mod updates;
@@ -29,6 +31,7 @@ pub use theme::{Mix, Mixer, Theme, READY};
 pub use toolbar::Toolbar;
 
 use crate::config::{Knob, ScreenConfig, LAYOUTS};
+use crate::luma::Leeway;
 use crate::place::Anchor;
 use crate::update::Now;
 use crate::widget::{Bars, Edge, Status};
@@ -59,6 +62,12 @@ pub enum Action {
     Release,
     /// Where the drag bar is. None goes by the general setting.
     PlaceBar(Option<Edge>),
+    /// Makes a Luma of the screen, or an ordinary one again.
+    ToggleLuma,
+    /// How closely all Lumas follow the view.
+    Leeway(Leeway),
+    /// Something on the panel beside the wrist menu.
+    Dock(dock::Press),
     // The list of monitors and windows.
     Pick(usize),
     PreviousPage,
@@ -136,6 +145,7 @@ pub struct View {
     /// The hand or tracker the screen is attached to.
     pub device: String,
     pub settings_open: bool,
+    pub leeway: Leeway,
     pub bars: Bars,
     pub choices: Vec<Choice>,
     pub page: usize,
@@ -238,6 +248,7 @@ mod tests {
             check(Toolbar, &v);
             check(Toolbar, &View { bars: Bars { windows: false, ..Bars::default() }, ..v.clone() });
             check(Settings, &v);
+            check(Settings, &View { screen: ScreenConfig { luma: true, ..Default::default() }, ..v.clone() });
             check(Picker, &v);
             check(Dashboard, &v);
             check(Dashboard, &View { mixer: Some(Mixer::new(Theme::default())), own_theme: Some(Theme::default()), ..View::default() });

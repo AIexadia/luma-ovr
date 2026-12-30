@@ -73,6 +73,8 @@ pub mod icon {
     pub const CAMERA: &str = "M3 8h4l2-3h6l2 3h4v11H3zM12 10a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7";
     pub const TAP: &str = "M12 11.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5M7.5 18.5a6.4 6.4 0 1 1 9 0M4.6 21.4a10.5 10.5 0 1 1 14.8 0";
     pub const UPDATE: &str = "M12 4v11M7.5 10.5l4.5 4.5l4.5-4.5M5 20h14";
+    pub const STAR: &str = "M12 2.8l2.8 5.9l6.4 .8l-4.7 4.4l1.2 6.4L12 17.2l-5.7 3.1l1.2-6.4L2.8 9.5l6.4-.8z";
+    pub const PREVIOUS: &str = "M15 5l-7 7l7 7";
     pub const CHECK: &str = "M5 13l4.5 4.5L19 7";
     pub const QUIT: &str = "M12 3v8M7 6a8 8 0 1 0 10 0";
 }
@@ -391,6 +393,37 @@ impl Canvas {
         let paint = Paint { shader, anti_alias: true, ..Paint::default() };
         self.map.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
         self.edge(r, radius, 1.5, &[(0.0, [255, 255, 255, 90]), (1.0, [255, 255, 255, 30])]);
+    }
+
+    /// A picture as it is, scaled to a rectangle.
+    pub fn photo_plain(&mut self, r: Rect, map: &Pixmap) {
+        let fit = Transform::from_translate(r.x, r.y).pre_scale(r.w / map.width() as f32, r.h / map.height() as f32);
+        let how = PixmapPaint { quality: FilterQuality::Bilinear, ..PixmapPaint::default() };
+        self.map.draw_pixmap(0, 0, map.as_ref(), &how, fit, None);
+    }
+
+    pub fn path(&mut self, path: &Path, paint: &Paint) {
+        self.map.fill_path(path, paint, FillRule::Winding, Transform::identity(), None);
+    }
+
+    pub fn outline(&mut self, path: &Path, width: f32, c: Rgba) {
+        let stroke = Stroke { width, line_join: LineJoin::Round, ..Stroke::default() };
+        self.map.stroke_path(path, &paint(Shader::SolidColor(color(c))), &stroke, Transform::identity(), None);
+    }
+
+    /// A part (0 to 1) of a circle's line, from its top clockwise.
+    pub fn arc(&mut self, (x, y): (f32, f32), radius: f32, width: f32, part: f32, c: Rgba) {
+        let steps = (part * 60.0).ceil().max(1.0) as i32;
+        let mut p = PathBuilder::new();
+        for i in 0..=steps {
+            let turn = part * i as f32 / steps as f32 * std::f32::consts::TAU;
+            let at = (x + radius * turn.sin(), y - radius * turn.cos());
+            if i == 0 { p.move_to(at.0, at.1) } else { p.line_to(at.0, at.1) }
+        }
+        if let Some(p) = p.finish() {
+            let stroke = Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
+            self.map.stroke_path(&p, &paint(Shader::SolidColor(color(c))), &stroke, Transform::identity(), None);
+        }
     }
 
     /// A rounded bar whose color runs from left to right.

@@ -58,6 +58,13 @@ const BOLT: &str = "M13 3L6 13h5l-1 8l7-10h-5z";
 
 pub const PIXELS: (u32, u32) = (((SIZE.0 + 2.0 * EDGE) * S) as u32, ((SIZE.1 + STRIPS * (STRIP.h + 14.0) + 2.0 * EDGE) * S) as u32);
 
+/// How wide the picture is in units of the design.
+pub const UNITS: f32 = SIZE.0 + 2.0 * EDGE;
+
+/// Where the menu's own edges are, in those units from the middle of the
+/// picture: how far to each side, and how far up.
+pub const EDGES: (f32, f32) = (SIZE.0 / 2.0, (SIZE.1 + STRIPS * (STRIP.h + 14.0)) / 2.0);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
     /// Switches between 12 and 24 hours.
@@ -108,7 +115,8 @@ pub enum Act {
     Media(Press),
     /// Shows the song in VRChat's chatbox.
     Share,
-    AddScreen,
+    /// Shows the panel of windows beside the menu.
+    Windows,
     Keyboard,
     Paste,
     Recenter,
@@ -253,7 +261,7 @@ fn line(i: usize) -> Rect {
 }
 
 /// The big keys along the bottom, from the left.
-const KEYS: [Act; 6] = [Act::AddScreen, Act::Keyboard, Act::Paste, Act::Recenter, Act::LockAll, Act::HideAll];
+const KEYS: [Act; 6] = [Act::Windows, Act::Keyboard, Act::Paste, Act::Recenter, Act::LockAll, Act::HideAll];
 
 fn key_rect(i: usize) -> Rect {
     let w = (SIZE.0 - 2.0 * PAD - 5.0 * 14.0) / 6.0;
@@ -957,7 +965,7 @@ impl Pen<'_> {
 /// What is on a big key, and whether it is lit.
 fn face(a: Act, s: Status) -> (&'static str, &'static str, bool) {
     match a {
-        Act::AddScreen => (icon::PLUS, "Add screen", false),
+        Act::Windows => (icon::WINDOW, "Windows", s.dock_open),
         Act::Keyboard => (KEYBOARD, "Keyboard", s.keyboard_open),
         Act::Paste => (PASTE, "Paste to game", false),
         Act::Recenter => (RECENTER, "Recenter", false),
@@ -1043,7 +1051,7 @@ impl Part {
             Act::Pick(i) => Part::Pick(i),
             Act::Clock => Part::Clock,
             Act::Media(_) | Act::Share => Part::Strip,
-            Act::AddScreen | Act::Keyboard | Act::Paste | Act::Recenter | Act::LockAll | Act::HideAll => {
+            Act::Windows | Act::Keyboard | Act::Paste | Act::Recenter | Act::LockAll | Act::HideAll => {
                 Part::Key(KEYS.iter().position(|k| *k == a).unwrap_or(0))
             }
             Act::Mute | Act::Settings | Act::Open(_) | Act::Close | Act::Reply | Act::Allow => Part::Side,

@@ -3,6 +3,8 @@
 //! about Windows or SteamVR. Those are behind `Desktop` and the list of layers
 //! this produces, so the whole app can be run in a test.
 
+mod lumas;
+
 use crate::click::Click;
 use crate::config::{Config, Knob, ScreenConfig, Source, MAX_WIDTH, MIN_WIDTH};
 use crate::paste::News;
@@ -12,6 +14,7 @@ use crate::snap::snap;
 use crate::space::{beam_pose, hit_curved, hit_panel, hit_plane, Hit, Pose, Ray};
 use crate::update::{Now, Phase, SharedUpdates, Wish};
 use crate::ui::drag::{self, Label};
+use crate::ui::star::Icon;
 use crate::ui::{self, mixing, Action, Mix, Mixer, Theme, Choice, Dashboard, Grip, Panel, Picker, Release, Settings, Stays, Toolbar, Touch, View};
 use crate::widget::{Command, Device, Edge, Key, Mods, Pointer, Status, Widget, World};
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
@@ -153,6 +156,13 @@ pub trait Desktop {
     fn carried_picture(&mut self) -> Option<Pixmap>;
     /// What a screen's window calls itself now.
     fn name(&self, screen: u64) -> Option<String>;
+    /// The icon of its program, once it is known. Asked every frame.
+    fn icon(&mut self, source: &Source) -> Option<Icon>;
+    /// Gives a screen's window the keyboard.
+    fn focus(&mut self, screen: u64);
+    /// Hands the keyboard on to the window of another screen, or to whatever
+    /// had it first. Not if it went elsewhere by itself since.
+    fn unfocus(&mut self, next: Option<u64>);
     fn wheel(&mut self, screen: u64, amount: i32, sideways: bool);
     /// Two fingers on the screen, told every frame, then None to lift them.
     fn pinch(&mut self, screen: u64, fingers: Option<[Vec2; 2]>);
@@ -182,6 +192,14 @@ pub enum Layer {
     Settings,
     Picker,
     Widget(usize),
+    /// The panel of windows beside the wrist menu.
+    Dock,
+    /// The star of a Luma, and the name of the one that is pointed at.
+    Star(u64),
+    Tip,
+    /// The flash of a window that bursts, and the sparks it leaves.
+    Flare(usize),
+    Cloud(usize),
     /// The button on a screen that ignores its pointers.
     Release,
     /// The frame around the screen that something carried will land on.
@@ -224,11 +242,18 @@ struct Screen {
     /// Hidden because the head is turned elsewhere, and how long it has been.
     away: bool,
     away_for: f32,
+    /// How wide it is now, compared to what is asked for. Only Lumas differ.
+    grown: f32,
+    star: lumas::Star,
 }
 
 impl Screen {
+    fn wide(&self) -> f32 {
+        self.c.width * self.grown
+    }
+
     fn size(&self) -> Vec2 {
-        Vec2::new(self.c.width, self.c.width * self.aspect)
+        Vec2::new(self.wide(), self.wide() * self.aspect)
     }
 
     fn look(&mut self, head: Pose, used: bool, dt: f32) {
@@ -237,13 +262,14 @@ impl Screen {
         let radius = f32::atan2(self.size().length() / 2.0, to.length());
         self.off = ((head.rot * Vec3::NEG_Z).angle_between(to) - radius).to_degrees().max(0.0);
         self.beside = !used && self.aside(p, head) > GLANCE;
-        let stay = !self.c.auto_hide || used || self.off < LOOKED_AT.0 || !self.away && self.off < LOOKED_AT.1;
+        let stay = !self.c.auto_hide || self.c.luma || used || self.off < LOOKED_AT.0 || !self.away && self.off < LOOKED_AT.1;
         self.away_for = if stay { 0.0 } else { self.away_for + dt };
         self.away = !stay && (self.away || self.away_for > LOOK_AWAY);
     }
 
     fn rate(&self) -> u32 {
         match self.c.fps {
+            _ if self.c.luma && !self.star.out() => RESTING,
             _ if self.away || self.c.save_power && self.off > OUT_OF_VIEW => RESTING,
             0 if self.c.save_power && self.beside => BESIDE,
             fps if self.c.save_power && self.beside => fps.min(BESIDE),
@@ -273,6 +299,9 @@ enum Thing {
     Settings,
     Picker,
     Widget(usize),
+    Dock,
+    /// The star of this Luma.
+    Star(u64),
     /// The button that lets this screen take input again.
     Release(u64),
 }
@@ -291,6 +320,8 @@ enum Held {
     /// One of two fingers on a screen.
     Pinch { screen: u64, uv: Vec2 },
     Key { thing: Thing, action: Action },
+    /// The trigger on a star, and for how long.
+    Star { screen: u64, time: f32 },
     Slider(Knob),
     Widget(usize),
 }
@@ -399,6 +430,7 @@ pub struct Stage {
     widgets: Vec<Box<dyn Widget>>,
     /// Closed by "Hide all", to be opened again by "Show all".
     put_away: Vec<usize>,
+    sky: lumas::Sky,
     hands: [Hand; 2],
     stretch: Option<Stretch>,
     /// The screen with fingers on it.
@@ -467,6 +499,7 @@ impl Stage {
             replacing: None,
             widgets,
             put_away: Vec::new(),
+            sky: lumas::Sky::default(),
             stretch: None,
             pinching: None,
             carry: None,
@@ -523,7 +556,7 @@ impl Stage {
         self.next_id += 1;
         let mut at = Placement::new(c.place, c.anchor.clone());
         at.home = c.home;
-        self.screens.push(Screen { id: self.next_id, c, at, aspect: 0.5625, live: false, fit: false, fade: 0.0, off: 0.0, beside: false, away: false, away_for: 0.0 });
+        self.screens.push(Screen { id: self.next_id, c, at, aspect: 0.5625, live: false, fit: false, fade: 0.0, off: 0.0, beside: false, away: false, away_for: 0.0, grown: 1.0, star: lumas::Star::settled() });
         self.next_id
     }
 
@@ -544,7 +577,7 @@ impl Stage {
     pub fn screens(&self) -> impl Iterator<Item = (u64, &ScreenConfig, Option<u32>)> {
         // Behind the dashboard just often enough to be there again at once.
         let rate = |s: &Screen| if self.way.amount > 0.0 { s.rate() } else { RESTING };
-        self.screens.iter().map(move |s| (s.id, &s.c, (!self.hidden).then(|| rate(s))))
+        self.screens.iter().map(move |s| (s.id, &s.c, (!self.hidden || s.c.luma).then(|| rate(s))))
     }
 
     /// Pictures that changed since the last call.
@@ -614,7 +647,9 @@ impl Stage {
             s.aspect = aspect.unwrap_or(s.aspect);
             if s.live && std::mem::take(&mut s.fit) {
                 // The same area as a 1.6 metre wide monitor, whatever the shape.
-                s.c.width = (1.44 / s.aspect).sqrt().clamp(0.4, 2.4);
+                // Less for one that stays in the view.
+                let (area, most) = if s.c.luma { (lumas::AREA, 1.2) } else { (1.44, 2.4) };
+                s.c.width = (area / s.aspect).sqrt().clamp(0.4, most);
             }
         }
         let Some(head) = frame.head else {
@@ -629,6 +664,7 @@ impl Stage {
         }
         self.hands_taken = frame.dashboard_open || frame.framing;
         self.tick_widgets(pc);
+        self.tick_lumas(pc);
         self.handle_tab(&frame.tab, pc);
         // SteamVR's own pointer is in charge while its dashboard is open.
         if self.hands_taken {
@@ -649,11 +685,12 @@ impl Stage {
         self.glide();
         self.note_widget_homes();
         self.draw(frame.dashboard_open);
+        self.draw_lumas(&*pc);
     }
 
     /// Screens from last time go back where they were, if that is in this room.
     fn settle_in(&mut self) {
-        for i in 0..self.screens.len() {
+        for i in (0..self.screens.len()).filter(|i| !self.screens[*i].c.luma).collect::<Vec<_>>() {
             let there = self.screens[i].at.pose().is_some_and(|p| p.pos.distance(self.head.pos) < LOST);
             if !there {
                 self.screens[i].at = Placement::new(None, self.screens[i].c.anchor.clone());
@@ -697,7 +734,7 @@ impl Stage {
         // From afar, a screen can still be put right for where it was.
         let kept = |h: &Pose| !left(*h, here) || at.pos.distance(h.pos) < at.pos.distance(here.pos);
         let shared = || {
-            let homes = self.screens.iter().filter(|s| s.at.anchor == Anchor::Room).filter_map(|s| s.at.home);
+            let homes = self.screens.iter().filter(|s| s.at.anchor == Anchor::Room && !s.c.luma).filter_map(|s| s.at.home);
             homes.filter(|h| !left(*h, here)).min_by(|a, b| a.pos.distance(here.pos).total_cmp(&b.pos.distance(here.pos)))
         };
         old.filter(kept).or_else(shared).unwrap_or(here)
@@ -714,7 +751,7 @@ impl Stage {
         }
         // Once nothing is left ahead of the old front and all of it is ahead
         // now, the person has turned for good.
-        let same: Vec<_> = self.screens.iter_mut().map(|s| &mut s.at).filter(|p| p.anchor == Anchor::Room && p.home == Some(home)).collect();
+        let same: Vec<_> = self.screens.iter_mut().filter(|s| !s.c.luma).map(|s| &mut s.at).filter(|p| p.anchor == Anchor::Room && p.home == Some(home)).collect();
         let turned = |p: Pose| bearing(home, p.pos) > BESIDE_ME && bearing(here, p.pos) < BEFORE_ME;
         if same.iter().all(|p| p.rest().is_some_and(turned)) {
             same.into_iter().for_each(|p| p.home = Some(here));
@@ -724,7 +761,7 @@ impl Stage {
     /// Screens saved by older versions do not say what spot they are meant
     /// for. Most likely the first one was in front.
     fn guess_homes(&mut self) {
-        let mut lost: Vec<_> = self.screens.iter_mut().filter(|s| s.at.anchor == Anchor::Room && s.at.home.is_none()).collect();
+        let mut lost: Vec<_> = self.screens.iter_mut().filter(|s| s.at.anchor == Anchor::Room && s.at.home.is_none() && !s.c.luma).collect();
         let Some((p, width)) = lost.iter().find_map(|s| Some((s.at.rest()?, s.c.width))) else { return };
         let home = p.level().offset(Vec3::new(0.0, -0.15, AWAY.max(width * 0.75)));
         lost.iter_mut().for_each(|s| s.at.home = Some(home));
@@ -760,13 +797,13 @@ impl Stage {
         }
         others.extend(self.picker.open.then_some(&mut self.picker_at));
         others.retain(|p| moves(p));
-        let screens = || self.screens.iter().map(|s| &s.at).filter(|p| moves(p));
+        let screens = || self.screens.iter().filter(|s| !s.c.luma).map(|s| &s.at).filter(|p| moves(p));
         // Pressing it twice must not make anything twitch.
         if screens().chain(others.iter().map(|p| &**p)).all(|p| p.home.is_some_and(there)) {
             return;
         }
         others.into_iter().for_each(|p| p.recenter(here));
-        for s in self.screens.iter_mut().filter(|s| moves(&s.at)) {
+        for s in self.screens.iter_mut().filter(|s| moves(&s.at) && !s.c.luma) {
             s.at.recenter(here);
             // It fades in there, rather than flying past the face.
             s.fade = 0.0;
@@ -788,7 +825,7 @@ impl Stage {
     fn free_spot(&self, i: usize) -> Pose {
         let width = self.screens[i].c.width;
         let away = AWAY.max(width * 0.75);
-        let others = self.screens.iter().enumerate().filter(|(j, s)| *j != i && !(waiting(s) && !s.fit)).filter_map(|(_, s)| {
+        let others = self.screens.iter().enumerate().filter(|(j, s)| *j != i && !s.c.luma && !(waiting(s) && !s.fit)).filter_map(|(_, s)| {
             let p = s.at.rest()?;
             Some((p.pos, s.c.width))
         });
@@ -840,6 +877,7 @@ impl Stage {
             theme: self.config.theme,
             glide: self.config.glide,
             hands_busy: self.hands_taken || !self.hands_free(),
+            beside: !self.hands_taken && self.beside_menu(),
             bars: self.config.bars(),
             status: Status { paste: pc.paste_news(), ..self.status() },
             out: &mut out,
@@ -882,7 +920,7 @@ impl Stage {
                 self.config.window_bars = !self.config.window_bars;
                 self.changed();
             }
-            Command::AddScreen => self.act(Action::AddScreen, None, pc),
+            Command::ToggleDock => self.toggle_dock(),
             Command::ToggleKeyboard => self.act(Action::ToggleKeyboard, None, pc),
             Command::OpenKeyboard => {
                 let head = self.head;
@@ -897,7 +935,7 @@ impl Stage {
             Command::Recenter => {
                 self.recenter();
                 if self.hidden {
-                    self.toggle_hidden();
+                    self.toggle_hidden(pc);
                 }
             }
             Command::ToggleAutoRecenter => {
@@ -919,7 +957,7 @@ impl Stage {
 
     /// The screen under the toolbar, if it can be seen.
     fn focused(&self) -> Option<&Screen> {
-        self.focus.and_then(|id| self.screen(id)).filter(|s| s.live && !s.away && !self.hidden)
+        self.focus.and_then(|id| self.screen(id)).filter(|s| s.live && !s.away && !self.stowed(s))
     }
 
     /// The toolbar hangs under its screen, slightly forward so it is easy to hit.
@@ -930,6 +968,9 @@ impl Stage {
 
     /// The settings stand over the toolbar, above the button that opens them.
     fn settings_pose(&self, s: &Screen) -> Option<Pose> {
+        if s.c.luma {
+            return self.sky.settings_at.as_ref()?.pose();
+        }
         let up = (panel_size::<Toolbar>(TOOLBAR_WIDTH).y + panel_size::<Settings>(SETTINGS_WIDTH).y) / 2.0;
         Some(Self::toolbar_pose(s)?.offset(Vec3::new(self.aside(s), up, self.settings_ahead)))
     }
@@ -946,26 +987,28 @@ impl Stage {
 
     /// Where a screen's drag bar stands on its own, and its size.
     fn grip(&self, s: &Screen) -> Option<(Edge, Pose, Vec2)> {
-        let edge = self.config.bars().on(s.c.bar_edge).filter(|e| *e != Edge::Bottom)?;
+        // A Luma has no toolbar that the bar could be on.
+        let edge = self.config.bars().on(s.c.bar_edge).filter(|e| *e != Edge::Bottom || s.c.luma)?;
         let (w, h) = Grip::size(edge);
         let size = Vec2::new(w as f32, h as f32) * (TOOLBAR_WIDTH / Toolbar::SIZE.0 as f32);
         let p = s.at.pose()?;
         let side = match edge {
             Edge::Left => -1.0,
             Edge::Right => 1.0,
-            _ => return Some((edge, p.offset(Vec3::new(0.0, (s.size().y + size.y) / 2.0, 0.02)), size)),
+            Edge::Bottom => return Some((edge, p.offset(Vec3::new(0.0, -(s.size().y + size.y) / 2.0, 0.02)), size)),
+            Edge::Top => return Some((edge, p.offset(Vec3::new(0.0, (s.size().y + size.y) / 2.0, 0.02)), size)),
         };
-        let brim = p.then(along(&s.c, side));
+        let brim = p.then(along(s.wide(), s.c.curve, side));
         Some((edge, brim.offset(Vec3::new(side * size.x / 2.0, 0.0, 0.01)), size))
     }
 
     /// Where the button that ends Block Input lies: in the bottom right corner.
     fn release_place(s: &Screen) -> Option<(Pose, Vec2)> {
         let (w, h) = Release::SIZE;
-        let size = Vec2::new(1.0, h as f32 / w as f32) * (s.c.width * 0.24).clamp(0.22, 0.9);
-        let at = s.at.pose()?.then(along(&s.c, 1.0 - size.x / s.c.width));
+        let size = Vec2::new(1.0, h as f32 / w as f32) * (s.wide() * 0.24).clamp(0.22, 0.9);
+        let at = s.at.pose()?.then(along(s.wide(), s.c.curve, 1.0 - size.x / s.wide()));
         // A flat button on a bent screen needs more room before it.
-        let ahead = 0.02 + bulge(size.x, s.c.curve * size.x / s.c.width, -size.x, size.x);
+        let ahead = 0.02 + bulge(size.x, s.c.curve * size.x / s.wide(), -size.x, size.x);
         Some((at.offset(Vec3::new(0.0, (size.y - s.size().y) / 2.0, ahead)), size))
     }
 
@@ -1011,11 +1054,11 @@ impl Stage {
     fn shape(&self, t: Thing) -> Option<(Pose, Vec2, f32)> {
         match t {
             Thing::Screen(id) => {
-                let s = self.screen(id).filter(|s| s.live && !s.away && !self.hidden)?;
+                let s = self.screen(id).filter(|s| s.live && !s.away && !self.stowed(s))?;
                 Some((s.at.pose()?, s.size(), s.c.curve))
             }
             Thing::Toolbar => {
-                let s = self.focused().filter(|_| self.bar.open)?;
+                let s = self.focused().filter(|s| self.bar.open && !s.c.luma)?;
                 Some((Self::toolbar_pose(s)?, panel_size::<Toolbar>(TOOLBAR_WIDTH), 0.0))
             }
             Thing::Grip => {
@@ -1023,7 +1066,7 @@ impl Stage {
                 self.grip(s).map(|(_, pose, size)| (pose, size, 0.0))
             }
             Thing::Settings => {
-                let s = self.focused().filter(|_| self.settings.open)?;
+                let s = self.tuned().filter(|_| self.settings.open)?;
                 Some((self.settings_pose(s)?, panel_size::<Settings>(SETTINGS_WIDTH), 0.0))
             }
             Thing::Picker => {
@@ -1035,6 +1078,15 @@ impl Stage {
                 let (x, y) = w.pixels();
                 Some((w.pose()?, Vec2::new(w.width(), w.width() * y as f32 / x as f32), 0.0))
             }
+            Thing::Dock => {
+                let (pose, size) = self.dock_shape().filter(|_| self.sky.dock.open)?;
+                Some((pose, size, 0.0))
+            }
+            Thing::Star(id) => {
+                let (pose, size) = self.star_shape(id).filter(|_| self.star_shows(id))?;
+                // Without most of its glow.
+                Some((pose, size * 0.86, 0.0))
+            }
             Thing::Release(id) => {
                 self.shape(Thing::Screen(id)).filter(|_| self.release.open && self.release_on == Some(id))?;
                 let (pose, size) = Self::release_place(self.screen(id).filter(|s| s.c.block_input)?)?;
@@ -1045,16 +1097,22 @@ impl Stage {
 
     fn things(&self) -> impl Iterator<Item = Thing> + '_ {
         let screens = self.screens.iter().map(|s| Thing::Screen(s.id));
-        let panels = [Thing::Toolbar, Thing::Grip, Thing::Settings, Thing::Picker];
-        screens.chain(panels).chain(self.release_on.map(Thing::Release)).chain((0..self.widgets.len()).map(Thing::Widget))
+        let panels = [Thing::Toolbar, Thing::Grip, Thing::Settings, Thing::Picker, Thing::Dock];
+        let stars = self.screens.iter().filter(|s| s.c.luma).map(|s| Thing::Star(s.id));
+        screens.chain(stars).chain(panels).chain(self.release_on.map(Thing::Release)).chain((0..self.widgets.len()).map(Thing::Widget))
     }
 
     /// The nearest thing a hand points at. Menus and widgets come before
     /// screens, just as they are drawn.
     fn cast(&self, hand: usize, ray: Ray) -> Option<(Thing, Hit)> {
-        let hits: Vec<(Thing, Hit)> = self
+        let worn = |t: &Thing| match t {
+            Thing::Widget(i) => self.widgets[*i].worn_on() == Some(hand),
+            Thing::Dock | Thing::Star(_) => self.widgets.iter().any(|w| w.worn_on() == Some(hand)),
+            _ => false,
+        };
+        let mut hits: Vec<(Thing, Hit)> = self
             .things()
-            .filter(|t| !matches!(t, Thing::Widget(i) if self.widgets[*i].worn_on() == Some(hand)))
+            .filter(|t| !worn(t))
             .filter_map(|t| {
                 let (pose, size, curve) = self.shape(t)?;
                 Some((t, hit_curved(ray, pose, size, curve)?))
@@ -1062,8 +1120,18 @@ impl Stage {
             .filter(|(_, h)| h.distance < REACH)
             .filter(|(t, h)| *t != Thing::Toolbar || Toolbar::covers(self.focused().is_some_and(|s| self.bar_inside(s)), h.uv.x))
             .collect();
-        let nearest = |of: &dyn Fn(Thing) -> bool| hits.iter().filter(|h| of(h.0)).min_by(|a, b| a.1.distance.total_cmp(&b.1.distance)).copied();
-        let above = nearest(&|t| !matches!(t, Thing::Screen(_) | Thing::Toolbar | Thing::Grip | Thing::Release(_)));
+        let first = |hits: &[(Thing, Hit)], of: &dyn Fn(Thing) -> bool| hits.iter().filter(|h| of(h.0)).min_by(|a, b| a.1.distance.total_cmp(&b.1.distance)).copied();
+        let above = first(&hits, &|t| !matches!(t, Thing::Screen(_) | Thing::Toolbar | Thing::Grip | Thing::Release(_)));
+        // Then Lumas, which are drawn over all other screens.
+        let luma = |t: Thing| match t {
+            Thing::Screen(id) | Thing::Release(id) => self.screen(id).is_some_and(|s| s.c.luma),
+            Thing::Grip => self.focus.and_then(|id| self.screen(id)).is_some_and(|s| s.c.luma),
+            _ => false,
+        };
+        if hits.iter().any(|h| luma(h.0)) {
+            hits.retain(|h| luma(h.0));
+        }
+        let nearest = |of: &dyn Fn(Thing) -> bool| first(&hits, of);
         above.or_else(|| match nearest(&|_| true)? {
             first @ (Thing::Screen(id), _) if self.release.open && self.release_on == Some(id) => nearest(&|t| t == Thing::Release(id)).or(Some(first)),
             // A bent screen reaches past its own toolbar.
@@ -1085,7 +1153,7 @@ impl Stage {
             return Some((Thing::Screen(on.unwrap_or(c.from)), hit));
         }
         match self.hands[hand].held {
-            Held::Nothing | Held::Key { .. } => self.cast(hand, ray),
+            Held::Nothing | Held::Key { .. } | Held::Star { .. } => self.cast(hand, ray),
             Held::Mouse { screen, .. } | Held::Wait { screen, .. } | Held::Pinch { screen, .. } => plane(Thing::Screen(screen)),
             Held::Slider(_) => plane(Thing::Settings),
             Held::Widget(i) => plane(Thing::Widget(i)),
@@ -1136,7 +1204,7 @@ impl Stage {
         }
         let ray = Ray::from_pose(aim);
         let size = panel_size::<Toolbar>(TOOLBAR_WIDTH);
-        let hidden = self.screens.iter().filter(|s| s.c.hide_bar && !s.c.block_input && s.live && !s.away && !self.hidden);
+        let hidden = self.screens.iter().filter(|s| s.c.hide_bar && !s.c.luma && !s.c.block_input && s.live && !s.away && !self.hidden);
         // Pointing at the place of the drag bar brings both out as well.
         let hits = hidden.filter_map(|s| {
             let bar = Self::toolbar_pose(s).and_then(|p| hit_panel(ray, p, size));
@@ -1157,6 +1225,7 @@ impl Stage {
             Thing::Toolbar => at(Toolbar, &self.view(), uv),
             Thing::Grip => Some(Action::Grab),
             Thing::Release(_) => Some(Action::Release),
+            Thing::Dock => self.dock_hit(uv),
             Thing::Settings => at(Settings, &self.view(), uv),
             Thing::Picker => at(Picker, &self.view(), uv),
             _ => None,
@@ -1244,6 +1313,21 @@ impl Stage {
                     self.adjust(|c| c.width *= factor);
                 }
             }
+            Held::Star { screen, time } => {
+                let time = time + self.dt;
+                if thing != Thing::Star(screen) {
+                    self.hands[i].held = Held::Nothing;
+                } else if !now.click {
+                    self.hands[i].held = Held::Nothing;
+                    self.press_star(screen, pc);
+                } else if self.hold_star(screen, time) {
+                    self.hands[i].held = Held::Nothing;
+                    self.hands[i].fresh.arrive();
+                    pc.buzz(i, 0.7);
+                } else {
+                    self.hands[i].held = Held::Star { screen, time };
+                }
+            }
             Held::Slider(k) => {
                 if now.click {
                     self.slide(k, hit);
@@ -1316,6 +1400,10 @@ impl Stage {
                 let (x, y) = self.pixel(w, hit.uv);
                 self.hands[i].held = Held::Widget(w);
                 self.tell(w, i, Pointer::Down(x, y), pc);
+            }
+            (Thing::Star(screen), _) if clicked => {
+                self.hands[i].held = Held::Star { screen, time: 0.0 };
+                pc.buzz(i, 0.4);
             }
             (_, Some(Action::Slide(k))) if clicked => {
                 self.hands[i].held = Held::Slider(k);
@@ -1542,7 +1630,11 @@ impl Stage {
             Thing::Screen(id) => {
                 if let Some(screen) = self.screen_mut(id) {
                     screen.c.width = (screen.c.width * grown / s.grown).clamp(MIN_WIDTH, MAX_WIDTH);
-                    screen.at.carry_to(s.goal);
+                    if screen.c.luma {
+                        self.stretched(id);
+                    } else {
+                        screen.at.carry_to(s.goal);
+                    }
                 }
             }
             Thing::Widget(w) => {
@@ -1560,18 +1652,21 @@ impl Stage {
     /// Takes hold of a thing, or of the screen its controls belong to.
     fn pick_up(&mut self, i: usize, thing: Thing, aim: Pose, trigger: bool, pc: &mut dyn Desktop) {
         let thing = match thing {
+            Thing::Settings if self.tuned().is_some_and(|s| s.c.luma) => thing,
             Thing::Toolbar | Thing::Grip | Thing::Settings => self.focus.map_or(thing, Thing::Screen),
+            Thing::Dock => self.widgets.iter().position(|w| w.name() == "wrist").map_or(thing, Thing::Widget),
             t => t,
         };
         let stuck = match thing {
             Thing::Screen(id) => self.screen(id).is_none_or(|s| s.c.locked),
             Thing::Widget(w) => self.widgets[w].placement().is_none(),
+            Thing::Star(_) => true,
             _ => false,
         };
         let taken = matches!(self.hands[1 - i].held, Held::Carry { thing: t, .. } if t == thing);
         match self.shape(thing) {
             // A second hand stretches it. The list of windows has one size.
-            Some((pose, ..)) if !stuck && !(taken && thing == Thing::Picker) => {
+            Some((pose, ..)) if !stuck && !(taken && matches!(thing, Thing::Picker | Thing::Settings)) => {
                 self.hands[i].held = Held::Carry { thing, offset: aim.inverse().then(pose), trigger };
                 pc.buzz(i, 0.4);
             }
@@ -1595,11 +1690,17 @@ impl Stage {
         self.hands[i].held = Held::Carry { thing, offset, trigger };
         let to = aim.then(offset);
         match thing {
+            Thing::Screen(id) if self.screen(id).is_some_and(|s| s.c.luma) => self.pull(id, to, factor),
+            Thing::Settings => {
+                if let Some(p) = &mut self.sky.settings_at {
+                    p.carry_to(to);
+                }
+            }
             Thing::Screen(id) => {
                 let others: Vec<_> = self
                     .screens
                     .iter()
-                    .filter(|s| s.id != id && s.live)
+                    .filter(|s| s.id != id && s.live && !s.c.luma)
                     .filter_map(|s| Some((s.at.rest()?, s.size())))
                     .collect();
                 if let Some(s) = self.screen_mut(id) {
@@ -1617,7 +1718,7 @@ impl Stage {
                     p.carry_to(to);
                 }
             }
-            Thing::Toolbar | Thing::Grip | Thing::Settings | Thing::Release(_) => {}
+            Thing::Toolbar | Thing::Grip | Thing::Release(_) | Thing::Dock | Thing::Star(_) => {}
         }
     }
 
@@ -1643,8 +1744,13 @@ impl Stage {
                 }
                 let devices = &self.devices;
                 match thing {
+                    Thing::Settings => {
+                        if let Some(p) = &mut self.sky.settings_at {
+                            p.drop_it(seen(devices));
+                        }
+                    }
                     Thing::Screen(id) => {
-                        if let Some(i) = self.screens.iter().position(|s| s.id == id) {
+                        if let Some(i) = self.screens.iter().position(|s| s.id == id && !s.c.luma) {
                             self.screens[i].at.drop_it(seen(devices));
                             self.rehome(i);
                         }
@@ -1705,7 +1811,7 @@ impl Stage {
             change(&mut s.c);
             s.c.width = s.c.width.clamp(MIN_WIDTH, MAX_WIDTH);
             let rise = (s.size().y - before) / 2.0;
-            if rise != 0.0 {
+            if rise != 0.0 && !s.c.luma {
                 s.at.nudge(Vec3::Y * rise);
                 s.at.settle(seen(&self.devices));
             }
@@ -1760,7 +1866,7 @@ impl Stage {
             self.bar_idle = 0.0;
         }
         let there = self.focused().is_some();
-        self.settings.open &= there;
+        self.settings.open &= self.tuned().is_some();
         let busy = self.settings.open || self.picker.open && self.replacing.is_some();
         self.bar.open = there && (busy || self.bar_idle < BAR_STAYS);
     }
@@ -1778,14 +1884,18 @@ impl Stage {
                 Thing::Toolbar | Thing::Grip | Thing::Settings => self.focus == Some(id),
                 _ => false,
             });
-            s.at.update(dt, lag, &find);
+            if !s.c.luma {
+                s.at.update(dt, lag, &find);
+            }
             let used = settings == Some(id)
                 || self.hands.iter().any(|h| match h.held {
                     Held::Carry { thing, .. } => thing == Thing::Screen(id),
                     _ => matches!(h.over, Some((Thing::Screen(o) | Thing::Release(o), _)) if o == id),
                 });
             s.look(self.head, used, dt);
-            ease(&mut s.fade, s.live && !s.away && !self.hidden, dt);
+            if !s.c.luma {
+                ease(&mut s.fade, s.live && !s.away && !self.hidden, dt);
+            }
         }
         if let Some(clear) = self.focus.and_then(|id| self.screen(id)).map(|s| self.clear_of(s)) {
             // Softly while the curve is being changed from there.
@@ -1793,6 +1903,9 @@ impl Stage {
             self.settings_ahead += (clear - self.settings_ahead) * t;
         }
         self.picker_at.update(dt, lag, &find);
+        if let Some(p) = &mut self.sky.settings_at {
+            p.update(dt, lag, &find);
+        }
         for f in [&mut self.bar, &mut self.settings, &mut self.picker, &mut self.release, &mut self.carried, &mut self.landing] {
             ease(&mut f.amount, f.open, dt);
         }
@@ -1872,20 +1985,28 @@ impl Stage {
             Action::Rate(n) => self.adjust(|c| c.fps = n),
             Action::CloseScreen => {
                 self.settings.open = false;
-                self.screens.retain(|s| Some(s.id) != self.focus);
-                self.focus = None;
+                if let Some(id) = self.focus {
+                    self.remove_screen(id, pc);
+                }
             }
+            Action::ToggleLuma => {
+                if let Some(id) = self.focus {
+                    self.toggle_luma(id, pc);
+                }
+            }
+            Action::Leeway(l) => self.config.lumas.leeway = l,
+            Action::Dock(p) => return self.press_dock(p, pc),
             Action::Stay(how) => self.stay(how, hand),
             Action::NextDevice => self.next_device(),
-            Action::Pick(n) => self.pick(n),
+            Action::Pick(n) => drop(self.pick(n, pc)),
             Action::PreviousPage => self.page = self.page.saturating_sub(1),
             Action::NextPage => self.page += 1,
             Action::ClosePicker => self.picker.open = false,
             Action::BringHere => self.bring_all(),
-            Action::ToggleHideAll => self.toggle_hidden(),
+            Action::ToggleHideAll => self.toggle_hidden(pc),
             Action::ToggleLockAll => {
                 let on = !self.status().all_locked;
-                self.screens.iter_mut().for_each(|s| s.c.locked = on);
+                self.screens.iter_mut().filter(|s| !s.c.luma).for_each(|s| s.c.locked = on);
             }
             Action::AddScreen => return self.open_picker(None, None, pc),
             Action::ToggleKeyboard => {
@@ -1984,8 +2105,9 @@ impl Stage {
         self.pictures.extend((0..2).map(|i| (Layer::Dot(i), ui::dot(&theme))));
     }
 
-    fn toggle_hidden(&mut self) {
+    fn toggle_hidden(&mut self, pc: &mut dyn Desktop) {
         self.hidden = !self.hidden;
+        self.tuck(self.hidden, pc);
         if self.hidden {
             self.picker.open = false;
             self.put_away.clear();
@@ -2017,15 +2139,22 @@ impl Stage {
         self.picker_at.home = Some(self.here());
     }
 
-    fn pick(&mut self, n: usize) {
-        let Some((source, _)) = self.choices.get(n).cloned() else { return };
+    /// Puts something from the list on a screen, and says on which.
+    fn pick(&mut self, n: usize, pc: &mut dyn Desktop) -> Option<u64> {
+        let (source, _) = self.choices.get(n).cloned()?;
         self.picker.open = false;
         if std::mem::take(&mut self.hidden) && self.config.auto_recenter {
             self.recenter();
         }
         if let Some(i) = self.screens.iter().position(|s| s.c.source.same(&source)) {
+            let id = self.screens[i].id;
+            if self.screens[i].c.luma {
+                self.open_luma(id, self.config.lumas.show, true, pc);
+                return Some(id);
+            }
             self.fetch(i);
-            return self.set_focus(self.screens[i].id);
+            self.set_focus(id);
+            return Some(id);
         }
         if let Some(i) = self.replacing.and_then(|id| self.screens.iter().position(|s| s.id == id)) {
             // A new number, so that nothing of the old picture is kept.
@@ -2036,13 +2165,16 @@ impl Stage {
                 s.c.remember_width();
             }
             (s.id, s.live, s.fit) = (self.next_id, false, !s.c.show(source));
-            return self.set_focus(self.next_id);
+            (s.star, s.grown) = (lumas::Star::settled(), 1.0);
+            self.set_focus(self.next_id);
+            return Some(self.next_id);
         }
         let id = self.add(ScreenConfig { source, ..ScreenConfig::default() });
         let i = self.screens.len() - 1;
         self.screens[i].fit = true;
         self.fetch(i);
         self.set_focus(id);
+        Some(id)
     }
 
     fn bring_all(&mut self) {
@@ -2053,7 +2185,7 @@ impl Stage {
         let lost: Vec<u64> = self
             .screens
             .iter()
-            .filter(|s| s.at.anchor == Anchor::Room || !s.at.pose().is_some_and(near))
+            .filter(|s| !s.c.luma && (s.at.anchor == Anchor::Room || !s.at.pose().is_some_and(near)))
             .map(|s| s.id)
             .collect();
         for s in self.screens.iter_mut().filter(|s| lost.contains(&s.id)) {
@@ -2083,17 +2215,25 @@ impl Stage {
                 (s.id, s.aspect, s.live, s.fade) = (k.id, k.aspect, k.live, k.fade);
                 // The sizes for other things are newer than the layout's.
                 s.c.widths = k.c.widths;
+                if s.c.luma && k.c.luma {
+                    (s.star, s.at, s.grown) = (k.star, k.at, k.grown);
+                } else if s.c.luma || k.c.luma {
+                    s.fade = 0.0;
+                }
             }
         }
+        self.sky.tucked.clear();
+        self.tidy_sky();
         self.settle_in();
     }
 
     fn status(&self) -> Status {
         Status {
             screens: self.screens.len(),
-            all_locked: !self.screens.is_empty() && self.screens.iter().all(|s| s.c.locked),
+            all_locked: self.screens.iter().any(|s| !s.c.luma) && self.screens.iter().all(|s| s.c.locked || s.c.luma),
             all_hidden: self.hidden,
             keyboard_open: self.menu_open("keyboard"),
+            dock_open: self.sky.dock.open,
             auto_recenter: self.config.auto_recenter,
             paste: News::Nothing,
         }
@@ -2155,7 +2295,7 @@ impl Stage {
             (None, "right") => "Right hand (off)".into(),
             _ => "Tracker (off)".into(),
         });
-        let missing = self.screens.iter().filter(|s| waiting(s)).count();
+        let missing = self.screens.iter().filter(|s| waiting(s) && !s.c.luma).count();
         let notice = match &self.notice {
             Some((n, _)) => Some(n.clone()),
             None if self.saving => None,
@@ -2175,6 +2315,7 @@ impl Stage {
             stays: anchor.map(Stays::from).unwrap_or_default(),
             device: label.unwrap_or_default(),
             settings_open: self.settings.open,
+            leeway: self.config.lumas.leeway,
             bars: self.config.bars(),
             choices: self
                 .choices
@@ -2218,7 +2359,7 @@ impl Stage {
         let plain = ScreenConfig { source: view.screen.source.clone(), locked: view.screen.locked, bar_edge: view.screen.bar_edge, ..ScreenConfig::default() };
         // Only what the toolbar shows, or it is redrawn while a slider moves.
         let bar = View { theme: view.theme, settings_open: view.settings_open, bars: view.bars, screen: plain, ..View::default() };
-        if self.bar.open {
+        if self.bar.open && !view.screen.luma {
             self.redraw(Layer::Toolbar, Toolbar, bar, self.touch(Thing::Toolbar));
         }
         if let Some((edge, ..)) = self.focused().filter(|_| self.bar.open).and_then(|s| self.grip(s)) {
@@ -2277,12 +2418,16 @@ impl Stage {
         // A screen and its toolbar are kept together. Menus and widgets are
         // drawn over every screen, so that none can get lost behind one.
         let mut groups: Vec<Vec<Shown>> = Vec::new();
+        let mut lumas: Vec<Vec<Shown>> = Vec::new();
         let mut over: Vec<Vec<Shown>> = Vec::new();
+        if let Some(p) = self.tuned().filter(|s| s.c.luma && self.settings.amount > 0.0).and_then(|s| self.settings_pose(s)) {
+            over.push(vec![shown(Layer::Settings, p, SETTINGS_WIDTH, self.settings.amount)]);
+        }
         for s in &self.screens {
             let Some(pose) = s.at.pose().filter(|_| s.fade > 0.0) else { continue };
-            let mut g = vec![Shown { curve: s.c.curve, ..shown(Layer::Screen(s.id), pose, s.c.width, s.c.opacity * s.fade) }];
+            let mut g = vec![Shown { curve: s.c.curve, ..shown(Layer::Screen(s.id), pose, s.wide(), s.c.opacity * s.fade) }];
             if self.landing_on == Some(s.id) && self.landing.amount > 0.0 {
-                let width = s.c.width * drag::GROWN;
+                let width = s.wide() * drag::GROWN;
                 // As round as the screen, so just as bent for its size.
                 let curve = (s.c.curve * drag::GROWN).min(1.0);
                 let frame = shown(Layer::Landing, pose.offset(Vec3::Z * 0.004), width, self.landing.amount * s.fade);
@@ -2292,7 +2437,7 @@ impl Stage {
                 g.push(shown(Layer::Release, p, size.x, self.release.amount * s.fade));
             }
             if self.focus == Some(s.id) {
-                if let Some(p) = Self::toolbar_pose(s).filter(|_| self.bar.amount > 0.0) {
+                if let Some(p) = Self::toolbar_pose(s).filter(|_| self.bar.amount > 0.0 && !s.c.luma) {
                     g.push(shown(Layer::Toolbar, p, TOOLBAR_WIDTH, self.bar.amount * s.fade));
                 }
                 // Only once it has been drawn for the side it is on now.
@@ -2300,11 +2445,11 @@ impl Stage {
                 if let Some((_, p, size)) = grip {
                     g.push(shown(Layer::Grip, p, size.x, self.bar.amount * s.fade));
                 }
-                if let Some(p) = self.settings_pose(s).filter(|_| self.settings.amount > 0.0) {
+                if let Some(p) = self.settings_pose(s).filter(|_| self.settings.amount > 0.0 && !s.c.luma) {
                     over.push(vec![shown(Layer::Settings, p, SETTINGS_WIDTH, self.settings.amount * s.fade)]);
                 }
             }
-            groups.push(g);
+            if s.c.luma { lumas.push(g) } else { groups.push(g) }
         }
         if let Some(p) = self.picker_at.pose().filter(|_| self.picker.amount > 0.0) {
             over.push(vec![shown(Layer::Picker, p, PICKER_WIDTH, self.picker.amount)]);
@@ -2314,12 +2459,14 @@ impl Stage {
                 over.push(vec![shown(Layer::Widget(i), p, w.width(), w.opacity())]);
             }
         }
+        let (menu, light) = self.sky_layers();
+        over.extend(menu.into_iter().map(|s| vec![s]));
         // SteamVR draws by number, not by depth, so number them far to near.
         let depth = |g: &Vec<Shown>| g[0].pose.pos.distance(self.head.pos);
-        for layers in [&mut groups, &mut over] {
+        for layers in [&mut groups, &mut lumas, &mut over] {
             layers.sort_by(|a, b| depth(b).total_cmp(&depth(a)));
         }
-        let mut out: Vec<Shown> = groups.into_iter().chain(over).flatten().collect();
+        let mut out: Vec<Shown> = groups.into_iter().chain(lumas).chain(over).flatten().chain(light).collect();
         for (i, s) in out.iter_mut().enumerate() {
             s.sort = 10 + i as u32;
         }
@@ -2350,12 +2497,12 @@ impl Stage {
 
 /// A place on a screen as seen from its middle, from -1 at its left edge to 1.
 /// The sides of a bent screen come forward and turn inwards.
-fn along(c: &ScreenConfig, side: f32) -> Pose {
-    let half = std::f32::consts::PI * c.curve;
+fn along(width: f32, curve: f32, side: f32) -> Pose {
+    let half = std::f32::consts::PI * curve;
     if half < 1e-3 {
-        return Pose { pos: Vec3::X * side * c.width / 2.0, rot: Quat::IDENTITY };
+        return Pose { pos: Vec3::X * side * width / 2.0, rot: Quat::IDENTITY };
     }
-    let (radius, turn) = (c.width / (2.0 * half), side * half);
+    let (radius, turn) = (width / (2.0 * half), side * half);
     Pose { pos: Vec3::new(radius * turn.sin(), 0.0, radius * (1.0 - turn.cos())), rot: Quat::from_rotation_y(-turn) }
 }
 
@@ -2378,5 +2525,9 @@ fn waiting(s: &Screen) -> bool {
 
 /// How a screen is written down.
 fn kept(s: &Screen) -> ScreenConfig {
+    if s.c.luma {
+        // Its place is in the view.
+        return ScreenConfig { place: None, home: None, ..s.c.clone() };
+    }
     ScreenConfig { place: s.at.rest().or(s.c.place), home: s.at.home, anchor: s.at.anchor.clone(), ..s.c.clone() }
 }

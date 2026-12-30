@@ -2,6 +2,7 @@
 
 use crate::gfx::{Gfx, Target};
 use luma_ovr::config::Source;
+use std::time::{Duration, Instant};
 use windows::core::{factory, h, Interface, Result, BOOL, PWSTR};
 use windows::Foundation::Metadata::ApiInformation;
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
@@ -27,7 +28,8 @@ pub fn process(w: HWND) -> u32 {
     id
 }
 
-fn program(w: HWND) -> Option<String> {
+/// The full path of a window's program.
+pub fn program_file(w: HWND) -> Option<String> {
     let mut path = [0u16; 1024];
     let mut len = path.len() as u32;
     unsafe {
@@ -36,8 +38,11 @@ fn program(w: HWND) -> Option<String> {
         let _ = CloseHandle(p);
         got.ok()?;
     }
-    let path = String::from_utf16_lossy(&path[..len as usize]);
-    path.rsplit('\\').next().map(String::from)
+    Some(String::from_utf16_lossy(&path[..len as usize]))
+}
+
+fn program(w: HWND) -> Option<String> {
+    program_file(w)?.rsplit('\\').next().map(String::from)
 }
 
 /// What its title bar says now.
@@ -260,6 +265,64 @@ pub fn activate(w: HWND) {
     }
 }
 
+/// Gives the keyboard to the window that someone opens as a Luma, and back.
+#[derive(Default)]
+pub struct Focus {
+    /// The window that should get it, until when, and when to ask again.
+    wanted: Option<(HWND, Instant, Instant)>,
+    /// Whose it was before the first Luma, and those that got it since.
+    before: Option<HWND>,
+    given: Vec<HWND>,
+}
+
+impl Focus {
+    pub fn give(&mut self, w: HWND) {
+        let now = unsafe { GetForegroundWindow() };
+        if self.given.is_empty() {
+            self.before = (!now.is_invalid()).then_some(now);
+        }
+        if !self.given.contains(&w) {
+            self.given.push(w);
+        }
+        self.want(w);
+    }
+
+    pub fn hand_on(&mut self, next: Option<HWND>) {
+        let now = unsafe { GetForegroundWindow() };
+        let ours = self.wanted.take().is_some() || self.given.contains(&now);
+        if next.is_none() {
+            self.given.clear();
+        }
+        let to = next.or_else(|| self.before.take());
+        if let Some(w) = to.filter(|w| ours && unsafe { IsWindow(Some(*w)) }.as_bool()) {
+            self.want(w);
+        }
+    }
+
+    fn want(&mut self, w: HWND) {
+        let now = Instant::now();
+        self.wanted = Some((w, now + Duration::from_millis(1200), now));
+    }
+
+    /// Windows sometimes needs to be asked more than once. Call every frame.
+    pub fn tick(&mut self) {
+        let Some((w, until, next)) = self.wanted else { return };
+        let now = Instant::now();
+        if now < next {
+            return;
+        }
+        if unsafe { GetForegroundWindow() } == w {
+            self.wanted = None;
+        } else if now > until {
+            crate::log_once("focus", "Windows did not let a Luma's window have the keyboard");
+            self.wanted = None;
+        } else {
+            activate(w);
+            self.wanted = Some((w, until, now + Duration::from_millis(300)));
+        }
+    }
+}
+
 /// Tests that move windows about take turns.
 #[cfg(test)]
 pub static DESK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -276,7 +339,6 @@ pub fn stay_ready() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
     use windows::core::w;
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 
@@ -294,6 +356,47 @@ mod tests {
         // Any ready-made kind that the mouse can hit.
         let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
         unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), w!("Test"), style, x, 100, 400, 300, None, None, None, None) }.unwrap()
+    }
+
+    /// Takes the keyboard, so it runs on build machines only.
+    #[test]
+    fn the_keyboard_goes_to_a_luma_and_back() {
+        if std::env::var_os("CI").is_none() {
+            return;
+        }
+        let _alone = DESK.lock();
+        stay_ready();
+        let [game, one, two] = [100, 150, 200].map(open);
+        let mut f = Focus::default();
+        let goes_to = |f: &mut Focus, w: HWND| {
+            let since = Instant::now();
+            while unsafe { GetForegroundWindow() } != w || f.wanted.is_some() {
+                assert!(since.elapsed() < Duration::from_secs(5), "the keyboard did not get there");
+                f.tick();
+                pump();
+            }
+        };
+        f.want(game);
+        goes_to(&mut f, game);
+        f.give(one);
+        goes_to(&mut f, one);
+        f.give(two);
+        goes_to(&mut f, two);
+        f.hand_on(Some(one));
+        goes_to(&mut f, one);
+        f.hand_on(None);
+        goes_to(&mut f, game);
+        // Someone went elsewhere by themselves: that stays.
+        f.give(one);
+        goes_to(&mut f, one);
+        f.want(two);
+        goes_to(&mut f, two);
+        f.hand_on(None);
+        assert!(f.wanted.is_none());
+        println!("captured (focus): the keyboard went to each window and back");
+        for w in [game, one, two] {
+            unsafe { DestroyWindow(w) }.unwrap();
+        }
     }
 
     #[test]

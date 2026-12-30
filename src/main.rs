@@ -25,6 +25,8 @@ mod drag;
 #[cfg(windows)]
 mod gfx;
 #[cfg(windows)]
+mod icon;
+#[cfg(windows)]
 mod touch;
 #[cfg(windows)]
 mod typing;

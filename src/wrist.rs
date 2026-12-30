@@ -358,7 +358,7 @@ impl Wrist {
         let worn = world.device(HANDS[self.settings.hand]).is_some_and(|d| d.pose.is_some());
         let want = match self.place.pose() {
             Some(p) if worn => {
-                let busy = self.place.carried() || self.pressed.iter().any(Option::is_some) || self.idle < LINGER;
+                let busy = self.place.carried() || self.pressed.iter().any(Option::is_some) || self.idle < LINGER || world.beside;
                 self.settings.always || busy || looked_at(p, world.head, self.shown)
             }
             _ => false,
@@ -460,7 +460,7 @@ impl Wrist {
 
     fn act(&mut self, a: Act, out: &mut Vec<Command>) {
         match a {
-            Act::AddScreen => return out.push(Command::AddScreen),
+            Act::Windows => return out.push(Command::ToggleDock),
             Act::Keyboard => return out.push(Command::ToggleKeyboard),
             Act::Paste => return out.push(Command::PasteToGame),
             Act::LockAll => return out.push(Command::ToggleLockAll),
@@ -794,6 +794,7 @@ mod tests {
                 theme: Default::default(),
                 glide: 0.16,
                 hands_busy: false,
+                beside: false,
                 status: Status::default(),
                 bars: Bars::default(),
                 out: &mut self.out,
@@ -974,7 +975,7 @@ mod tests {
         let mut r = Rig::new(serde_json::Value::Null);
         r.run(0.5);
         for (a, c) in [
-            (Act::AddScreen, Command::AddScreen),
+            (Act::Windows, Command::ToggleDock),
             (Act::Keyboard, Command::ToggleKeyboard),
             (Act::Paste, Command::PasteToGame),
             (Act::LockAll, Command::ToggleLockAll),
@@ -1190,7 +1191,7 @@ mod tests {
         r.run(0.5);
         let down = Pointer::Down(100.0, 650.0);
         r.with(|w, world| w.pointer(1, down, world));
-        assert_eq!(r.wrist.pressed[1], Some(Act::AddScreen));
+        assert_eq!(r.wrist.pressed[1], Some(Act::Windows));
         r.with(|w, world| w.pointer(1, Pointer::Up(-50.0, 0.0), world));
         assert!(r.out.is_empty());
     }

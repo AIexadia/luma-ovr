@@ -1,5 +1,6 @@
 //! Settings, kept in one file next to the app.
 
+use crate::luma::Lumas;
 use crate::place::Anchor;
 use crate::space::Pose;
 use crate::ui::Theme;
@@ -44,6 +45,11 @@ impl Source {
             Source::Window { title, exe, .. } if title.is_empty() => exe.clone(),
             Source::Window { title, .. } => title.clone(),
         }
+    }
+
+    /// A name for the program, which stays the same whatever it shows.
+    pub fn program(&self) -> String {
+        self.key()
     }
 
     /// The same monitor or window, even if its title has changed since.
@@ -98,6 +104,8 @@ pub struct ScreenConfig {
     /// Where the person was when that was the right place for it.
     pub home: Option<Pose>,
     pub anchor: Anchor,
+    /// It lives as a star on the wrist menu and opens in the view.
+    pub luma: bool,
 }
 
 impl Default for ScreenConfig {
@@ -120,6 +128,7 @@ impl Default for ScreenConfig {
             place: None,
             home: None,
             anchor: Anchor::Room,
+            luma: false,
         }
     }
 }
@@ -138,6 +147,9 @@ impl ScreenConfig {
         self.passthrough |= self.block_input;
         self.place = self.place.filter(|p| p.is_sane());
         self.home = self.home.filter(|p| p.is_sane()).map(Pose::level);
+        if self.luma {
+            (self.anchor, self.place, self.home) = (Anchor::Room, None, None);
+        }
         if let Anchor::Locked { offset, .. } | Anchor::Follow { offset, .. } = &self.anchor {
             if !offset.is_sane() {
                 self.anchor = Anchor::Room;
@@ -146,9 +158,15 @@ impl ScreenConfig {
         self
     }
 
+    /// What its size is remembered by. One that hangs in the view has another
+    /// than one that stands in the room.
+    fn key(&self) -> String {
+        self.source.key() + if self.luma { " (luma)" } else { "" }
+    }
+
     /// Notes how wide it is for what it shows now.
     pub fn remember_width(&mut self) {
-        let key = self.source.key();
+        let key = self.key();
         self.widths.retain(|(k, _)| *k != key);
         self.widths.push((key, self.width));
         let old = self.widths.len().saturating_sub(WIDTHS);
@@ -159,7 +177,7 @@ impl ScreenConfig {
     /// was here.
     pub fn show(&mut self, source: Source) -> bool {
         self.source = source;
-        let key = self.source.key();
+        let key = self.key();
         let known = self.widths.iter().find(|(k, _)| *k == key).map(|(_, w)| *w);
         self.width = known.unwrap_or(self.width);
         known.is_some()
@@ -208,6 +226,7 @@ pub struct Config {
     /// Bring the screens around to the person whenever they are shown again
     /// after everything was hidden.
     pub auto_recenter: bool,
+    pub lumas: Lumas,
     /// Open a picture frame when both hands make the framing gesture.
     pub photo_gesture: bool,
     /// Take pictures from the left eye instead of the right.
@@ -234,6 +253,7 @@ impl Default for Config {
             window_bars: true,
             bar_edge: Edge::Bottom,
             auto_recenter: false,
+            lumas: Lumas::default(),
             photo_gesture: true,
             photo_left_eye: false,
             photo_copy: true,
@@ -283,6 +303,7 @@ impl Config {
             window_bars: get("window_bars").as_bool().unwrap_or(fresh.window_bars),
             bar_edge: serde_json::from_value(get("bar_edge")).unwrap_or(fresh.bar_edge),
             auto_recenter: get("auto_recenter").as_bool().unwrap_or(fresh.auto_recenter),
+            lumas: serde_json::from_value(get("lumas")).unwrap_or_default(),
             photo_gesture: get("photo_gesture").as_bool().unwrap_or(fresh.photo_gesture),
             photo_left_eye: get("photo_left_eye").as_bool().unwrap_or(fresh.photo_left_eye),
             photo_copy: get("photo_copy").as_bool().unwrap_or(fresh.photo_copy),
@@ -382,6 +403,8 @@ mod tests {
             assert_eq!(c.layouts, vec![Some(vec![]), None, None]);
             let mut c = Config::default();
             c.auto_recenter = true;
+            c.lumas = Lumas { show: crate::luma::Show::Full, side: Some(crate::luma::Side::Right), ..Lumas::default() };
+            c.screens.push(ScreenConfig { luma: true, ..ScreenConfig::default() });
             c.screens[0].place = Some(Pose::IDENTITY);
             c.screens[0].home = Some(Pose::IDENTITY);
             c.screens[0].anchor = Anchor::Follow { device: "left".into(), offset: Pose::IDENTITY };
