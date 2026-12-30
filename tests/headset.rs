@@ -1754,12 +1754,45 @@ fn showing_everything_again_recenters_only_when_told_to() {
         assert!(all.iter().all(|l| s.layer(*l).is_none()));
         s.go(on_bed());
         s.wrist_key(on_bed(), HIDE_ALL);
-        for i in 0..2 {
+        for i in 0..3 {
             assert!(if on { same(s.from(on_bed(), all[i]), was[i]) } else { s.pose(all[i]) == there[i] });
         }
-        assert!(!on || same(s.from(on_bed(), KEYS), was[2]));
         assert_eq!(s.stage.config().auto_recenter, on);
     }
+}
+
+#[test]
+fn a_keyboard_shown_again_is_where_it_was_left_unless_told_to_come() {
+    for on in [false, true] {
+        let mut s = Sim::complete(Config { auto_recenter: on, ..two() });
+        s.dashboard(Action::ToggleKeyboard);
+        let was = s.pose(KEYS);
+        for body in [person(0.0, 1.6, 0.0, 180.0), on_bed(), person(4.0, 1.6, 3.0, 30.0)] {
+            // With its own button.
+            s.dashboard(Action::ToggleKeyboard);
+            assert!(s.layer(KEYS).is_none());
+            s.go(body);
+            s.dashboard(Action::ToggleKeyboard);
+            let near = s.pose(KEYS).pos.distance(body.pos) < 1.0;
+            assert!(if on { near } else { s.pose(KEYS) == was }, "{on} {body:?}");
+        }
+    }
+}
+
+#[test]
+fn a_closed_keyboard_comes_along_when_recentering() {
+    let mut s = Sim::complete(two());
+    s.dashboard(Action::ToggleKeyboard);
+    let was = s.from(head(), KEYS);
+    s.dashboard(Action::ToggleKeyboard);
+    s.go(on_bed());
+    s.wrist_key(on_bed(), RECENTER);
+    s.dashboard(Action::ToggleKeyboard);
+    assert!(same(s.from(on_bed(), KEYS), was));
+    s.go(head());
+    // However far it is, it can be fetched.
+    s.dashboard(Action::BringHere);
+    assert!(s.from(head(), KEYS).pos.length() < 1.0);
 }
 
 #[test]

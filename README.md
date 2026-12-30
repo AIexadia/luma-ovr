@@ -230,7 +230,10 @@ Grab it with the grip or by its drag bar. **Free** leaves it where you put it,
 it stay put while you type or gesture, then move and turn to the hand once the hand
 stays somewhere else. The button next to the hint picks the hand or tracker, and
 - and + set how far the hand may go before the keyboard comes along.
-Opening it again always brings it back in front of you.
+Hiding and showing it leaves it where it was, unless **Recenter when shown again**
+is on: then it comes to you if it is out of reach or behind you. To fetch it, press
+**Recenter** on the wrist menu, or **Bring all here** on the dashboard tab while the
+keyboard is open.
 
 Shift, Ctrl, Alt, Win and Fn apply to the next key; tap twice to keep them on
 (Win twice opens the Start menu). Fn turns the numbers into F1 to F12.

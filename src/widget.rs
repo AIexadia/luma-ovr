@@ -258,7 +258,7 @@ pub trait Widget {
     }
 
     /// For panels that are opened and closed. Opening an open one brings it
-    /// in front of the head, so it can never be lost.
+    /// in front of the head, so it can always be fetched back.
     fn open(&mut self, _head: Pose) {}
     fn close(&mut self) {}
     fn is_open(&self) -> bool {
