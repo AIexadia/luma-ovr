@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.26.0
+
+- **Lumas:** turn any window into a Luma, and it bursts into light that flies to your wrist menu and waits there as a star with its program's icon. Press the star to bring the window to the middle of your view, ready to type in. It follows you with some leeway.
+- **Lumas:** grab an open one and move it to send it back to its star. Resizing leaves it open. Several can be open at once and make room for each other. Hold the trigger on a star for its settings.
+- **Wrist menu:** **Windows** takes the place of **Add screen** and opens a panel beside the menu, where you make windows, choose what they show, turn them into Lumas or remove them. Its settings have the side it opens on, how much of a show the animation makes (**None**, **Subtle**, **Normal** or **Full**) and how closely Lumas follow you.
+
 ## 0.25.0
 
 - **Wrist menu:** on Index and Steam Frame controllers, a new message now plays a short melody through the controller's vibration instead of a plain buzz.
