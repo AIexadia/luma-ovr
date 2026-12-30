@@ -4,12 +4,13 @@
 
 use crate::chatbox::Caption;
 use crate::media::SharedDeck;
+use crate::melody::Player;
 use crate::messages::{age, is_discord, Access, Choice, Direct, SharedInbox};
 use crate::place::{Anchor, Placement};
 use crate::shortcuts::{Shortcut, KEYS, MOST};
 use crate::space::Pose;
 use crate::stats::SharedGauge;
-use crate::ui::wrist::{self as ui, Act, Bar, Page as Panel, Row, Side, Tab, View, APPS, ROWS};
+use crate::ui::wrist::{self as ui, Act, Bar, Cue, Page as Panel, Row, Side, Tab, View, APPS, ROWS};
 use crate::widget::{Bars, Command, Edge, Pointer, Status, Widget, World};
 use glam::{Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -67,8 +68,10 @@ struct Settings {
     always: bool,
     /// None does as Windows does.
     hours24: Option<bool>,
-    /// No buzz for new messages. They are still listed.
+    /// No buzz or melody for new messages. They are still listed.
     muted: bool,
+    /// A melody instead of the buzz, on controllers that can play one.
+    melody: bool,
     /// Shows the song in VRChat's chatbox.
     share_song: bool,
     /// Shows how busy the PC is.
@@ -97,6 +100,7 @@ impl Default for Settings {
             always: false,
             hours24: None,
             muted: false,
+            melody: true,
             share_song: false,
             stats: true,
             all_apps: false,
@@ -153,6 +157,9 @@ pub struct Wrist {
     away: f32,
     heard: u64,
     buzz: f32,
+    melody: Player,
+    /// The controller it is worn on can play a melody.
+    sings: bool,
     looking: f32,
     shown: bool,
     fade: f32,
@@ -224,6 +231,8 @@ impl Wrist {
             away: 0.0,
             heard: 0,
             buzz: 0.0,
+            melody: Player::default(),
+            sings: false,
             looking: 0.0,
             shown: false,
             fade: 0.0,
@@ -311,9 +320,27 @@ impl Wrist {
             Tab::Alerts => {
                 let (apps, more) = self.apps_shown();
                 let choice = choice(s);
-                Panel::Alerts { all: s.all_apps, direct: (s.direct, self.direct), apps: apps.into_iter().map(|a| (a.into(), choice.wants(a))).collect(), more }
+                Panel::Alerts { cue: self.cue(), sings: self.sings, all: s.all_apps, direct: (s.direct, self.direct), apps: apps.into_iter().map(|a| (a.into(), choice.wants(a))).collect(), more }
             }
             Tab::Shortcuts => Panel::Shortcuts,
+        }
+    }
+
+    /// How a new message makes itself felt.
+    fn cue(&self) -> Cue {
+        match &self.settings {
+            s if s.muted => Cue::Off,
+            s if s.melody && self.sings => Cue::Melody,
+            _ => Cue::Buzz,
+        }
+    }
+
+    /// Does what a new message does.
+    fn alert(&mut self) {
+        match self.cue() {
+            Cue::Melody => self.melody.start(),
+            Cue::Buzz => self.buzz = BUZZ,
+            Cue::Off => {}
         }
     }
 
@@ -416,6 +443,11 @@ impl Wrist {
             above: first > 0,
             below: first < last,
         };
+    }
+
+    fn hush(&mut self) {
+        self.melody.stop();
+        self.buzz = 0.0;
     }
 
     fn wear(&mut self, hand: usize) {
@@ -527,7 +559,20 @@ impl Wrist {
                 let shown = self.settings.hours24.unwrap_or_else(|| (self.clock)().hours24);
                 self.settings.hours24 = Some(!shown);
             }
-            Act::Mute => self.settings.muted = !self.settings.muted,
+            Act::Mute => {
+                self.settings.muted = !self.settings.muted;
+                self.hush();
+            }
+            Act::Cue(c) => {
+                self.settings.muted = c == Cue::Off;
+                // Off says nothing about which one to come back to.
+                if c != Cue::Off {
+                    self.settings.melody = c == Cue::Melody;
+                }
+                // Lets the wearer feel what they chose.
+                self.hush();
+                self.alert();
+            }
             Act::Share => self.settings.share_song = !self.settings.share_song,
             Act::Hand(h) => self.wear(h),
             Act::Always(on) => self.settings.always = on,
@@ -633,14 +678,18 @@ impl Widget for Wrist {
         self.idle += world.dt;
         self.meet_apps(world.out);
         self.watch_discord(world.out);
+        self.sings = world.device(HANDS[self.settings.hand]).is_some_and(|d| d.sings);
         let arrived = self.inbox.lock().map_or(self.heard, |b| b.arrived);
         if arrived != self.heard {
             self.heard = arrived;
-            self.buzz = if self.settings.muted { 0.0 } else { BUZZ };
+            self.alert();
         }
         if self.buzz > 0.0 {
             self.buzz -= world.dt;
             world.out.push(Command::Buzz { hand: self.settings.hand, strength: 0.5 });
+        }
+        if let Some(note) = self.melody.tick(world.dt) {
+            world.out.push(Command::Note { hand: self.settings.hand, note });
         }
         self.update_shown(world);
         self.update_view(world);
@@ -722,7 +771,7 @@ mod tests {
     }
 
     fn device(id: &str, label: &str, battery: Option<f32>, pose: Option<Pose>) -> Device {
-        Device { id: id.into(), label: label.into(), pose, battery, charging: false }
+        Device { id: id.into(), label: label.into(), pose, battery, charging: false, sings: false }
     }
 
     struct Rig {
@@ -842,6 +891,43 @@ mod tests {
         r.run(0.3);
         assert!(r.out.is_empty());
         assert_eq!(r.first_row(), "p4");
+    }
+
+    #[test]
+    fn a_controller_that_can_plays_a_melody_instead() {
+        let mut r = Rig::new(serde_json::Value::Null);
+        r.devices[0].sings = true;
+        r.mail(1..3);
+        r.run(0.5);
+        r.mail(3..5);
+        r.run(1.5);
+        let notes = |r: &mut Rig| {
+            let out = std::mem::take(&mut r.out);
+            assert!(!out.iter().any(|c| matches!(c, Command::Buzz { .. })));
+            out.iter().filter(|c| matches!(c, Command::Note { hand: 0, .. })).count()
+        };
+        assert_eq!(notes(&mut r), 5, "once, however many came");
+        r.press(Act::Settings);
+        r.press(Act::Turn(Tab::Alerts));
+        assert!(matches!(&r.wrist.view.side, Side::Settings(Panel::Alerts { cue: Cue::Melody, sings: true, .. })));
+        r.press(Act::Cue(Cue::Off));
+        assert!(r.wrist.view.muted, "the speaker button shows the same");
+        r.mail(5..6);
+        r.run(1.0);
+        assert_eq!(notes(&mut r), 0);
+        // Back on with the speaker, silently, as it was before.
+        r.press(Act::Mute);
+        r.run(1.0);
+        assert_eq!((r.wrist.cue(), notes(&mut r)), (Cue::Melody, 0));
+        r.press(Act::Cue(Cue::Melody));
+        r.run(1.0);
+        assert_eq!(notes(&mut r), 5, "choosing it plays it");
+        r.press(Act::Cue(Cue::Buzz));
+        r.run(1.0);
+        assert!(r.out.iter().any(|c| matches!(c, Command::Buzz { hand: 0, .. })));
+        let saved = r.wrist.save();
+        assert_eq!((&saved["melody"], &saved["muted"]), (&false.into(), &false.into()));
+        assert_eq!(Wrist::new(&saved, SharedInbox::default(), evening).settings, r.wrist.settings);
     }
 
     #[test]
@@ -970,7 +1056,7 @@ mod tests {
         r.press(Act::Settings);
         r.press(Act::Turn(Tab::Alerts));
         let apps = [("Discord".to_string(), true), ("Steam".to_string(), false)];
-        assert_eq!(r.wrist.view.side, Side::Settings(Panel::Alerts { all: false, direct: (false, Direct::Off), apps: apps.into(), more: false }));
+        assert_eq!(r.wrist.view.side, Side::Settings(Panel::Alerts { cue: Cue::Buzz, sings: false, all: false, direct: (false, Direct::Off), apps: apps.into(), more: false }));
         r.press(Act::App(1));
         r.press(Act::Settings);
         look(&r, 2);

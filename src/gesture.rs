@@ -431,7 +431,7 @@ mod tests {
         }
 
         fn frame(&mut self, dt: f32, hands: Option<[Pose; 2]>, f: impl FnOnce(&mut Gesture, &mut World)) {
-            let device = |i: usize| Device { id: HANDS[i].into(), label: String::new(), pose: hands.map(|h| h[i]), battery: None, charging: false };
+            let device = |i: usize| Device { id: HANDS[i].into(), label: String::new(), pose: hands.map(|h| h[i]), battery: None, charging: false, sings: false };
             let devices = [device(0), device(1)];
             let mut w = World {
                 head: Pose { pos: Vec3::Y * 1.6, ..Pose::IDENTITY },

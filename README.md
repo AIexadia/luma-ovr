@@ -149,14 +149,16 @@ the time, how busy the PC is, the batteries of your controllers and trackers,
 and new Discord messages, and has buttons for your screens and keyboard. Point
 at it with the other hand; press a message to read all of it, or the time to
 switch between 12 and 24 hours. Grab the menu to move it on your arm, and push
-the stick sideways while holding it to resize it. The speaker button stops the
-buzz for new messages.
+the stick sideways while holding it to resize it. The speaker button keeps the
+controller quiet when new messages come.
 
 The sliders button has three pages:
 
 - **Menu**: which wrist, always or only when looked at, and whether to show the
   PC's load. That is measured every two seconds, only while the menu shows.
-- **Alerts**: which apps besides Discord may notify you here. An app appears in
+- **Alerts**: what the controller does for a new message, a melody, a buzz or
+  nothing, and which apps besides Discord may notify you here. Only Index and
+  Steam Frame controllers can play the melody; others always buzz. An app appears in
   the list once it has sent a Windows notification. *Connect to Discord* is
   explained below.
 - **Shortcuts**: up to six buttons that press keys, such as muting yourself in

@@ -5,6 +5,7 @@
 use crate::click::Click;
 use crate::paste::News;
 use crate::place::Placement;
+use crate::melody::Note;
 use crate::space::Pose;
 use crate::ui::Theme;
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,8 @@ pub struct Device {
     /// 0 to 1, if the device tells.
     pub battery: Option<f32>,
     pub charging: bool,
+    /// A controller that can play notes, not only vibrate.
+    pub sings: bool,
 }
 
 /// A tracker's name from what SteamVR calls its kind, such as
@@ -141,6 +144,8 @@ pub struct Status {
 pub enum Command {
     /// Hand 0 is left, 1 is right. Strength 0 to 1.
     Buzz { hand: usize, strength: f32 },
+    /// Has the controller itself play a note.
+    Note { hand: usize, note: Note },
     /// The sound of a key.
     Click(Click),
     /// Opens the list of monitors and windows.

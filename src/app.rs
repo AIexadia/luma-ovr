@@ -437,6 +437,10 @@ impl Desktop for Pc {
         typing::tap(key, mods);
     }
 
+    fn note(&mut self, hand: usize, note: luma_ovr::melody::Note) {
+        self.input.note(hand, note);
+    }
+
     fn buzz(&mut self, hand: usize, strength: f32) {
         self.input.buzz(hand, strength);
     }

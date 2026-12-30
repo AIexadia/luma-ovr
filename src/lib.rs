@@ -12,6 +12,7 @@ pub mod keys;
 pub mod layout;
 pub mod osc;
 pub mod media;
+pub mod melody;
 pub mod messages;
 pub mod paste;
 pub mod photo;

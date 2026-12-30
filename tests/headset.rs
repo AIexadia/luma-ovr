@@ -84,6 +84,9 @@ impl Desktop for Pc {
     fn shortcut(&mut self, key: u16, _: Mods) {
         self.did.push(format!("shortcut {key}"));
     }
+    fn note(&mut self, _: usize, note: luma_ovr::melody::Note) {
+        assert!(note.hz > 0.0 && note.seconds > 0.0 && note.strength > 0.0 && note.strength <= 1.0);
+    }
     fn buzz(&mut self, _: usize, strength: f32) {
         assert!(strength > 0.0 && strength <= 1.0);
     }
@@ -180,7 +183,7 @@ fn window(title: &str) -> Source {
 
 fn device(id: &str, at: Vec3) -> Device {
     let pose = Some(Pose { pos: at, rot: Quat::IDENTITY });
-    Device { id: id.into(), label: id.into(), pose, battery: None, charging: false }
+    Device { id: id.into(), label: id.into(), pose, battery: None, charging: false, sings: false }
 }
 
 impl Sim {

@@ -84,6 +84,8 @@ pub enum Act {
     /// Where the bar of this menu is, and where the others are.
     PlaceBar(Edge),
     PlaceWindowBars(Edge),
+    /// How new messages make themselves felt.
+    Cue(Cue),
     /// Lists every app's notifications, or only Discord's.
     AllApps,
     /// Connects to the Discord app itself, or stops that.
@@ -114,6 +116,29 @@ pub enum Act {
     HideAll,
     /// Recenters whenever everything is shown again.
     AutoRecenter,
+}
+
+/// What the controller does for a new message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cue {
+    Melody,
+    Buzz,
+    Off,
+}
+
+impl Cue {
+    /// The choices, where only some controllers can play a melody.
+    fn all(sings: bool) -> &'static [Cue] {
+        &[Cue::Melody, Cue::Buzz, Cue::Off][!sings as usize..]
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Cue::Melody => "Melody",
+            Cue::Buzz => "Buzz",
+            Cue::Off => "Off",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -156,7 +181,8 @@ pub enum Page {
     /// `edge` is where the bar of this menu is.
     Bars { bars: Bars, edge: Edge },
     /// Some of the apps, and whether each may notify. `more` leads to the rest.
-    Alerts { all: bool, direct: (bool, Direct), apps: Vec<(String, bool)>, more: bool },
+    /// `sings` is whether the controller can play a melody.
+    Alerts { cue: Cue, sings: bool, all: bool, direct: (bool, Direct), apps: Vec<(String, bool)>, more: bool },
     Shortcuts,
 }
 
@@ -264,6 +290,8 @@ fn bar_rect(edge: Edge, long: f32) -> Rect {
     }
 }
 
+const CUE: f32 = 82.0;
+
 const HEAD_RIGHT: Rect = Rect::new(RIGHT_X + RIGHT_W - 44.0, PAD, 44.0, 44.0);
 
 fn half(i: usize, y: f32, h: f32) -> Rect {
@@ -272,7 +300,13 @@ fn half(i: usize, y: f32, h: f32) -> Rect {
 }
 
 fn app_rect(i: usize) -> Rect {
-    half(i, LIST.y + 118.0 + (i / 2) as f32 * 59.0, 50.0)
+    half(i, line(3 + i / 2).y, line(0).h)
+}
+
+/// A choice of what new messages do, counted from the right.
+fn cue_rect(i: usize) -> Rect {
+    let r = line(0);
+    Rect::new(r.x + r.w - 8.0 - (i + 1) as f32 * CUE, r.y + 5.0, CUE, 40.0)
 }
 
 /// Where a shortcut is listed in the settings.
@@ -379,9 +413,10 @@ fn side_targets(v: &View, t: &mut Vec<(Act, Rect)>) {
             t.extend((0..4).map(|i| (Act::PlaceBar(Edge::ALL[i]), place(i, 1))));
             t.extend((0..4).map(|i| (Act::PlaceWindowBars(Edge::ALL[i]), place(i, 3))));
         }
-        Page::Alerts { apps, more, .. } => {
-            t.push((Act::AllApps, Rect { h: 50.0, ..LIST }));
-            t.push((Act::Direct, Rect { y: LIST.y + 59.0, h: 50.0, ..LIST }));
+        Page::Alerts { sings, apps, more, .. } => {
+            let cues = Cue::all(*sings);
+            t.extend(cues.iter().enumerate().map(|(i, c)| (Act::Cue(*c), cue_rect(cues.len() - 1 - i))));
+            t.extend([(Act::AllApps, line(1)), (Act::Direct, line(2))]);
             t.extend((0..apps.len()).map(|i| (Act::App(i), app_rect(i))));
             if *more {
                 t.push((Act::MoreApps, app_rect(APPS - 1)));
@@ -719,6 +754,13 @@ impl Pen<'_> {
                     self.text(Face::Body(400.0), 15.0, RIGHT_X + 4.0, line(4).y + 14.0 + i as f32 * 22.0, SOFT, l);
                 }
             }
+            Page::Alerts { sings, .. } => {
+                let r = line(0);
+                self.card(r, None);
+                self.text(Face::Body(600.0), 17.0, r.x + 18.0, r.y + r.h / 2.0, INK, "New message");
+                let w = Cue::all(*sings).len() as f32 * CUE + 8.0;
+                self.c.well(px(Rect::new(r.x + r.w - 4.0 - w, r.y + 1.0, w, 48.0)), 18.0 * S);
+            }
             Page::Shortcuts if v.shortcuts.is_empty() => {
                 let lines = ["Buttons that press keys for you, such as", "muting yourself in Discord. They hang", "under this menu."];
                 for (i, l) in lines.iter().enumerate() {
@@ -745,6 +787,7 @@ impl Pen<'_> {
                 (Act::WindowBars, Page::Bars { bars, .. }) => self.switch(a, r, bars.windows, "Drag bars on other windows"),
                 (Act::PlaceBar(e), Page::Bars { edge, .. }) => self.option(a, r, e == *edge, e.name()),
                 (Act::PlaceWindowBars(e), Page::Bars { bars, .. }) => self.option(a, r, e == bars.edge, e.name()),
+                (Act::Cue(c), Page::Alerts { cue, .. }) => self.option(a, r, c == *cue, c.name()),
                 (Act::AllApps, Page::Alerts { all, .. }) => self.switch(a, r, *all, "All apps, not only Discord"),
                 (Act::Direct, Page::Alerts { direct: (on, state), .. }) => self.switch(a, r, *on, connection(*state)),
                 (Act::App(i), Page::Alerts { apps, .. }) => {
@@ -1004,7 +1047,7 @@ impl Part {
                 Part::Key(KEYS.iter().position(|k| *k == a).unwrap_or(0))
             }
             Act::Mute | Act::Settings | Act::Open(_) | Act::Close | Act::Reply | Act::Allow => Part::Side,
-            Act::AllApps | Act::Direct | Act::App(_) | Act::MoreApps | Act::Edit(_) => Part::Side,
+            Act::Cue(_) | Act::AllApps | Act::Direct | Act::App(_) | Act::MoreApps | Act::Edit(_) => Part::Side,
             Act::Turn(_) | Act::Hand(_) | Act::Always(_) | Act::Stats | Act::Reset => Part::Side,
             Act::AutoRecenter | Act::MenuBar | Act::WindowBars | Act::PlaceBar(_) | Act::PlaceWindowBars(_) => Part::Side,
         }
@@ -1166,7 +1209,7 @@ mod tests {
             Box::new(|v| v.side = Side::Settings(Page::Bars { bars: Bars::default(), edge: Edge::Top })),
             Box::new(|v| v.status.auto_recenter = true),
             Box::new(|v| v.stats = Some(Stats { cpu: Some(100), gpu: Some(7), vram: Some(100), ram: None })),
-            Box::new(|v| v.side = Side::Settings(Page::Alerts { all: false, direct: (true, Direct::On), apps: (0..3).map(|i| (format!("A long app name {i}"), i < 2)).collect(), more: true })),
+            Box::new(|v| v.side = Side::Settings(Page::Alerts { cue: Cue::Melody, sings: true, all: false, direct: (true, Direct::On), apps: (0..3).map(|i| (format!("A long app name {i}"), i < 2)).collect(), more: true })),
             Box::new(|v| (v.side, v.others) = (Side::Settings(Page::Shortcuts), true)),
             Box::new(|v| v.shortcuts = (0..MOST).fold(Vec::new(), |mut all, _| { all.push(Shortcut::new(&all)); all })),
             Box::new(|v| v.shortcuts[5].kind = Kind::Keys),

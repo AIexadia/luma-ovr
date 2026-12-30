@@ -7,6 +7,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::Path;
 use std::time::Instant;
 use sys::ETrackedDeviceProperty as Prop;
+use luma_ovr::melody::{self, Note};
 use luma_ovr::photo::Palm;
 use luma_ovr::space::Pose;
 use luma_ovr::stage::{HandInput, Shown, Tab};
@@ -215,7 +216,17 @@ impl Vr {
                 let charging = call!(self.system, GetBoolTrackedDeviceProperty, i, Prop::ETrackedDeviceProperty_Prop_DeviceIsCharging_Bool, &mut err);
                 (known.then_some(level.clamp(0.0, 1.0)), charging && err == 0)
             };
-            found.push((i as usize, Device { id, label, pose: None, battery, charging }));
+            // Trackers have no hand to play to.
+            let sings = match id.as_str() {
+                "left" | "right" => {
+                    let kind = text(i, Prop::ETrackedDeviceProperty_Prop_ControllerType_String);
+                    let once = if id == "left" { "left controller" } else { "right controller" };
+                    crate::log_once(once, &format!("the {once} is \"{kind}\""));
+                    melody::sings(&kind)
+                }
+                _ => false,
+            };
+            found.push((i as usize, Device { id, label, pose: None, battery, charging, sings }));
         }
         found
     }
@@ -614,7 +625,11 @@ impl Input {
     }
 
     pub fn buzz(&self, hand: usize, strength: f32) {
-        unsafe { call!(self.api, TriggerHapticVibrationAction, self.haptic, 0.0, 0.01, 160.0, strength, self.hands[hand]) };
+        self.note(hand, Note { hz: 160.0, seconds: 0.01, strength });
+    }
+
+    pub fn note(&self, hand: usize, n: Note) {
+        unsafe { call!(self.api, TriggerHapticVibrationAction, self.haptic, 0.0, n.seconds, n.hz, n.strength, self.hands[hand]) };
     }
 }
 

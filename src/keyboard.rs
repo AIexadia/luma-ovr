@@ -1303,7 +1303,7 @@ mod tests {
     }
 
     fn device(id: &str, label: &str, pose: Pose) -> Device {
-        Device { id: id.into(), label: label.into(), pose: Some(pose), battery: None, charging: false }
+        Device { id: id.into(), label: label.into(), pose: Some(pose), battery: None, charging: false, sings: false }
     }
 
     impl Rig {

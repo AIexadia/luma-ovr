@@ -161,6 +161,7 @@ pub trait Desktop {
     /// Taps a key, by Windows' number for it.
     fn shortcut(&mut self, key: u16, mods: Mods);
     fn buzz(&mut self, hand: usize, strength: f32);
+    fn note(&mut self, hand: usize, note: crate::melody::Note);
     fn click(&mut self, click: Click);
     /// Opens the camera's picture frame.
     fn take_picture(&mut self);
@@ -856,6 +857,7 @@ impl Stage {
     fn command(&mut self, c: Command, pc: &mut dyn Desktop) {
         match c {
             Command::Buzz { hand, strength } => pc.buzz(hand, strength),
+            Command::Note { hand, note } => pc.note(hand, note),
             Command::Click(c) => pc.click(c),
             Command::Char { c, mods } => pc.char(c, mods),
             Command::Key { key, mods } => pc.key(key, mods),
