@@ -1122,14 +1122,14 @@ fn a_slider_on_the_real_keyboard_follows_the_hand_and_keys_click() {
     let mut s = Sim::complete(Config::default());
     s.dashboard(Action::ToggleKeyboard);
     s.run(30);
-    let spot = |x: f32, y: f32| Vec2::new(x / 1440.0, y / 748.0);
+    let spot = |x: f32, y: f32| Vec2::new(x / 1440.0, y / 766.0);
     let press = |s: &mut Sim, x, y| {
         s.aim_at(1, KEYS, spot(x, y), s.aspect(KEYS));
         s.click(1);
     };
     press(&mut s, 700.0, 400.0);
     assert!(s.pc.clicks.is_empty(), "off until someone wants it");
-    press(&mut s, 1317.0, 679.0);
+    press(&mut s, 1317.0, 697.0);
     press(&mut s, 720.0, 510.0);
     let half = Click::Now { volume: 0.5, deep: false };
     assert_eq!(s.pc.clicks.last(), Some(&half));
@@ -1143,7 +1143,7 @@ fn a_slider_on_the_real_keyboard_follows_the_hand_and_keys_click() {
     s.hands[1].click = false;
     s.run(200);
     assert_eq!(s.stage.config().widgets["keyboard"]["click_volume"], 1.0);
-    press(&mut s, 1317.0, 679.0);
+    press(&mut s, 1317.0, 697.0);
     s.pc.clicks.clear();
     press(&mut s, 700.0, 400.0);
     assert!(s.pc.clicks.contains(&Click::Soon) && matches!(s.pc.clicks.last(), Some(Click::Now { volume, .. }) if *volume == 1.0), "{:?}", s.pc.clicks);
