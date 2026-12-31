@@ -103,6 +103,10 @@ one to somewhere else in the room makes it belong to the new spot.
 the number later brings that back. **Start with SteamVR** is there too. Turn it
 off before deleting the app.
 
+If the pointer trembles with your hand, press the sliders on the wrist menu and drag
+**Pointer smoothing** up. It takes out the shaking and still keeps up with fast
+moves, on screens, menus and the keyboard alike. **Off** follows the hand exactly.
+
 Two more settings live in `settings.json`: `grip_force` (how hard to squeeze, 0
 to 1) and `glide` (how softly a carried screen follows, in seconds). Edit that
 file while the app is closed.

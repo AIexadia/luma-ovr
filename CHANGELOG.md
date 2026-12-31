@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.28.0
+
+- **Pointer smoothing:** a new slider steadies a shaky hand wherever you point. Press the sliders on the wrist menu to find it under **Menu**. It is off until you move it. Higher is calmer, fast moves stay quick, and a click still lands where you see the dot.
+- **Keyboard:** the space bar is bigger, both wider and taller.
+
 ## 0.27.0
 
 - **Lumas:** the stars now sit to the left or right of your wrist menu, or on top of it. Choose under **Windows**, then the sliders. The Windows panel opens where the stars are not.
