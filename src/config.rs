@@ -329,7 +329,7 @@ impl Config {
             window_bars: get("window_bars").as_bool().unwrap_or(fresh.window_bars),
             bar_edge: serde_json::from_value(get("bar_edge")).unwrap_or(fresh.bar_edge),
             auto_recenter: get("auto_recenter").as_bool().unwrap_or(fresh.auto_recenter),
-            lumas: serde_json::from_value(get("lumas")).unwrap_or_default(),
+            lumas: serde_json::from_value::<Lumas>(get("lumas")).unwrap_or_default().checked(),
             luma_widths: serde_json::from_value(get("luma_widths")).unwrap_or_default(),
             photo_gesture: get("photo_gesture").as_bool().unwrap_or(fresh.photo_gesture),
             photo_left_eye: get("photo_left_eye").as_bool().unwrap_or(fresh.photo_left_eye),
@@ -432,7 +432,7 @@ mod tests {
             c.auto_recenter = true;
             c.pointer_smoothing = 0.35;
             c.luma_widths = vec![("app".into(), 0.7)];
-            c.lumas = Lumas { show: crate::luma::Show::Full, side: Some(crate::luma::Side::Right), ..Lumas::default() };
+            c.lumas = Lumas { show: crate::luma::Show::Full, side: Some(crate::luma::Side::Right), tug: 0.5, ..Lumas::default() };
             c.screens.push(ScreenConfig { luma: true, ..ScreenConfig::default() });
             c.screens[0].place = Some(Pose::IDENTITY);
             c.screens[0].home = Some(Pose::IDENTITY);

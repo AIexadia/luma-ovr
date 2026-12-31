@@ -14,6 +14,7 @@ use crate::snap::snap;
 use crate::space::{beam_pose, hit_curved, hit_panel, hit_plane, Hit, Pose, Ray};
 use crate::update::{Now, Phase, SharedUpdates, Wish};
 use crate::ui::drag::{self, Label};
+use crate::ui::dock;
 use crate::ui::star::Icon;
 use crate::ui::{self, mixing, Action, Mix, Mixer, Theme, Choice, Dashboard, Grip, Panel, Picker, Release, Settings, Stays, Toolbar, Touch, View};
 use crate::widget::{Command, Device, Edge, Key, Mods, Pointer, Status, Widget, World};
@@ -323,6 +324,8 @@ enum Held {
     /// The trigger on a star, and for how long.
     Star { screen: u64, time: f32 },
     Slider(Knob),
+    /// The slider on the panel of windows.
+    Tug,
     Widget(usize),
 }
 
@@ -1162,6 +1165,7 @@ impl Stage {
             Held::Nothing | Held::Key { .. } | Held::Star { .. } => self.cast(hand, ray),
             Held::Mouse { screen, .. } | Held::Wait { screen, .. } | Held::Pinch { screen, .. } => plane(Thing::Screen(screen)),
             Held::Slider(_) => plane(Thing::Settings),
+            Held::Tug => plane(Thing::Dock),
             Held::Widget(i) => plane(Thing::Widget(i)),
             Held::Carry { thing, .. } => {
                 // Held from any side: it may be turned edge-on or away.
@@ -1334,6 +1338,14 @@ impl Stage {
                     self.hands[i].held = Held::Star { screen, time };
                 }
             }
+            Held::Tug => {
+                if now.click {
+                    self.slide_tug(hit);
+                } else {
+                    self.let_go(i, pc);
+                    pc.buzz(i, 0.25);
+                }
+            }
             Held::Slider(k) => {
                 if now.click {
                     self.slide(k, hit);
@@ -1409,6 +1421,11 @@ impl Stage {
             }
             (Thing::Star(screen), _) if clicked => {
                 self.hands[i].held = Held::Star { screen, time: 0.0 };
+                pc.buzz(i, 0.4);
+            }
+            (_, Some(Action::Dock(dock::Press::Tug))) if clicked => {
+                self.hands[i].held = Held::Tug;
+                self.slide_tug(hit);
                 pc.buzz(i, 0.4);
             }
             (_, Some(Action::Slide(k))) if clicked => {
@@ -2356,6 +2373,7 @@ impl Stage {
             hover: each(&|h| h.over.filter(|(t, _)| *t == panel).and_then(|(_, a)| a)),
             pressed: each(&|h| match h.held {
                 Held::Key { thing, action, .. } if thing == panel => Some(action),
+                Held::Tug if panel == Thing::Dock => Some(Action::Dock(dock::Press::Tug)),
                 Held::Slider(k) if panel == Thing::Settings => Some(Action::Slide(k)),
                 Held::Carry { thing: Thing::Screen(id), .. } if matches!(panel, Thing::Toolbar | Thing::Grip) && self.focus == Some(id) => Some(Action::Grab),
                 _ => None,

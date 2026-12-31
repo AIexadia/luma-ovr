@@ -2,8 +2,8 @@
 //! view, the light that goes back and forth, and the panel of windows.
 
 use super::*;
-use crate::luma::{arrange, middle, Cloud, End, Flight, Gaze, Seat, Show, Side, Slot, AWAY, TUG, TWIST};
-use crate::ui::dock::{self, App, Dock, Page, Press, Window};
+use crate::luma::{arrange, middle, Cloud, End, Flight, Gaze, Seat, Show, Side, Slot, AWAY};
+use crate::ui::dock::{App, Dock, Page, Press, Window};
 use crate::ui::star::{self, Icon, Look, Star as Picture};
 use crate::ui::wrist::{EDGES, UNITS};
 
@@ -30,6 +30,10 @@ const FLIGHTS: usize = 3;
 /// Degrees from the middle of the view to the wrist menu within which someone is
 /// looking at that, and not for their Lumas.
 const GLANCING: f32 = 36.0;
+/// A quick throw counts as this many seconds more of the same movement, if it is
+/// at least this fast, in metres a second.
+const THROW: f32 = 0.2;
+const QUICK: f32 = 0.8;
 /// How large new ones are, in square metres.
 pub(super) const AREA: f32 = 0.5;
 
@@ -55,6 +59,9 @@ pub(super) struct Star {
     /// Where the hand first had it, and how far it has been pulled.
     held: Option<Pose>,
     tug: Vec3,
+    /// Where the hand had it last, and how fast that moves.
+    last: Vec3,
+    speed: Vec3,
     /// It was resized in this grip, so letting go is not a throw.
     resized: bool,
     /// The hand pulled it off its place.
@@ -81,6 +88,12 @@ impl Star {
     /// Its window can be seen and used.
     pub(super) fn here(&self) -> bool {
         matches!(self.step, Step::Open) || matches!(self.step, Step::Opening(t) if t > self.show.plan().open * 0.6)
+    }
+
+    /// How far this one has to be moved to go home, if `tug` is set. The same
+    /// movement of the hand carries what hangs further off further.
+    fn far(&self, tug: f32) -> f32 {
+        tug * self.seat.map_or(1.0, |t| (t.slot().away / AWAY).max(1.0))
     }
 
     pub(super) fn out(&self) -> bool {
@@ -424,17 +437,24 @@ impl Stage {
 
     /// A hand moves an open one to `to`. It gives a little, and then goes home.
     pub(super) fn pull(&mut self, id: u64, to: Pose, factor: f32) {
+        let (set, dt) = (self.config.lumas, self.dt);
         let Some(s) = self.screen_mut(id) else { return };
         if factor != 1.0 {
             s.c.width = (s.c.width * factor).clamp(MIN_WIDTH, MAX_WIDTH);
             s.star.held = None;
         }
+        if s.star.held.is_none() {
+            (s.star.last, s.star.speed) = (to.pos, Vec3::ZERO);
+        }
         let from = *s.star.held.get_or_insert(to);
-        // The same movement of the hand carries what hangs further off further.
-        let far = TUG * s.star.seat.map_or(1.0, |t| (t.slot().away / AWAY).max(1.0));
+        if dt > 0.0 {
+            let now = (to.pos - s.star.last) / dt;
+            s.star.speed = s.star.speed.lerp(now, 1.0 - (-dt / 0.04).exp());
+            s.star.last = to.pos;
+        }
         let by = to.pos - from.pos;
         s.star.tug = by * 0.6;
-        s.star.pulled |= !s.star.resized && (by.length() > far || from.rot.angle_between(to.rot).to_degrees() > TWIST);
+        s.star.pulled |= !s.star.resized && (by.length() > s.star.far(set.tug) || from.rot.angle_between(to.rot).to_degrees() > set.twist());
     }
 
     /// Both hands stretch it, which is not a throw however far they go.
@@ -515,6 +535,7 @@ impl Stage {
     fn move_lumas(&mut self, pc: &mut dyn Desktop) {
         let dt = self.dt;
         let view = self.sky.gaze.as_ref().map(Gaze::pose);
+        let tug = self.config.lumas.tug;
         let ids: Vec<u64> = self.screens.iter().filter(|s| s.c.luma).map(|s| s.id).collect();
         for id in ids {
             let star = self.star_at(id);
@@ -526,8 +547,16 @@ impl Stage {
             let slot = s.star.seat.map_or(Slot::MIDDLE, |t| t.slot());
             let place = view.map(|v| slot.pose(v));
             if !held {
-                s.star.tug *= (-dt / 0.09).exp();
-                (s.star.held, s.star.resized, s.star.pulled) = (None, false, false);
+                // Let go of in a throw, it goes on by itself.
+                let thrown = s.star.held.is_some_and(|from| {
+                    let far = s.star.far(tug);
+                    let quick = s.star.speed.length() > QUICK * far / tug;
+                    !s.star.resized && quick && (s.star.last + s.star.speed * THROW).distance(from.pos) > far
+                });
+                if !thrown {
+                    s.star.tug *= (-dt / 0.09).exp();
+                }
+                (s.star.held, s.star.resized, s.star.pulled) = (None, false, thrown);
             }
             let mut home = true;
             match (s.star.step, place) {
@@ -651,6 +680,8 @@ impl Stage {
                     self.sky.dock.amount = 0.0;
                 }
             }
+            // It is dragged, not pressed.
+            Press::Tug => return,
             Press::Leeway(l) => self.config.lumas.leeway = l,
             Press::Show(s) => {
                 self.config.lumas.show = s;
@@ -715,6 +746,11 @@ impl Stage {
             hover: [None; 2],
             pressed: [None; 2],
         });
+    }
+
+    pub(super) fn slide_tug(&mut self, hit: Hit) {
+        self.config.lumas.set_tug_knob(dock::slide(hit.uv.x * dock::SIZE.0 as f32));
+        self.changed();
     }
 
     pub(super) fn dock_hit(&self, uv: Vec2) -> Option<Action> {

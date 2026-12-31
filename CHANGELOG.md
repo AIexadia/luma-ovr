@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.29.0
+
+- **Lumas:** a new slider sets how far you can move an open Luma before it is put away, from 5 cm to 1 m. Press **Windows** on the wrist menu and then the sliders to find it. Set high, small moves leave it open and a real throw puts it away.
+- **Lumas:** throwing one quickly puts it away even if your hand stops short of that distance.
+
 ## 0.28.0
 
 - **Pointer smoothing:** a new slider steadies a shaky hand wherever you point. Press the sliders on the wrist menu to find it under **Menu**. It is off until you move it. Higher is calmer, fast moves stay quick, and a click still lands where you see the dot.

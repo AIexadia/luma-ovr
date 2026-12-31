@@ -41,6 +41,8 @@ pub enum Press {
     Side(Side),
     Show(Show),
     Leeway(Leeway),
+    /// The slider for how far a Luma can be moved.
+    Tug,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,6 +101,14 @@ fn segment(i: usize, n: usize, y: f32) -> Rect {
 }
 
 const SETS: [(&str, f32); 3] = [("Stars beside the wrist menu", 160.0), ("Animation", 316.0), ("Lumas follow your view", 472.0)];
+/// The slider below those, and the radius of its knob.
+const TUG: f32 = 628.0;
+const R: f32 = 21.0;
+
+/// Its position for a point on the panel, 0 to 1.
+pub fn slide(x: f32) -> f32 {
+    ((x - LEFT - R) / (WIDE - 2.0 * R)).clamp(0.0, 1.0)
+}
 
 impl Dock {
     fn app_row(&self, i: usize) -> Rect {
@@ -133,6 +143,7 @@ impl Dock {
                 t.extend(Side::ALL.iter().enumerate().map(|(i, s)| (Press::Side(*s), segment(i, 3, SETS[0].1 + 24.0))));
                 t.extend(Show::ALL.iter().enumerate().map(|(i, s)| (Press::Show(*s), segment(i, 4, SETS[1].1 + 24.0))));
                 t.extend(Leeway::ALL.iter().enumerate().map(|(i, l)| (Press::Leeway(*l), segment(i, 3, SETS[2].1 + 24.0))));
+                t.push((Press::Tug, Rect::new(LEFT - 20.0, TUG + 16.0, WIDE + 40.0, 68.0)));
             }
         }
         // Between the rows and the key below them.
@@ -199,15 +210,14 @@ impl Dock {
                     c.text(Face::Body(500.0), 28.0, (LEFT + 4.0, y), INK, label);
                     c.well(Rect::new(LEFT, y + 24.0, WIDE, 78.0), 30.0);
                 }
+                self.tug(&mut c);
                 let help = [
-                    "Press a star to open its window, again to close it.",
                     "Hold the trigger on a star for its settings.",
-                    "Grab an open Luma and move it to send it back.",
-                    "Hold it still and push the stick sideways, or use",
-                    "both hands, to change its size.",
+                    "Move or throw a Luma further than this to put it away.",
+                    "Hold it and push the stick sideways to resize it.",
                 ];
                 for (i, l) in help.iter().enumerate() {
-                    c.text(Face::Body(400.0), 25.0, (LEFT + 4.0, 640.0 + i as f32 * 36.0), SOFT, l);
+                    c.text(Face::Body(400.0), 25.0, (LEFT + 4.0, 756.0 + i as f32 * 34.0), SOFT, l);
                 }
             }
         }
@@ -250,6 +260,18 @@ impl Dock {
             }
         }
         c.finish()
+    }
+
+    fn tug(&self, c: &mut Canvas) {
+        c.text(Face::Body(500.0), 28.0, (LEFT + 4.0, TUG), INK, "Move it this far to put it away");
+        let value = if self.lumas.tug < 0.995 { format!("{:.0} cm", self.lumas.tug * 100.0) } else { "1 m".into() };
+        let w = Canvas::text_width(Face::Body(600.0), 28.0, &value);
+        c.text(Face::Body(600.0), 28.0, (LEFT + WIDE - 4.0 - w, TUG), INK, &value);
+        let (x, y) = (LEFT + R + self.lumas.tug_knob() * (WIDE - 2.0 * R), TUG + 50.0);
+        c.well(Rect::new(LEFT, y - 8.0, WIDE, 16.0), 8.0);
+        c.pill(Rect::new(LEFT, y - 8.0, x - LEFT, 16.0), self.theme.accent);
+        let live = [self.hover, self.pressed].iter().any(|h| h.contains(&Some(Press::Tug)));
+        c.knob(x, y, if live { R + 3.0 } else { R });
     }
 
     fn window(&self, c: &mut Canvas, r: Rect, w: &Window) {

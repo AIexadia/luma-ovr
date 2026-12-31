@@ -11,6 +11,8 @@ use std::f32::consts::{PI, TAU};
 pub const AWAY: f32 = 1.25;
 /// How far a hand may shift or turn one that it holds before it goes home.
 pub const TUG: f32 = 0.13;
+/// The least and the most people can set for that.
+pub const TUGS: (f32, f32) = (0.05, 1.0);
 pub const TWIST: f32 = 25.0;
 /// Degrees between neighbours, across and up. The latter leaves room for a bar.
 const GAP: Vec2 = Vec2::new(2.5, 6.0);
@@ -162,7 +164,7 @@ impl Side {
 }
 
 /// What people can set about all of them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Lumas {
     pub show: Show,
@@ -170,6 +172,36 @@ pub struct Lumas {
     /// Where the stars sit around the wrist menu. None is the side away from
     /// the arm. The panel of windows keeps to the other one.
     pub side: Option<Side>,
+    /// Metres that a grabbed one can be moved before it goes home.
+    pub tug: f32,
+}
+
+impl Default for Lumas {
+    fn default() -> Lumas {
+        Lumas { show: Show::default(), leeway: Leeway::default(), side: None, tug: TUG }
+    }
+}
+
+impl Lumas {
+    pub fn checked(self) -> Lumas {
+        Lumas { tug: if self.tug.is_finite() { self.tug.clamp(TUGS.0, TUGS.1) } else { TUG }, ..self }
+    }
+
+    /// Where the slider for `tug` sits, 0 to 1. Short ways get more of it.
+    pub fn tug_knob(&self) -> f32 {
+        (self.tug / TUGS.0).log(TUGS.1 / TUGS.0).clamp(0.0, 1.0)
+    }
+
+    pub fn set_tug_knob(&mut self, t: f32) {
+        let tug = TUGS.0 * (TUGS.1 / TUGS.0).powf(t.clamp(0.0, 1.0));
+        // Easy to get back to where it started.
+        self.tug = if (tug / TUG - 1.0).abs() < 0.06 { TUG } else { tug };
+    }
+
+    /// How far one can be turned before it goes home, in degrees.
+    pub fn twist(&self) -> f32 {
+        TWIST * (self.tug / TUG).max(1.0)
+    }
 }
 
 /// Follows something without ever overshooting or starting with a jolt.

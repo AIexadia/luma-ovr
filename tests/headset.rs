@@ -2404,6 +2404,91 @@ fn a_luma_hangs_as_far_off_as_it_is_big_and_keeps_its_size() {
     assert!((width(&s) - wide).abs() < 1e-3, "{}", width(&s));
 }
 
+/// A Luma that hangs open, held in its middle by the right hand.
+fn holding(tug: f32) -> Sim {
+    let mut c = lumas(1);
+    c.lumas.tug = tug;
+    let mut s = Sim::complete(c);
+    s.poke(1, 3);
+    s.look_ahead();
+    s.aim_at(1, SCREEN, Vec2::splat(0.5), 0.5625);
+    s.hands[1].grab = true;
+    s.run(10);
+    s
+}
+
+/// Moves the hand up by so many metres over some frames.
+fn lift(s: &mut Sim, metres: f32, frames: usize) {
+    for _ in 0..frames {
+        s.hands[1].aim.as_mut().unwrap().pos.y += metres / frames as f32;
+        s.run(1);
+    }
+}
+
+#[test]
+fn how_far_a_luma_can_be_moved_is_up_to_the_person() {
+    // Slowly: it stays up to the distance that is set, and goes past it.
+    for (tug, stays, goes) in [(0.05, 0.03, 0.07), (0.13, 0.1, 0.16), (0.6, 0.5, 0.7)] {
+        for (way, there) in [(stays, true), (goes, false)] {
+            let mut s = holding(tug);
+            lift(&mut s, way, 200);
+            s.run(30);
+            assert_eq!(s.stage.lumas_out().len() == 1, there, "{way} of {tug}, held");
+            s.hands[1].grab = false;
+            s.run(60);
+            assert_eq!(s.stage.lumas_out().len() == 1, there, "{way} of {tug}, let go");
+        }
+    }
+    // A throw needs less way, but not none.
+    for (way, frames, there) in [(0.3, 8, false), (0.3, 90, true), (0.04, 8, true)] {
+        let mut s = holding(0.6);
+        lift(&mut s, way, frames);
+        assert_eq!(s.stage.lumas_out(), [1], "still in the hand");
+        s.hands[1].grab = false;
+        s.run(60);
+        assert_eq!(s.stage.lumas_out().len() == 1, there, "{way} in {frames} frames");
+        s.run(120);
+        assert_eq!(s.layer(SCREEN).is_some(), there);
+    }
+    // Turned on the spot, about its own middle.
+    for (tug, there) in [(0.13, false), (0.6, true)] {
+        let mut s = holding(tug);
+        let middle = s.pose(SCREEN).pos;
+        let turn = Quat::from_rotation_z(50f32.to_radians());
+        for i in 1..=60 {
+            let part = Quat::IDENTITY.slerp(turn, 1.0 / 60.0);
+            let a = s.hands[1].aim.unwrap();
+            s.hands[1].aim = Some(Pose { pos: middle + part * (a.pos - middle), rot: part * a.rot });
+            s.run(i % 2);
+        }
+        assert_eq!(s.stage.lumas_out().len() == 1, there, "turned, {tug}");
+    }
+}
+
+#[test]
+fn the_distance_is_set_with_a_slider() {
+    let mut s = Sim::complete(lumas(1));
+    assert_eq!(s.stage.config().lumas.tug, 0.13);
+    s.open_dock();
+    s.dock(Press::Go(Page::Settings));
+    let r = s.stage.dock().unwrap().targets().into_iter().find(|t| t.0 == Press::Tug).unwrap().1;
+    let (w, h) = (dock::SIZE.0 as f32, dock::SIZE.1 as f32);
+    let spot = |x: f32| Vec2::new((r.x + r.w * x) / w, (r.y + r.h / 2.0) / h);
+    s.aim_at(1, DOCK, spot(0.3), h / w);
+    s.hands[1].click = true;
+    s.run(3);
+    s.aim_at(1, DOCK, spot(0.98), h / w);
+    let far = s.stage.config().lumas.tug;
+    assert!(far > 0.95, "{far}");
+    s.aim_at(1, DOCK, spot(0.02), h / w);
+    s.hands[1].click = false;
+    s.run(3);
+    let near = s.stage.config().lumas.tug;
+    assert!(near < 0.06, "{near}");
+    s.aim_at(1, DOCK, spot(0.6), h / w);
+    assert_eq!(s.stage.config().lumas.tug, near, "let go of");
+}
+
 #[test]
 fn lumas_get_along_with_recentering_and_restarts() {
     let mut s = lumas_and_a_window();

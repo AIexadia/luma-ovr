@@ -120,7 +120,7 @@ program's icon on it, until you need it.
   the keyboard. It comes along when you turn or walk away, but leaves small looks
   around alone, and stays still while you use it.
 - **Grab the window and move it** in any way, by its bar or anywhere with the grip,
-  and it bursts into light that flies back to its star. Pressing the star again does
+  or throw it, and it bursts into light that flies back to its star. Pressing the star again does
   the same, and also works for one that is locked. Resizing it with both hands or
   the stick does not send it away.
 - **Open several** and they make room for each other. Bigger ones hang further away
@@ -133,7 +133,8 @@ choose what each one shows, turn them into Lumas and back with the star, or remo
 them. The sliders at its top set where the stars sit (left of the menu, on top or to
 the right; the panel keeps clear of them), how much
 of a show the stars make, from nothing at all to **Full**, and how closely open Lumas
-follow your view.
+follow your view. The slider below sets how far you can move a Luma before it goes
+back: far to the right it takes a real throw, and anything less leaves it open.
 
 Lumas and your other windows take turns. Opening a Luma hides the windows until the
 last one is back at its star, unless they were hidden already. Showing the windows
