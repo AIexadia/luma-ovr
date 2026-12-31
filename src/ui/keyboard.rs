@@ -10,13 +10,15 @@ use crate::widget::{self, Edge};
 use std::sync::Arc;
 use tiny_skia::Pixmap;
 
-pub const SIZE: (u32, u32) = (1440, 748);
+pub const SIZE: (u32, u32) = (1440, 766);
 const LEFT: f32 = 48.0;
 const WIDE: f32 = 1344.0;
 const GAP: f32 = 12.0;
 const KEYS_TOP: f32 = 178.0;
 const KEY_H: f32 = 84.0;
-const PLATE: Rect = Rect::new(20.0, 14.0, 1400.0, 700.0);
+/// The row of the space bar is taller, as that key is needed most.
+const LAST_H: f32 = 102.0;
+const PLATE: Rect = Rect::new(20.0, 14.0, 1400.0, 718.0);
 const TEXT: Rect = Rect::new(LEFT, 42.0, 570.0, 60.0);
 const MODES: Rect = Rect::new(880.0, 42.0, 432.0, 60.0);
 const HINT: Rect = Rect::new(LEFT, 114.0, 690.0, 52.0);
@@ -145,7 +147,8 @@ pub struct Scene<'a> {
 
 fn key_rect(k: &KeyDef) -> Rect {
     let unit = (WIDE + GAP) / keys::ROW_UNITS;
-    Rect::new(LEFT + k.x * unit, KEYS_TOP + k.row as f32 * (KEY_H + GAP), k.w * unit - GAP, KEY_H)
+    let h = if k.row + 1 == keys::ROWS { LAST_H } else { KEY_H };
+    Rect::new(LEFT + k.x * unit, KEYS_TOP + k.row as f32 * (KEY_H + GAP), k.w * unit - GAP, h)
 }
 
 /// The buttons on the settings page start here, one row for each subject.
@@ -178,7 +181,7 @@ pub fn slide(spot: Spot, x: f32) -> Option<f32> {
 /// Where a press takes the drag bar, and the bar itself inside that.
 fn handle(edge: Edge) -> Rect {
     match edge {
-        Edge::Bottom => Rect::new(520.0, 650.0, 400.0, 64.0),
+        Edge::Bottom => Rect::new(520.0, 668.0, 400.0, 64.0),
         Edge::Top => Rect::new(500.0, 14.0, 440.0, 28.0),
         Edge::Left => Rect::new(20.0, 234.0, 28.0, 260.0),
         Edge::Right => Rect::new(1392.0, 234.0, 28.0, 260.0),
@@ -241,7 +244,7 @@ pub fn targets(keys: &[KeyDef], mode: Mode, page: Page, edge: Edge) -> Vec<(Spot
         t.extend((0..5).map(|i| (Spot::PlaceBar(Edge::CHOICES[i]), Rect::new(LEFT + i as f32 * 169.5, BAR_Y, 157.5, ROW_H))));
     }
     t.push((Spot::Handle, handle(edge)));
-    t.push((Spot::Setup, Rect::new(1242.0, 656.0, 150.0, 46.0)));
+    t.push((Spot::Setup, Rect::new(1242.0, 674.0, 150.0, 46.0)));
     t
 }
 
