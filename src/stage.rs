@@ -9,7 +9,7 @@ use crate::click::Click;
 use crate::config::{Config, Knob, ScreenConfig, Source, MAX_WIDTH, MIN_WIDTH};
 use crate::paste::News;
 use crate::place::{Anchor, Placement};
-use crate::pointer::{ClickSteady, Fresh, Squeeze, Wheel};
+use crate::pointer::{Calm, ClickSteady, Fresh, Squeeze, Wheel};
 use crate::snap::snap;
 use crate::space::{beam_pose, hit_curved, hit_panel, hit_plane, Hit, Pose, Ray};
 use crate::update::{Now, Phase, SharedUpdates, Wish};
@@ -369,6 +369,7 @@ struct Hand {
     fresh: Fresh,
     squeeze: Squeeze,
     steady: ClickSteady,
+    calm: Calm,
     wheel: (Wheel, Wheel),
 }
 
@@ -629,7 +630,7 @@ impl Stage {
 
     // The frame.
 
-    pub fn tick(&mut self, frame: Frame, pc: &mut dyn Desktop) {
+    pub fn tick(&mut self, mut frame: Frame, pc: &mut dyn Desktop) {
         self.dt = frame.dt;
         self.devices = frame.devices;
         self.way.open = !frame.dashboard_open;
@@ -671,6 +672,10 @@ impl Stage {
             self.release.open = false;
             self.stand_down(pc);
         } else {
+            // Everything uses the steadied aim, so a click is where the dot is.
+            for (h, now) in self.hands.iter_mut().zip(&mut frame.hands) {
+                now.aim = h.calm.filter(now.aim, self.config.pointer_smoothing, self.dt);
+            }
             let below = (0..2).find_map(|i| self.below(i, frame.hands[i].aim?));
             let waited = self.peek.filter(|p| Some(p.0) == below).map_or(0.0, |p| p.1);
             self.peek = below.map(|id| (id, waited + self.dt));
@@ -938,6 +943,7 @@ impl Stage {
                     self.toggle_hidden(pc);
                 }
             }
+            Command::Smooth(v) => self.config.pointer_smoothing = v.clamp(0.0, 1.0),
             Command::ToggleAutoRecenter => {
                 self.config.auto_recenter = !self.config.auto_recenter;
                 self.changed();
@@ -2237,6 +2243,7 @@ impl Stage {
             keyboard_open: self.menu_open("keyboard"),
             dock_open: self.sky.dock.open,
             auto_recenter: self.config.auto_recenter,
+            smoothing: self.config.pointer_smoothing,
             paste: News::Nothing,
         }
     }

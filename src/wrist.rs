@@ -312,6 +312,22 @@ impl Wrist {
         }
     }
 
+    /// Moves the slider to the pointer, if the hand holds it.
+    fn slide(&mut self, hand: usize, x: f32, world: &mut World) {
+        let to = ui::slider_at(x);
+        if self.pressed[hand] == Some(Act::Smooth) && to != world.status.smoothing {
+            world.status.smoothing = to;
+            world.out.extend([Command::Smooth(to), Command::Buzz { hand, strength: 0.15 }]);
+        }
+    }
+
+    /// The slider was let go.
+    fn keep_slider(&mut self, hand: usize, out: &mut Vec<Command>) {
+        if self.pressed[hand] == Some(Act::Smooth) {
+            out.push(Command::Save);
+        }
+    }
+
     fn settings_page(&self, tab: Tab) -> Panel {
         let s = &self.settings;
         match tab {
@@ -468,6 +484,8 @@ impl Wrist {
             Act::MenuBar => return out.push(Command::ToggleWristBar),
             Act::WindowBars => return out.push(Command::ToggleWindowBars),
             Act::Recenter => return out.push(Command::Recenter),
+            // The slider moves while it is held.
+            Act::Smooth => return,
             Act::AutoRecenter => return out.push(Command::ToggleAutoRecenter),
             Act::PlaceWindowBars(e) => return out.push(Command::PlaceWindowBars(e)),
             Act::Media(p) => return self.deck.press(p),
@@ -708,9 +726,14 @@ impl Widget for Wrist {
             Pointer::Down(x, y) => {
                 self.hover[hand] = ui::hit(&self.view, x, y);
                 self.pressed[hand] = self.hover[hand];
+                self.slide(hand, x, world);
             }
-            Pointer::Held(x, y) => self.hover[hand] = ui::hit(&self.view, x, y),
+            Pointer::Held(x, y) => {
+                self.hover[hand] = ui::hit(&self.view, x, y);
+                self.slide(hand, x, world);
+            }
             Pointer::Up(x, y) => {
+                self.keep_slider(hand, world.out);
                 let on = ui::hit(&self.view, x, y);
                 if let Some(a) = self.pressed[hand].take().filter(|a| Some(*a) == on) {
                     self.act(a, world.out);
@@ -722,6 +745,7 @@ impl Widget for Wrist {
                 }
             }
             Pointer::Leave => {
+                self.keep_slider(hand, world.out);
                 self.hover[hand] = None;
                 self.pressed[hand] = None;
             }
@@ -795,7 +819,7 @@ mod tests {
                 glide: 0.16,
                 hands_busy: false,
                 beside: false,
-                status: Status::default(),
+                status: Status { smoothing: 0.4, ..Status::default() },
                 bars: Bars::default(),
                 out: &mut self.out,
             };
@@ -991,6 +1015,12 @@ mod tests {
         r.press(Act::Hand(1));
         r.press(Act::AutoRecenter);
         assert_eq!(r.out.pop(), Some(Command::ToggleAutoRecenter));
+        r.press(Act::Smooth);
+        r.out.clear();
+        for e in [Pointer::Down(1050.0, 527.0), Pointer::Held(1052.0, 527.0), Pointer::Held(5000.0, 0.0), Pointer::Leave] {
+            r.with(|w, world| w.pointer(1, e, world));
+        }
+        assert!(matches!(r.out[..], [Command::Smooth(some), .., Command::Smooth(1.0), Command::Buzz { .. }, Command::Save] if some > 0.2 && some < 0.8), "{:?}", r.out);
         r.press(Act::Always(true));
         assert_eq!(r.wrist.worn_on(), Some(1));
         assert_eq!(r.out.last(), Some(&Command::Save));

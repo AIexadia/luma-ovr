@@ -2448,3 +2448,65 @@ fn without_animation_nothing_flies() {
     }
     assert!(s.stage.lumas_out().is_empty());
 }
+
+#[test]
+fn a_smoothed_pointer_shakes_less_and_clicks_where_its_dot_is() {
+    let shaking = |smoothing: f32| {
+        let mut s = Sim::with(Config { pointer_smoothing: smoothing, ..Config::default() });
+        let screen = s.layer(SCREEN).unwrap();
+        s.aim(1, screen.pose.pos);
+        s.run(60);
+        let mut most = 0.0f32;
+        for i in 0..90 {
+            // 4 mm to each side, 8 times a second.
+            s.aim(1, screen.pose.offset(Vec3::X * 0.004 * (i as f32 * DT * 8.0 * 6.283).sin()).pos);
+            s.run(1);
+            let (_, uv) = s.pc.at.unwrap();
+            let dot = screen.pose.inverse().then(s.pose(Layer::Dot(1))).pos.x / screen.width + 0.5;
+            assert!((dot - uv.x).abs() < 1e-3, "{dot} {uv}");
+            most = most.max((uv.x - 0.5).abs() * screen.width);
+        }
+        // Off to a corner, and a click soon after.
+        s.aim(1, screen.pose.offset(Vec3::new(0.5, 0.2, 0.0)).pos);
+        s.run(9);
+        s.click(1);
+        let at = s.pc.at.unwrap().1 * screen.width;
+        assert_eq!(s.pc.did, ["Left down 1", "Left up 1"]);
+        (most, at)
+    };
+    let ((off, there), (on, near)) = (shaking(0.0), shaking(1.0));
+    assert!(near.distance(there) < 0.01, "{near} {there}");
+    assert!(off > 0.0038 && on < off / 4.0, "{off} {on}");
+}
+
+#[test]
+fn the_slider_on_the_wrist_menu_smooths_the_pointer() {
+    let mut s = Sim::complete(two());
+    s.devices = vec![device("left", head().pos), device("right", head().pos)];
+    s.look_at_wrist_from(head());
+    let spot = |s: &Sim, x: f32, y: f32| {
+        let w = s.layer(WRIST).unwrap();
+        let at = w.pose.offset(Vec3::new((x - 0.5) * w.width, (0.5 - y) * w.width * s.aspect(WRIST), 0.0)).pos;
+        let pos = head().then(Pose { pos: Vec3::new(0.2, -0.2, -0.05), rot: Quat::IDENTITY }).pos;
+        Some(Pose { pos, rot: Quat::from_rotation_arc(Vec3::NEG_Z, (at - pos).normalize()) })
+    };
+    // In the picture of the settings, which is 1362 wide and 1083 high.
+    let at = |x: f32, y: f32| (x / 1362.0, y / 1083.0);
+    let (x, y) = at(1175.0, 102.0);
+    s.hands[1].aim = spot(&s, x, y);
+    s.run(20);
+    s.click(1);
+    let (x, y) = at(1050.0, 527.0);
+    s.hands[1].aim = spot(&s, x, y);
+    s.run(20);
+    s.hands[1].click = true;
+    s.run(5);
+    let some = s.stage.config().pointer_smoothing;
+    assert!(some > 0.2 && some < 0.8, "{some}");
+    let (x, y) = at(1300.0, 527.0);
+    s.hands[1].aim = spot(&s, x, y);
+    s.run(60);
+    s.hands[1].click = false;
+    s.run(5);
+    assert_eq!(s.stage.config().pointer_smoothing, 1.0);
+}

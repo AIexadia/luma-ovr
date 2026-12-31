@@ -140,6 +140,8 @@ pub struct Status {
     pub dock_open: bool,
     /// Showing everything again also recenters it.
     pub auto_recenter: bool,
+    /// How much the pointer is steadied, 0 to 1.
+    pub smoothing: f32,
     /// How pasting into the game is going.
     pub paste: News,
 }
@@ -167,6 +169,8 @@ pub enum Command {
     /// Brings everything around to where the person is and faces now.
     Recenter,
     ToggleAutoRecenter,
+    /// How much to steady the pointer, 0 to 1. Kept with the next `Save`.
+    Smooth(f32),
     /// Opens a picture frame between the hands.
     TakePicture,
     /// Pastes the clipboard's text into the running VR game.

@@ -2,6 +2,8 @@
 
 use glam::Vec2;
 
+use crate::space::Pose;
+
 /// How far the pointer may wander, in metres on the panel, before a held
 /// button counts as a drag.
 const DRAG_START: f32 = 0.012;
@@ -42,6 +44,38 @@ impl ClickSteady {
             }
             _ => uv,
         }
+    }
+}
+
+/// Takes the shaking out of where a hand points.
+///
+/// The further the hand gets from where the pointer is, the faster the pointer
+/// follows. So it hardly moves for a tremble, and keeps up with a swing.
+#[derive(Default)]
+pub struct Calm {
+    at: Option<Pose>,
+}
+
+/// How far a hand trembles, in radians and in metres.
+const TREMBLE: (f32, f32) = (0.0045, 0.003);
+
+impl Calm {
+    /// `strength` is 0 to 1, and 0 changes nothing.
+    pub fn filter(&mut self, now: Option<Pose>, strength: f32, dt: f32) -> Option<Pose> {
+        let (Some(now), Some(was), true) = (now, self.at, strength > 0.0) else {
+            self.at = now;
+            return now;
+        };
+        // How often a second it catches up with a still hand: 10 to 0.6 times.
+        let least = 10.0 * 0.06f32.powf(strength);
+        let part = |off: f32, tremble: f32| {
+            let rate = least * (1.0 + (off / tremble).powi(2));
+            1.0 - (-std::f32::consts::TAU * rate * dt).exp()
+        };
+        let turn = part(was.rot.angle_between(now.rot), TREMBLE.0);
+        let shift = part(was.pos.distance(now.pos), TREMBLE.1);
+        self.at = Some(Pose { pos: was.pos.lerp(now.pos, shift), rot: was.rot.slerp(now.rot, turn).normalize() });
+        self.at
     }
 }
 
@@ -132,6 +166,57 @@ mod tests {
         assert_eq!(s.filter(Vec2::new(0.504, 0.5), size), Vec2::new(0.504, 0.5));
         s.release();
         assert_eq!(s.filter(start, size), start);
+    }
+
+    const DT: f32 = 1.0 / 90.0;
+
+    fn facing(degrees: f32) -> Pose {
+        Pose { pos: glam::Vec3::ZERO, rot: glam::Quat::from_rotation_y(degrees.to_radians()) }
+    }
+
+    /// Degrees the pointer is off from `facing(at)`.
+    fn off(p: Option<Pose>, at: f32) -> f32 {
+        p.unwrap().rot.angle_between(facing(at).rot).to_degrees()
+    }
+
+    #[test]
+    fn smoothing_calms_a_tremble_more_the_stronger_it_is() {
+        // 8 times a second, by 0.15 degrees.
+        let left = [0.0, 0.25, 0.5, 1.0].map(|strength| {
+            let mut c = Calm::default();
+            let swing = (0..270).map(|i| {
+                let p = c.filter(Some(facing(0.15 * (i as f32 * DT * 8.0 * std::f32::consts::TAU).sin())), strength, DT);
+                if i < 180 { 0.0 } else { off(p, 0.0) }
+            });
+            swing.fold(0.0, f32::max)
+        });
+        assert!(left[0] > 0.14 && left.is_sorted_by(|a, b| a > b), "{left:?}");
+        assert!(left[3] < 0.03, "{left:?}");
+    }
+
+    #[test]
+    fn smoothing_keeps_up_with_a_fast_hand_and_settles_where_it_stops() {
+        let mut c = Calm::default();
+        c.filter(Some(facing(0.0)), 1.0, DT);
+        // 60 degrees in 0.3 seconds.
+        for i in 1..=27 {
+            let at = i as f32 * 60.0 / 27.0;
+            let late = off(c.filter(Some(facing(at)), 1.0, DT), at) / 200.0;
+            assert!(late < 0.015, "{late} s behind");
+        }
+        let rest: Vec<f32> = (0..45).map(|_| off(c.filter(Some(facing(60.0)), 1.0, DT), 60.0)).collect();
+        assert!(rest[9] < 0.4 && rest[44] < 0.1, "{rest:?}");
+    }
+
+    #[test]
+    fn no_smoothing_changes_nothing_and_a_lost_hand_starts_over() {
+        let mut c = Calm::default();
+        for i in 0..20 {
+            assert_eq!(c.filter(Some(facing(i as f32)), 0.0, DT), Some(facing(i as f32)));
+        }
+        c.filter(Some(facing(0.0)), 1.0, DT);
+        assert_eq!(c.filter(None, 1.0, DT), None);
+        assert_eq!(c.filter(Some(facing(1.0)), 1.0, DT), Some(facing(1.0)));
     }
 
     #[test]

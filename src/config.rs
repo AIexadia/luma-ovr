@@ -225,6 +225,8 @@ pub struct Config {
     pub grip_force: f32,
     /// Seconds a carried screen trails behind the hand. 0 follows exactly.
     pub glide: f32,
+    /// How much shaking is taken out of where the hands point, 0 to 1.
+    pub pointer_smoothing: f32,
     /// Show the bar that drags the wrist menu.
     pub wrist_bar: bool,
     /// Show the bars that drag screens, the keyboard and other menus.
@@ -259,6 +261,7 @@ impl Default for Config {
             auto_update: true,
             grip_force: 0.7,
             glide: 0.16,
+            pointer_smoothing: 0.0,
             wrist_bar: true,
             window_bars: true,
             bar_edge: Edge::Bottom,
@@ -321,6 +324,7 @@ impl Config {
             auto_update: get("auto_update").as_bool().unwrap_or(fresh.auto_update),
             grip_force: within(get("grip_force").as_f64().map_or(f32::NAN, |v| v as f32), 0.05, 0.95, fresh.grip_force),
             glide: within(get("glide").as_f64().map_or(f32::NAN, |v| v as f32), 0.0, 1.0, fresh.glide),
+            pointer_smoothing: within(get("pointer_smoothing").as_f64().map_or(f32::NAN, |v| v as f32), 0.0, 1.0, fresh.pointer_smoothing),
             wrist_bar: get("wrist_bar").as_bool().unwrap_or(fresh.wrist_bar),
             window_bars: get("window_bars").as_bool().unwrap_or(fresh.window_bars),
             bar_edge: serde_json::from_value(get("bar_edge")).unwrap_or(fresh.bar_edge),
@@ -426,6 +430,7 @@ mod tests {
             assert_eq!(c.layouts, vec![Some(vec![]), None, None]);
             let mut c = Config::default();
             c.auto_recenter = true;
+            c.pointer_smoothing = 0.35;
             c.luma_widths = vec![("app".into(), 0.7)];
             c.lumas = Lumas { show: crate::luma::Show::Full, side: Some(crate::luma::Side::Right), ..Lumas::default() };
             c.screens.push(ScreenConfig { luma: true, ..ScreenConfig::default() });

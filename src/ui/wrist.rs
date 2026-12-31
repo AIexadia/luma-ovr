@@ -124,6 +124,8 @@ pub enum Act {
     HideAll,
     /// Recenters whenever everything is shown again.
     AutoRecenter,
+    /// The slider that steadies the pointer.
+    Smooth,
 }
 
 /// What the controller does for a new message.
@@ -258,6 +260,18 @@ fn row(i: usize) -> Rect {
 /// The rows of the menu's own settings, which reach down to the big keys.
 fn line(i: usize) -> Rect {
     Rect::new(LIST.x, LIST.y + i as f32 * 56.0, LIST.w, 50.0)
+}
+
+/// The groove of the slider that steadies the pointer.
+fn groove() -> Rect {
+    let r = line(4);
+    Rect::new(r.x + 180.0, r.y + r.h / 2.0 - 7.0, r.w - 256.0, 14.0)
+}
+
+/// Where the slider goes for a pointer at `x` in the picture, in steps of 5%.
+pub fn slider_at(x: f32) -> f32 {
+    let g = px(groove());
+    (((x - g.x) / g.w).clamp(0.0, 1.0) * 20.0).round() / 20.0
 }
 
 /// The big keys along the bottom, from the left.
@@ -413,7 +427,7 @@ fn side_targets(v: &View, t: &mut Vec<(Act, Rect)>) {
             t.extend([false, true].map(|on| (Act::Always(on), choice(line(1), on as usize))));
             let pair = |i: usize, n: usize| half(i, line(n).y, line(n).h);
             t.push((Act::AutoRecenter, line(2)));
-            t.extend([(Act::Stats, pair(0, 3)), (Act::Reset, pair(1, 3))]);
+            t.extend([(Act::Stats, pair(0, 3)), (Act::Reset, pair(1, 3)), (Act::Smooth, line(4))]);
         }
         Page::Bars { .. } => {
             let place = |i: usize, n: usize| Rect::new(RIGHT_X + 4.0 + i as f32 * (RIGHT_W - 8.0) / 4.0, line(n).y + 5.0, (RIGHT_W - 8.0) / 4.0, 40.0);
@@ -785,6 +799,22 @@ impl Pen<'_> {
                 (Act::Hand(i), Page::Menu { hand, .. }) => self.option(a, r, i == *hand, ["Left", "Right"][i]),
                 (Act::Always(on), Page::Menu { always, .. }) => self.option(a, r, on == *always, if on { "Always" } else { "On look" }),
                 (Act::AutoRecenter, _) => self.switch(a, r, v.status.auto_recenter, "Recenter when shown again"),
+                (Act::Smooth, _) => {
+                    self.card(r, Some(a));
+                    let y = r.y + r.h / 2.0;
+                    let at = v.status.smoothing;
+                    self.text(Face::Body(600.0), 17.0, r.x + 18.0, y, INK, "Pointer smoothing");
+                    let g = groove();
+                    self.c.well(px(g), 7.0 * S);
+                    if at > 0.0 {
+                        self.c.pill(px(Rect::new(g.x, g.y, (g.w * at).max(g.h), g.h)), v.theme.accent);
+                    }
+                    let (x, mid) = self::at(g.x + g.w * at, y);
+                    self.c.knob(x, mid, if self.hover(a) { 16.0 } else { 14.0 } * S);
+                    let words = if at == 0.0 { "Off".into() } else { format!("{:.0}%", at * 100.0) };
+                    let w = Canvas::text_width(Face::Body(600.0), 16.0 * S, &words) / S;
+                    self.text(Face::Body(600.0), 16.0, r.x + r.w - 18.0 - w, y, SOFT, &words);
+                }
                 (Act::Stats, _) => self.switch(a, r, v.stats.is_some(), "PC stats"),
                 (Act::Reset, _) => {
                     self.card(r, Some(a));
@@ -1057,7 +1087,7 @@ impl Part {
             Act::Mute | Act::Settings | Act::Open(_) | Act::Close | Act::Reply | Act::Allow => Part::Side,
             Act::Cue(_) | Act::AllApps | Act::Direct | Act::App(_) | Act::MoreApps | Act::Edit(_) => Part::Side,
             Act::Turn(_) | Act::Hand(_) | Act::Always(_) | Act::Stats | Act::Reset => Part::Side,
-            Act::AutoRecenter | Act::MenuBar | Act::WindowBars | Act::PlaceBar(_) | Act::PlaceWindowBars(_) => Part::Side,
+            Act::AutoRecenter | Act::Smooth | Act::MenuBar | Act::WindowBars | Act::PlaceBar(_) | Act::PlaceWindowBars(_) => Part::Side,
         }
     }
 
@@ -1070,7 +1100,7 @@ impl Part {
             Part::Stats => a.stats == b.stats && a.theme.accent == b.theme.accent,
             Part::Batteries => a.bars == b.bars && a.theme.accent == b.theme.accent,
             Part::Side => {
-                let seen = |v: &View| (v.access, v.muted, (v.others, v.unlearned), v.stats.is_some(), v.status.auto_recenter, v.theme.accent);
+                let seen = |v: &View| (v.access, v.muted, (v.others, v.unlearned), v.stats.is_some(), (v.status.auto_recenter, v.status.smoothing), v.theme.accent);
                 a.side == b.side && a.shortcuts == b.shortcuts && seen(a) == seen(b) && touch(a) == touch(b)
             }
             Part::Shortcuts => a.shortcuts == b.shortcuts && touch(a) == touch(b),
@@ -1213,6 +1243,9 @@ mod tests {
             Box::new(|v| v.bar = Some((Edge::Left, true))),
             Box::new(move |v| v.side = Side::Message(row("Mika"))),
             Box::new(|v| v.side = Side::Settings(Page::Menu { hand: 0, always: true })),
+            Box::new(|v| v.status.smoothing = 0.35),
+            Box::new(|v| v.pressed[1] = Some(Act::Smooth)),
+            Box::new(|v| (v.status.smoothing, v.pressed[1]) = (1.0, None)),
             Box::new(|v| v.bar = Some((Edge::Right, true))),
             Box::new(|v| v.side = Side::Settings(Page::Bars { bars: Bars::default(), edge: Edge::Top })),
             Box::new(|v| v.status.auto_recenter = true),
